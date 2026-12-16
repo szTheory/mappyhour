@@ -37,6 +37,16 @@ static void mvix_d(Program *program, uint8_t value)
     emit2(program, 0x4a, value);
 }
 
+/* A write to the sound address. The silent variant keeps the size of the MVIX
+ * with two NOPs, so every other instruction stays where it is. */
+static void sound_write(Program *program, uint8_t value, int audible)
+{
+    if (audible)
+        mvix_d(program, value);
+    else
+        emit2(program, 0x00, 0x00);
+}
+
 /* Returns the position of the target, for land() to fill in. */
 static size_t jmp_forward(Program *program)
 {
@@ -81,7 +91,7 @@ static void select_column(Program *program, uint8_t column)
 /* Sound the cue once when P1 trigger 1 is first seen held, and reset the sound
  * output once on release. The marker cell remembers which edge was taken. A
  * still holds the column FEh read; LDAX D then overwrites it. */
-static void cue(Program *program)
+static void cue(Program *program, int audible)
 {
     static const uint8_t tone[] = {0x02, 0x00, 0x17, 0x10};
 
@@ -98,7 +108,7 @@ static void cue(Program *program)
     mvix_d(program, 0x44);
     lxi_d(program, 0x3600);
     for (size_t i = 0; i < sizeof(tone); ++i)
-        mvix_d(program, tone[i]);
+        sound_write(program, tone[i], audible);
     size_t to_after_start = jmp_forward(program);
 
     land(program, to_released);
@@ -108,7 +118,7 @@ static void cue(Program *program)
     size_t to_after_quiet = jmp_forward(program);
     mvix_d(program, 0xee);
     lxi_d(program, 0x3600);
-    mvix_d(program, 0x00);
+    sound_write(program, 0x00, audible);
 
     land(program, to_after_held);
     land(program, to_after_start);
@@ -140,7 +150,7 @@ static const struct {
 };
 
 /* Block graphics over a black background. No character ROM is needed. */
-static void diagnostic_program(Program *program)
+static void diagnostic_program(Program *program, int audible)
 {
     lxi_d(program, 0x3400);
     mvix_d(program, 0x03);
@@ -164,7 +174,7 @@ static void diagnostic_program(Program *program)
         }
         /* The cue needs the column FEh read still in A. */
         if (columns[column].select == 0xfe)
-            cue(program);
+            cue(program, audible);
     }
     emit2(program, 0x4c, 0xc2);              /* MOV A,PC */
     indicator(program, 0x3077, 0x01, 0x88);  /* pause */
@@ -190,14 +200,11 @@ int main(int argc, char **argv)
         image[5] = 2;
     else if (strcmp(argv[1], "fault") == 0)
         image[MAPPY_HEADER_SIZE + 5] = 0x01;
-    else if (strcmp(argv[1], "diag") == 0) {
+    else if (strcmp(argv[1], "diag") == 0 ||
+             strcmp(argv[1], "nosound") == 0) {
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
         Program program = {.code = image + MAPPY_HEADER_SIZE};
-        diagnostic_program(&program);
-    } else if (strcmp(argv[1], "nosound") == 0) {
-        memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
-        Program program = {.code = image + MAPPY_HEADER_SIZE};
-        diagnostic_program(&program);
+        diagnostic_program(&program, strcmp(argv[1], "diag") == 0);
     } else if (strcmp(argv[1], "witness") != 0)
         return 2;
     if (fwrite(image, 1, sizeof(image), stdout) != sizeof(image))
