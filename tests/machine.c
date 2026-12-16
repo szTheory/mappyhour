@@ -108,11 +108,323 @@ static void check_varied_content(void)
     }
 }
 
+/* Load a small hand-built program; the rest of the cartridge is NOP. */
+static void load_program(MappyMachine *machine, const uint8_t *code,
+                         size_t size)
+{
+    uint8_t image[MAPPY_IMAGE_SIZE] = {'M', 'H', 'D', 'G', 1, 1, 0, 0};
+    memcpy(image + MAPPY_HEADER_SIZE, code, size);
+    assert(mappy_load(machine, image, sizeof(image)) == MAPPY_LOAD_OK);
+}
+
+static void check_skip_compares(void)
+{
+    static const struct {
+        uint8_t opcode, a, operand;
+        int skips;
+    } cases[] = {
+        {0x47, 0x05, 0x04, 1}, {0x47, 0x05, 0x02, 0}, /* ONI */
+        {0x57, 0x05, 0x02, 1}, {0x57, 0x05, 0x04, 0}, /* OFFI */
+        {0x77, 0x44, 0x44, 1}, {0x77, 0x44, 0x45, 0}  /* EQI */
+    };
+    MappyMachine machine = {0};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint8_t code[] = {
+            0x69, cases[i].a, cases[i].opcode, cases[i].operand,
+            0x24, 0x34, 0x12, /* LXI D,1234h */
+            0x24, 0x78, 0x56  /* LXI D,5678h */
+        };
+        load_program(&machine, code, sizeof(code));
+        MappyRun run = mappy_run(&machine, 24);
+        assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 24);
+        assert(run.pc == 0x8007);
+        assert(machine.de == (cases[i].skips ? 0 : 0x1234));
+        /* Exactly one instruction was skipped. */
+        assert(mappy_run(&machine, 10).cycles == 34 && machine.de == 0x5678);
+
+        /* The pending skip survives a budget boundary. */
+        load_program(&machine, code, sizeof(code));
+        assert(mappy_run(&machine, 14).pc == 0x8004);
+        assert(mappy_run(&machine, 10).pc == 0x8007);
+        assert(machine.de == (cases[i].skips ? 0 : 0x1234));
+    }
+
+    /* A skipped store does not write; a skipped prefixed instruction consumes
+     * both bytes without moving A to port A. */
+    static const uint8_t store[] = {
+        0x69, 0x01, 0x24, 0x00, 0x20, 0x47, 0x01, 0x3a,
+        0x47, 0x01, 0x4d, 0xc0, 0x47, 0x01, 0x4a, 0x77
+    };
+    load_program(&machine, store, sizeof(store));
+    MappyRun run = mappy_run(&machine, 69);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 65);
+    assert(run.pc == 0x8010 && machine.video[0] == 0 && machine.pa == 0xff);
+
+    static const uint8_t unimplemented[] = {0x69, 0x01, 0x47, 0x01, 0x01};
+    load_program(&machine, unimplemented, sizeof(unimplemented));
+    run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x01);
+    assert(run.pc == 0x8004);
+
+    static const uint8_t immediate[] = {
+        0x69, 0x5a, 0x24, 0x00, 0x20, 0x4a, 0x11
+    };
+    load_program(&machine, immediate, sizeof(immediate));
+    assert(mappy_run(&machine, 27).cycles == 27);
+    assert(machine.video[0] == 0x11 && machine.a == 0x5a);
+}
+
+static void check_mvi_a_chain(void)
+{
+    static const uint8_t code[] = {
+        0x69, 0x01, 0x69, 0x02, 0x69, 0x03, /* only the first loads */
+        0x00, 0x69, 0x04,                   /* NOP re-arms */
+        0x47, 0x04, 0x69, 0x09,             /* skipped MVI A */
+        0x69, 0x05
+    };
+    MappyMachine machine = {0};
+    load_program(&machine, code, sizeof(code));
+    assert(mappy_run(&machine, 7).cycles == 7 && machine.a == 0x01);
+    assert(mappy_run(&machine, 14).cycles == 21 && machine.a == 0x01);
+    assert(mappy_run(&machine, 11).cycles == 32 && machine.a == 0x04);
+    assert(mappy_run(&machine, 21).cycles == 53 && machine.a == 0x05);
+}
+
+static void check_prefix_and_read_faults(void)
+{
+    MappyMachine machine = {0};
+    static const uint8_t prefixes[] = {0x4c, 0x4d};
+    for (size_t i = 0; i < sizeof(prefixes); ++i) {
+        const uint8_t code[] = {prefixes[i], 0x00};
+        load_program(&machine, code, sizeof(code));
+        MappyRun run = mappy_run(&machine, 100);
+        assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == prefixes[i]);
+        assert(run.pc == 0x8000 && run.cycles == 0);
+
+        uint8_t image[MAPPY_IMAGE_SIZE] = {'M', 'H', 'D', 'G', 1, 1, 0, 0,
+                                           0x54, 0xff, 0x9f};
+        image[sizeof(image) - 1] = prefixes[i];
+        assert(mappy_load(&machine, image, sizeof(image)) == MAPPY_LOAD_OK);
+        run = mappy_run(&machine, 100);
+        assert(run.reason == MAPPY_STOP_FETCH && run.opcode == prefixes[i]);
+        assert(run.pc == 0x9fff && run.address == 0xa000);
+    }
+
+    static const uint16_t unreadable[] = {0x1fff, 0x3404, 0x3600, 0x8000};
+    for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); ++i) {
+        const uint8_t code[] = {0x24, (uint8_t)(unreadable[i] & 0xff),
+                                (uint8_t)(unreadable[i] >> 8), 0x2a};
+        load_program(&machine, code, sizeof(code));
+        MappyRun run = mappy_run(&machine, 100);
+        assert(run.reason == MAPPY_STOP_READ && run.opcode == 0x2a);
+        assert(run.address == unreadable[i] && run.pc == 0x8003);
+    }
+
+    static const uint8_t read_back[] = {
+        0x24, 0x03, 0x34, 0x4a, 0x6b, 0x2a
+    };
+    load_program(&machine, read_back, sizeof(read_back));
+    assert(mappy_run(&machine, 27).cycles == 27 && machine.a == 0x6b);
+
+    static const uint8_t unmapped[] = {0x24, 0x04, 0x34, 0x4a, 0x01};
+    load_program(&machine, unmapped, sizeof(unmapped));
+    MappyRun run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_WRITE && run.opcode == 0x4a);
+    assert(run.address == 0x3404);
+}
+
+static uint8_t port_b(uint32_t buttons, uint8_t select)
+{
+    const uint8_t code[] = {0x69, select, 0x4d, 0xc0, 0x4c, 0xc1};
+    MappyMachine machine = {0};
+    load_program(&machine, code, sizeof(code));
+    machine.buttons = buttons;
+    assert(mappy_run(&machine, 27).cycles == 27);
+    assert(machine.pa == select);
+    return machine.a;
+}
+
+static void check_key_matrix(void)
+{
+    /* Column (port A bit) and row (port B bit) of input bits 0 to 23. */
+    static const struct {
+        uint8_t column, row;
+    } wiring[24] = {
+        {0, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 2}, {1, 2},
+        {0, 3}, {0, 4}, {1, 3}, {1, 4}, {0, 5}, {1, 5},
+        {2, 6}, {2, 7}, {3, 6}, {3, 7}, {4, 6}, {4, 7},
+        {5, 6}, {5, 7}, {6, 6}, {6, 7}, {7, 6}, {7, 7}
+    };
+    for (unsigned bit = 0; bit < 24; ++bit) {
+        for (unsigned column = 0; column < 8; ++column) {
+            uint8_t select = (uint8_t)(0xffu & ~(1u << column));
+            uint8_t expected = column == wiring[bit].column ?
+                (uint8_t)(0xffu & ~(1u << wiring[bit].row)) : 0xff;
+            assert(port_b(UINT32_C(1) << bit, select) == expected);
+        }
+    }
+    assert(port_b(MAPPY_INPUT_P1_LEFT | MAPPY_INPUT_P1_RIGHT, 0xfc) == 0xfc);
+    assert(port_b(MAPPY_INPUT_ALL, 0xff) == 0xff);
+    assert(port_b(MAPPY_INPUT_PAUSE, 0x00) == 0xff);
+
+    /* Reset leaves no column selected. */
+    static const uint8_t unselected[] = {0x4c, 0xc1};
+    MappyMachine machine = {0};
+    load_program(&machine, unselected, sizeof(unselected));
+    machine.buttons = MAPPY_INPUT_ALL;
+    assert(mappy_run(&machine, 10).cycles == 10 && machine.a == 0xff);
+}
+
+static void check_renderer_modes(void)
+{
+    static uint8_t pixels[MAPPY_SCREEN_PIXELS + 1];
+    MappyMachine machine = {0};
+    load_program(&machine, witness, 0);
+    machine.video[0x1400] = 0x03;
+    machine.video[0x1401] = 0xf1;
+    machine.video[0x1000 + 4 * 32 + 9] = 0x5c;
+    machine.video[0x1000 + 4 * 32 + 10] = 0x05;
+    /* Cell (9,4) starts at output x 48, y 41. */
+    const size_t at = 41 * MAPPY_SCREEN_WIDTH + 48;
+    const size_t half = 8 * MAPPY_SCREEN_WIDTH;
+    assert(mappy_render(&machine, pixels, MAPPY_SCREEN_PIXELS) ==
+           MAPPY_RENDER_OK);
+    assert(pixels[at] == 5 && pixels[at + 7] == 5);
+    assert(pixels[at + half] == 12 && pixels[at + 2 * half - 1] == 12);
+    assert(pixels[at + 8] == 1 && pixels[at + 8 + half] == 5);
+    assert(pixels[0] == 1 && pixels[MAPPY_SCREEN_PIXELS - 1] == 1);
+
+    machine.video[0x1400] = 0x00;
+    assert(mappy_render(&machine, pixels, MAPPY_SCREEN_PIXELS) ==
+           MAPPY_RENDER_OK);
+    for (size_t i = 0; i < MAPPY_SCREEN_PIXELS; ++i)
+        assert(pixels[i] == 1);
+
+    memset(pixels, 0xaa, sizeof(pixels));
+    static const uint8_t unsupported[] = {0x01, 0x13};
+    for (size_t i = 0; i < sizeof(unsupported); ++i) {
+        machine.video[0x1400] = unsupported[i];
+        assert(mappy_render(&machine, pixels, MAPPY_SCREEN_PIXELS) ==
+               MAPPY_RENDER_UNSUPPORTED);
+    }
+    machine.video[0x1400] = 0x03;
+    assert(mappy_render(&machine, pixels, MAPPY_SCREEN_PIXELS - 1) ==
+           MAPPY_RENDER_TOO_SMALL);
+    assert(mappy_render(&machine, NULL, MAPPY_SCREEN_PIXELS) ==
+           MAPPY_RENDER_TOO_SMALL);
+    for (size_t i = 0; i < sizeof(pixels); ++i)
+        assert(pixels[i] == 0xaa);
+    assert(mappy_render(&machine, pixels, sizeof(pixels)) == MAPPY_RENDER_OK);
+    assert(pixels[MAPPY_SCREEN_PIXELS] == 0xaa);
+}
+
+static void send(MappySound *sound, const uint8_t *bytes, size_t size)
+{
+    for (size_t i = 0; i < size; ++i)
+        assert(mappy_sound_write(sound, bytes[i]));
+}
+
+static void check_sound_parser(void)
+{
+    static const uint8_t tone[] = {0x02, 0x00, 0x17, 0x10};
+    static const uint8_t higher[] = {0x02, 0x00, 0x0b, 0x10};
+    static const uint8_t muted[] = {0x02, 0x00, 0x17, 0xe0};
+    MappySound sound = {0};
+    int16_t audio[72];
+
+    assert(!mappy_sound_write(&sound, 0x01));
+    send(&sound, tone, sizeof(tone));
+    mappy_sound_render(&sound, audio, 30);
+    assert(audio[0] == 8192 && audio[23] == 8192 && audio[24] == -8192);
+
+    send(&sound, tone, sizeof(tone));
+    mappy_sound_render(&sound, audio, 24);
+    assert(audio[0] == -8192 && audio[17] == -8192 && audio[18] == 8192);
+
+    send(&sound, higher, sizeof(higher));
+    mappy_sound_render(&sound, audio, 24);
+    assert(audio[0] == 8192 && audio[11] == 8192 && audio[12] == -8192);
+
+    send(&sound, muted, sizeof(muted));
+    mappy_sound_render(&sound, audio, 72);
+    for (size_t i = 0; i < 72; ++i)
+        assert(audio[i] == 0);
+
+    send(&sound, tone, sizeof(tone));
+    assert(mappy_sound_write(&sound, 0x00));
+    mappy_sound_render(&sound, audio, 72);
+    for (size_t i = 0; i < 72; ++i)
+        assert(audio[i] == 0);
+
+    static const uint8_t refused[] = {0x24, 0x00, 0x36, 0x4a, 0x01};
+    static int16_t frame_audio[MAPPY_AUDIO_MAX_SAMPLES];
+    MappyMachine machine = {0};
+    load_program(&machine, refused, sizeof(refused));
+    size_t samples = 1;
+    MappyRun run = mappy_run_frame(&machine, 0, frame_audio,
+                                   MAPPY_AUDIO_MAX_SAMPLES, &samples);
+    assert(run.reason == MAPPY_STOP_SOUND && samples == 0);
+    assert(run.address == 0x3600 && run.pc == 0x8003 && run.cycles == 10);
+    samples = 1;
+    run = mappy_run_frame(&machine, 0, frame_audio, MAPPY_AUDIO_MAX_SAMPLES,
+                          &samples);
+    assert(run.reason == MAPPY_STOP_SOUND && samples == 0 && run.cycles == 10);
+}
+
+static void check_frame_limits(void)
+{
+    static const uint8_t spin[] = {0x54, 0x00, 0x80};
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    size_t samples = 1;
+    MappyMachine machine = {0};
+    MappyRun run = mappy_run_frame(&machine, 0, audio,
+                                   MAPPY_AUDIO_MAX_SAMPLES, &samples);
+    assert(run.reason == MAPPY_STOP_UNLOADED && samples == 0);
+
+    load_program(&machine, spin, sizeof(spin));
+    assert(mappy_run_frame(NULL, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_REFUSED);
+    assert(mappy_run_frame(&machine, 0, NULL, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_REFUSED);
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           NULL).reason == MAPPY_STOP_REFUSED);
+    assert(machine.cycles == 0 && machine.frame_target == 0);
+
+    run = mappy_run_frame(&machine, MAPPY_INPUT_ALL, audio,
+                          MAPPY_AUDIO_MAX_SAMPLES, &samples);
+    assert(run.reason == MAPPY_STOP_BUDGET && samples == 801);
+    assert(machine.frame_target == 33376 && machine.cycles == 33370);
+
+    machine.frame_target = UINT64_MAX - 100;
+    samples = 1;
+    run = mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                          &samples);
+    assert(run.reason == MAPPY_STOP_CLOCK_LIMIT && samples == 0);
+    assert(mappy_run(&machine, 100).reason == MAPPY_STOP_CLOCK_LIMIT);
+
+    machine.pa = 0;
+    machine.skip = 1;
+    machine.mvi_a_chain = 1;
+    machine.sound.playing = 1;
+    load_program(&machine, spin, sizeof(spin));
+    assert(machine.pa == 0xff && !machine.skip && !machine.mvi_a_chain);
+    assert(!machine.sound.playing && !machine.sound.length);
+    assert(!machine.frame_target && !machine.frame_remainder);
+    assert(!machine.buttons && !machine.faulted);
+}
+
 int main(void)
 {
     check_admission_and_budget();
     check_faults();
     check_reset_and_budget_properties();
     check_varied_content();
+    check_skip_compares();
+    check_mvi_a_chain();
+    check_prefix_and_read_faults();
+    check_key_matrix();
+    check_renderer_modes();
+    check_sound_parser();
+    check_frame_limits();
     return 0;
 }

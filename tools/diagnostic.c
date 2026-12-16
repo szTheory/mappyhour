@@ -13,6 +13,9 @@ static const char *guest_stop(MappyStop reason)
     case MAPPY_STOP_FETCH: return "fetch";
     case MAPPY_STOP_WRITE: return "write";
     case MAPPY_STOP_CLOCK_LIMIT: return "clock-limit";
+    case MAPPY_STOP_READ: return "read";
+    case MAPPY_STOP_SOUND: return "sound";
+    case MAPPY_STOP_REFUSED: return "refused";
     }
     return "unknown";
 }

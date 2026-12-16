@@ -6,13 +6,54 @@
 #include <stdint.h>
 
 enum {
-    MAPPY_CLOCK_HZ = 4000000,
+    MAPPY_CRYSTAL_HZ = 4000000,
+    /* Instruction costs are counted in states of two crystal periods. */
+    MAPPY_STATE_HZ = 2000000,
     MAPPY_CART_BASE = 0x8000,
     MAPPY_CART_SIZE = 8192,
     MAPPY_HEADER_SIZE = 8,
     MAPPY_IMAGE_SIZE = MAPPY_HEADER_SIZE + MAPPY_CART_SIZE,
     MAPPY_VIDEO_BASE = 0x2000,
-    MAPPY_VIDEO_SIZE = 0x1404
+    MAPPY_VIDEO_SIZE = 0x1404,
+    MAPPY_SOUND_ADDRESS = 0x3600,
+    MAPPY_AUDIO_RATE = 48000,
+    MAPPY_AUDIO_MAX_SAMPLES = 802,
+    /* Japanese NTSC frames per second, as a fraction. */
+    MAPPY_FRAME_RATE_NUMERATOR = 4772727,
+    MAPPY_FRAME_RATE_DENOMINATOR = 79648,
+    MAPPY_SCREEN_WIDTH = 192,
+    MAPPY_SCREEN_HEIGHT = 222,
+    MAPPY_SCREEN_PIXELS = MAPPY_SCREEN_WIDTH * MAPPY_SCREEN_HEIGHT
+};
+
+/* Logical inputs of one frame. A set bit is a held control. */
+enum {
+    MAPPY_INPUT_P1_LEFT = 1 << 0,
+    MAPPY_INPUT_P1_UP = 1 << 1,
+    MAPPY_INPUT_P1_DOWN = 1 << 2,
+    MAPPY_INPUT_P1_RIGHT = 1 << 3,
+    MAPPY_INPUT_P1_T1 = 1 << 4,
+    MAPPY_INPUT_P1_T2 = 1 << 5,
+    MAPPY_INPUT_P2_LEFT = 1 << 6,
+    MAPPY_INPUT_P2_UP = 1 << 7,
+    MAPPY_INPUT_P2_DOWN = 1 << 8,
+    MAPPY_INPUT_P2_RIGHT = 1 << 9,
+    MAPPY_INPUT_P2_T1 = 1 << 10,
+    MAPPY_INPUT_P2_T2 = 1 << 11,
+    MAPPY_INPUT_KEY_0 = 1 << 12,
+    MAPPY_INPUT_KEY_1 = 1 << 13,
+    MAPPY_INPUT_KEY_2 = 1 << 14,
+    MAPPY_INPUT_KEY_3 = 1 << 15,
+    MAPPY_INPUT_KEY_4 = 1 << 16,
+    MAPPY_INPUT_KEY_5 = 1 << 17,
+    MAPPY_INPUT_KEY_6 = 1 << 18,
+    MAPPY_INPUT_KEY_7 = 1 << 19,
+    MAPPY_INPUT_KEY_8 = 1 << 20,
+    MAPPY_INPUT_KEY_9 = 1 << 21,
+    MAPPY_INPUT_KEY_CL = 1 << 22,
+    MAPPY_INPUT_KEY_EN = 1 << 23,
+    MAPPY_INPUT_PAUSE = 1 << 24,
+    MAPPY_INPUT_ALL = 0x01ffffff
 };
 
 typedef enum {
@@ -27,8 +68,18 @@ typedef enum {
     MAPPY_STOP_OPCODE,
     MAPPY_STOP_FETCH,
     MAPPY_STOP_WRITE,
-    MAPPY_STOP_CLOCK_LIMIT
+    MAPPY_STOP_CLOCK_LIMIT,
+    MAPPY_STOP_READ,
+    MAPPY_STOP_SOUND,
+    /* A frame request was invalid. Nothing advanced and nothing is retained. */
+    MAPPY_STOP_REFUSED
 } MappyStop;
+
+typedef enum {
+    MAPPY_RENDER_OK,
+    MAPPY_RENDER_TOO_SMALL,
+    MAPPY_RENDER_UNSUPPORTED
+} MappyRender;
 
 typedef struct {
     MappyStop reason;
@@ -38,13 +89,31 @@ typedef struct {
     uint8_t opcode;
 } MappyRun;
 
+/* Behavioral tone model behind the sound command address. */
+typedef struct {
+    uint8_t command[4];
+    uint8_t length;
+    uint8_t period;
+    uint8_t volume;
+    uint8_t playing;
+    uint32_t phase;
+} MappySound;
+
 typedef struct {
     uint8_t cart[MAPPY_CART_SIZE];
     uint8_t video[MAPPY_VIDEO_SIZE];
     uint64_t cycles;
+    /* State target of the last frame and the fraction carried to the next. */
+    uint64_t frame_target;
+    uint64_t frame_remainder;
+    uint32_t buttons;
     uint16_t pc;
     uint16_t de;
     uint8_t a;
+    uint8_t pa;
+    uint8_t skip;
+    uint8_t mvi_a_chain;
+    MappySound sound;
     int loaded;
     int faulted;
     MappyRun fault;
@@ -57,5 +126,23 @@ MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size);
 /* Run complete instructions within the supplied CPU cycle budget. Guest
  * faults retain their first PC, cycle counter and access until reload. */
 MappyRun mappy_run(MappyMachine *machine, uint32_t budget);
+
+/* Run one video frame with the given inputs held. audio receives mono signed
+ * 16-bit samples at MAPPY_AUDIO_RATE; capacity counts samples and must be at
+ * least MAPPY_AUDIO_MAX_SAMPLES. samples is zero on any result other than
+ * MAPPY_STOP_BUDGET, and the audio contents are then unspecified. */
+MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
+                         int16_t *audio, size_t capacity, size_t *samples);
+
+/* Write one MAPPY_SCREEN_WIDTH by MAPPY_SCREEN_HEIGHT image of color numbers,
+ * row by row. The buffer is untouched unless the result is MAPPY_RENDER_OK. */
+MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
+                         size_t capacity);
+
+/* Accept one command byte. Returns zero, changing nothing, if it is refused. */
+int mappy_sound_write(MappySound *sound, uint8_t byte);
+
+/* Produce the next count samples of the current output. */
+void mappy_sound_render(MappySound *sound, int16_t *audio, size_t count);
 
 #endif

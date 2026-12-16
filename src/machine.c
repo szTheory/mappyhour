@@ -117,3 +117,13 @@ MappyRun mappy_run(MappyMachine *machine, uint32_t budget)
         .reason = MAPPY_STOP_BUDGET, .cycles = machine->cycles, .pc = machine->pc
     };
 }
+
+MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
+                         int16_t *audio, size_t capacity, size_t *samples)
+{
+    (void)buttons;
+    (void)audio;
+    (void)capacity;
+    *samples = 0;
+    return mappy_run(machine, 0);
+}

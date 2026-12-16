@@ -13,23 +13,35 @@ cc_strict()
     "${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Werror -Isrc "$@"
 }
 
-cc_strict tests/machine.c src/machine.c -o "$task_dir/machine-test"
+cc_strict tests/machine.c src/machine.c src/sound.c src/video.c \
+    -o "$task_dir/machine-test"
 cc_strict tests/fixture.c -o "$task_dir/fixture"
-cc_strict tools/diagnostic.c src/machine.c -o "$task_dir/mappy-diagnostic"
+cc_strict tools/diagnostic.c src/machine.c src/sound.c \
+    -o "$task_dir/mappy-diagnostic"
+cc_strict tests/replay.c src/machine.c src/sound.c src/video.c \
+    -o "$task_dir/replay-test"
 "$task_dir/machine-test"
 
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
-    tests/machine.c src/machine.c -o "$task_dir/machine-sanitized"
+    tests/machine.c src/machine.c src/sound.c src/video.c \
+    -o "$task_dir/machine-sanitized"
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    tests/replay.c src/machine.c src/sound.c src/video.c \
+    -o "$task_dir/replay-sanitized"
 "$task_dir/machine-sanitized"
 
 case $("${CC:-cc}" --version) in
     *clang*)
         cc_strict --analyze -Xanalyzer -analyzer-output=text \
-            src/machine.c tools/diagnostic.c tests/machine.c tests/fixture.c
+            src/machine.c src/sound.c src/video.c tools/diagnostic.c \
+            tests/machine.c tests/fixture.c tests/replay.c
         ;;
     *)
         cc_strict -fanalyzer -c src/machine.c -o "$task_dir/machine.o"
+        cc_strict -fanalyzer -c src/sound.c -o "$task_dir/sound.o"
+        cc_strict -fanalyzer -c src/video.c -o "$task_dir/video.o"
         cc_strict -fanalyzer -c tools/diagnostic.c -o "$task_dir/diagnostic.o"
+        cc_strict -fanalyzer -c tests/replay.c -o "$task_dir/replay.o"
         ;;
 esac
 
@@ -47,9 +59,11 @@ check_diagnostic()
     fi
 }
 
-for variant in witness miss unsupported fault; do
+for variant in witness miss unsupported fault diag; do
     "$task_dir/fixture" "$variant" > "$task_dir/$variant.mhd"
 done
+"$task_dir/replay-test" "$task_dir/diag.mhd"
+"$task_dir/replay-sanitized" "$task_dir/diag.mhd"
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
