@@ -620,6 +620,15 @@ static void check_frame_limits(void)
     assert(run.reason == MAPPY_STOP_BUDGET && samples == 801);
     assert(machine.frame_target == 33376 && machine.cycles == 33370);
 
+    /* A frame still runs one frame of guest time after mappy_run has passed
+     * the last frame's target. */
+    assert(mappy_run(&machine, 2000000).cycles == 2033370);
+    run = mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                          &samples);
+    assert(run.reason == MAPPY_STOP_BUDGET);
+    assert(samples == 801 || samples == 802);
+    assert(run.cycles >= 2033370 + 33360 && run.cycles <= 2033370 + 33378);
+
     machine.frame_target = UINT64_MAX - 100;
     samples = 1;
     run = mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,

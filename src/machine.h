@@ -124,7 +124,10 @@ typedef struct {
 MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size);
 
 /* Run complete instructions within the supplied CPU cycle budget. Guest
- * faults retain their first PC, cycle counter and access until reload. */
+ * faults retain their first PC, cycle counter and access until reload. The
+ * inputs of the last frame stay held. Sound writes are accepted, but no samples
+ * are produced and the tone phase does not advance. A following
+ * mappy_run_frame runs a frame from where this call stopped. */
 MappyRun mappy_run(MappyMachine *machine, uint32_t budget);
 
 /* Run one video frame with the given inputs held. audio receives mono signed

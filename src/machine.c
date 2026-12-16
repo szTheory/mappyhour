@@ -283,6 +283,10 @@ MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
     if (machine->faulted)
         return machine->fault;
 
+    /* mappy_run may have passed the last target; start this frame from there. */
+    if (machine->cycles > machine->frame_target)
+        machine->frame_target = machine->cycles;
+
     /* The absolute target carries the fraction of a state between frames. */
     uint64_t remainder = machine->frame_remainder +
         (uint64_t)MAPPY_STATE_HZ * MAPPY_FRAME_RATE_DENOMINATOR;
