@@ -26,3 +26,12 @@
   mutation controls and bounded fuzzing for distinct failure classes. Turn
   minimized failures into cheap normal regressions. Measure the actual CI
   critical path before adding caches, parallel jobs or larger matrices.
+- Treat media and serialized state as untrusted inputs. Bound memory and guest
+  execution, validate before applying changes, and preserve the active
+  session on failed loads where the API promises it. Keep host access outside
+  guest logic. Prefer small, flat dependencies; review licenses, provenance,
+  maintenance and update cost for copied code and dependencies.
+- Start verification at the cheapest useful seam. Use one-off probes for
+  one-off questions, put recurring controls in CI, and leave physical or
+  subjective checks for a real host when needed. Name disposable containers,
+  images and volumes for the project and remove task-owned resources after use.
