@@ -596,6 +596,116 @@ static void check_sound_commands(void)
     assert(mappy_run(&machine, 100).reason == MAPPY_STOP_BUDGET);
 }
 
+/* A sound command takes effect at the sample where the instruction writing its
+ * last byte completes, in whichever frame that falls. */
+static void check_sound_write_timing(void)
+{
+    static const uint8_t to_sound[] = {0x24, 0x00, 0x36}; /* LXI D,3600h */
+    static const uint8_t to_video[] = {0x24, 0x00, 0x20}; /* LXI D,2000h */
+    static const uint8_t tone[] = {
+        0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10
+    };
+    static uint8_t code[MAPPY_CART_SIZE]; /* NOP unless written below */
+    size_t at = 0;
+    memcpy(code + at, to_sound, sizeof(to_sound));
+    at += sizeof(to_sound) + 1000;         /* 1,000 NOPs */
+    memcpy(code + at, tone, sizeof(tone)); /* complete at state 4,050 */
+    at += sizeof(tone);
+    memcpy(code + at, to_video, sizeof(to_video));
+    at += sizeof(to_video);
+    for (int i = 0; i < 3000; ++i) {       /* 30,000 states, into frame 2 */
+        code[at++] = 0x4a;
+        code[at++] = 0x00;
+    }
+    memcpy(code + at, to_sound, sizeof(to_sound));
+    at += sizeof(to_sound) + 500;          /* 500 NOPs */
+    code[at++] = 0x4a;                     /* silence, at state 36,080 */
+    code[at++] = 0x00;
+    uint16_t spin = (uint16_t)(MAPPY_CART_BASE + at);
+    code[at++] = 0x54;
+    code[at++] = (uint8_t)(spin & 0xff);
+    code[at++] = (uint8_t)(spin >> 8);
+
+    /* Sample index is states * 3 / 125. The tone's last write starts in
+     * sample 96 and completes in sample 97. */
+    enum { ONSET = 97, SILENCE = 865, HALF = 24 };
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    MappyMachine machine = {0};
+    load_program(&machine, code, at);
+    size_t first = 0;
+    for (int frame = 0; frame < 2; ++frame) {
+        size_t samples = 0;
+        MappyRun run = mappy_run_frame(&machine, 0, audio,
+                                       MAPPY_AUDIO_MAX_SAMPLES, &samples);
+        assert(run.reason == MAPPY_STOP_BUDGET);
+        for (size_t n = 0; n < samples; ++n) {
+            size_t index = first + n;
+            int expected = 0;
+            if (index >= ONSET && index < SILENCE)
+                expected = (index - ONSET) / HALF % 2 == 0 ? 8192 : -8192;
+            assert(audio[n] == expected);
+        }
+        first += samples;
+    }
+    assert(first > SILENCE);
+}
+
+/* A volume change alone restarts the wave. A refused byte changes nothing. */
+static void check_volume_change_and_refusal(void)
+{
+    static const uint8_t tone[] = {0x02, 0x00, 0x17, 0x10};
+    static const uint8_t louder[] = {0x02, 0x00, 0x17, 0x1f};
+    MappySound sound = {0};
+    int16_t audio[30];
+
+    send(&sound, tone, sizeof(tone));
+    mappy_sound_render(&sound, audio, 30); /* 6 samples into the low half */
+    send(&sound, louder, sizeof(louder));
+    mappy_sound_render(&sound, audio, 24);
+    assert(audio[0] == 15872 && audio[23] == 15872);
+
+    assert(!mappy_sound_write(&sound, 0x01));
+    mappy_sound_render(&sound, audio, 24);
+    assert(audio[0] == -15872 && audio[23] == -15872);
+}
+
+/* Only 3600h reaches the sound model; its neighbors are unmapped. */
+static void check_sound_address(void)
+{
+    static const uint16_t neighbors[] = {0x35ff, 0x3601, 0x3700};
+    MappyMachine machine = {0};
+    for (size_t i = 0; i < sizeof(neighbors) / sizeof(neighbors[0]); ++i) {
+        const uint8_t code[] = {0x24, (uint8_t)(neighbors[i] & 0xff),
+                                (uint8_t)(neighbors[i] >> 8), 0x4a, 0x00};
+        load_program(&machine, code, sizeof(code));
+        MappyRun run = mappy_run(&machine, 100);
+        assert(run.reason == MAPPY_STOP_WRITE && run.opcode == 0x4a);
+        assert(run.address == neighbors[i] && run.pc == 0x8003);
+    }
+}
+
+/* Each prefix accepts only its own second bytes, skipped or not. */
+static void check_prefix_second_bytes(void)
+{
+    static const uint8_t wrong[][2] = {
+        {0x4c, 0xc0}, {0x4d, 0xc1}, {0x4d, 0xc2}
+    };
+    MappyMachine machine = {0};
+    for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); ++i) {
+        load_program(&machine, wrong[i], sizeof(wrong[i]));
+        MappyRun run = mappy_run(&machine, 100);
+        assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == wrong[i][0]);
+        assert(run.pc == 0x8000 && run.cycles == 0);
+    }
+
+    /* MVI A,01h; ONI A,01h skips the prefixed instruction after them. */
+    static const uint8_t skipped[] = {0x69, 0x01, 0x47, 0x01, 0x4c, 0x00};
+    load_program(&machine, skipped, sizeof(skipped));
+    MappyRun run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x4c);
+    assert(run.pc == 0x8004 && run.cycles == 14);
+}
+
 static void check_frame_limits(void)
 {
     static const uint8_t spin[] = {0x54, 0x00, 0x80};
@@ -661,6 +771,10 @@ int main(void)
     check_renderer_modes();
     check_sound_parser();
     check_sound_commands();
+    check_sound_write_timing();
+    check_volume_change_and_refusal();
+    check_sound_address();
+    check_prefix_second_bytes();
     check_frame_limits();
     check_random_frames();
     return 0;

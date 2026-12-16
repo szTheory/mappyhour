@@ -320,6 +320,25 @@ static void check_cue_shape(void)
         assert(stream.sample[i] == 0);
 }
 
+/* The silent control is the same program: the two images differ only where a
+ * MVIX D with a sound command byte became two NOPs. */
+static void check_control_is_matched(void)
+{
+    static const uint8_t command[] = {0x02, 0x00, 0x17, 0x10, 0x00};
+    size_t found = 0;
+    for (size_t at = 0; at + 1 < MAPPY_IMAGE_SIZE; ++at) {
+        if (image[at] == nosound[at])
+            continue;
+        assert(found < sizeof(command));
+        assert(image[at] == 0x4a && image[at + 1] == command[found]);
+        assert(nosound[at] == 0x00 && nosound[at + 1] == 0x00);
+        ++found;
+        ++at; /* past the command byte */
+    }
+    assert(found == sizeof(command));
+    assert(image[MAPPY_IMAGE_SIZE - 1] == nosound[MAPPY_IMAGE_SIZE - 1]);
+}
+
 /* Without the guest's sound writes the picture still answers, silently. */
 static void check_no_sound_write(void)
 {
@@ -520,6 +539,7 @@ int main(int argc, char **argv)
     check_first_trigger();
     check_refused_frames();
     check_cue_shape();
+    check_control_is_matched();
     check_no_sound_write();
     check_other_trigger_is_silent();
     unsigned frames = check_repeatable();
