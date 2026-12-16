@@ -79,6 +79,93 @@ takes them as one bit mask per frame (`MAPPY_INPUT_*` in `src/machine.h`), 25
 bits in total, held for the whole frame. Unknown bits are refused without
 advancing the machine. No host keys are assigned yet.
 
+## Instructions
+
+These are the only instructions implemented. Any other opcode, or any other
+second byte after `4C` or `4D`, is a guest fault.
+
+| Bytes | Instruction | States | Effect |
+| --- | --- | --- | --- |
+| `00` | NOP | 4 | none |
+| `24 lo hi` | LXI D,word | 10 | DE takes the word |
+| `2A` | LDAX D | 7 | A takes the byte at DE, video RAM only |
+| `3A` | STAX D | 7 | store A at DE |
+| `47 nn` | ONI A,nn | 7 | skip the next instruction if `A & nn` is nonzero |
+| `4A nn` | MVIX D,nn | 10 | store `nn` at DE; A is unchanged |
+| `4C C1` | MOV A,PB | 10 | A takes port B |
+| `4C C2` | MOV A,PC | 10 | A takes port C |
+| `4D C0` | MOV PA,A | 10 | port A takes A |
+| `54 lo hi` | JMP word | 10 | jump |
+| `57 nn` | OFFI A,nn | 7 | skip the next instruction if `A & nn` is zero |
+| `69 nn` | MVI A,nn | 7 | A takes `nn`; ignored directly after another MVI A |
+| `77 nn` | EQI A,nn | 7 | skip the next instruction if `A == nn` |
+
+A skipped instruction is read whole, has no effect and costs the same states as
+an executed one. The hex encodings and that skipped-instruction cost rest on the
+pinned MAME table alone, so treat them as medium confidence: no hardware or
+second source was checked. Stores go to video RAM (`2000h` to `3403h`) or the
+sound address `3600h`; anything else is a guest fault.
+
+## Frame timing
+
+A frame lasts `79648 / 4772727` of a second (about 59.9227 frames per second),
+from 456 dots by 262 lines at 14,318,181 / 2 Hz in the pinned MAME driver, which
+marks only the clock as verified. That is about 33,376.31 states. The machine
+carries the fraction from frame to frame, runs only whole instructions that fit
+and yields 801 or 802 samples per frame. No wall time is read.
+
+Interrupts and vertical blanking are not modelled. The guest runs freely, and
+the picture is a snapshot of video memory at the end of the frame, not a raster.
+
+## Video
+
+Only two values of the mode register at `3400h` are rendered: `00`, which fills
+the picture with the background colour from `3401h`, and `03`, which draws the
+low-resolution block map. A map byte colours the upper 8 by 8 block with its high
+nibble and the lower block with its low nibble; nibble 0 shows the background.
+Any other mode value reports unsupported. High-resolution graphics, text,
+sprites and the character ROM are omitted.
+
+The output is a 192 by 222 window of the 256 by 256 plane, starting at x 24,
+y 23. The y offset is provisional.
+
+Pixels are colour indices 0 to 15, not RGB; conversion is left to hosts. Names
+follow the pinned MAME palette: 1 black, 4 green, 6 cyan, 8 red, 12 yellow,
+14 grey and 15 white. The diagnostic uses 1 for the background, 14 for unlit
+controls, and 12, 6, 8 and 4 for controllers, keypad, pause and the sound
+marker. The last-key cell also shows other indices, and nothing draws 15.
+
+## Sound
+
+This is a behavioral tone model, not a sound chip emulation. It accepts two
+commands at `3600h`: `00` silences the output, and `02`, timbre, period, volume
+starts a square wave. Any other first byte is a guest fault. A command takes
+effect when the instruction writing its last byte completes, at sample
+`states * 3 / 125` of 48,000 Hz mono signed 16-bit audio.
+
+The mapping from command to sound is invented for this diagnostic: the half
+period is `period + 1` samples, the amplitude is `(volume & 31) * 512`, and the
+timbre is ignored. A change of period or volume restarts the wave; repeating the
+sounding tone does not. The diagnostic's one cue, `02 00 17 10`, is 1,000 Hz at
+amplitude 8192 and lasts while player 1 trigger 1 is held.
+
+The command shapes follow Takeda's analysis, which calls its own sound data
+provisional. Omitted: the uPD1771C firmware, the INT1 handshake and command
+latency, the reset through port C bit 3, the timbres, detune, noise, 1-bit PCM
+and output filtering.
+
+## Evidence
+
+All evidence is replay evidence: `tools/check.sh` feeds input masks to the
+machine and inspects guest state, pixels and samples. No observed play, host
+frontend or physical hardware is claimed.
+
+The gate replays the cue against the `nosound` fixture variant, in which the
+five writes to `3600h` are replaced by NOPs: the screen still responds and every
+sample is zero. It also checks that replays repeat exactly, that splitting the
+state budget changes nothing and that random cartridges and inputs stay within
+the frame's bounds.
+
 ## Fixture provenance and format
 
 `tests/fixture.c` is the complete original generation source. It contains the
@@ -97,5 +184,5 @@ manually, redirect the compiled fixture generator's `witness` output to an
 
 ## Hardware references
 
-- Instruction encoding and cycle costs follow the [NEC μPD7801/7802 catalog](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/nec/_dataBooks/1984_NEC_Microcomputer_Catalog.pdf#page=162) and the [pinned MAME opcode table](https://github.com/mamedev/mame/blob/75e10139652651946200cd5e70379c8772803dea/src/devices/cpu/upd7810/upd7810_table.cpp).
+- Instruction lengths and cycle costs follow the [NEC μPD7801/7802 catalog](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/nec/_dataBooks/1984_NEC_Microcomputer_Catalog.pdf#page=162); encodings come from the [pinned MAME opcode table](https://github.com/mamedev/mame/blob/75e10139652651946200cd5e70379c8772803dea/src/devices/cpu/upd7810/upd7810_table.cpp). MAME is a behavioural reference only; none of its code is copied.
 - The Japanese CPU clock and the implemented video RAM window follow the [pinned MAME Epoch driver](https://github.com/mamedev/mame/blob/75e10139652651946200cd5e70379c8772803dea/src/mame/epoch/scv.cpp) and [Takeda's hardware analysis](https://takeda-toshiya.my.coocan.jp/scv/scv.pdf).

@@ -108,6 +108,124 @@ static void check_varied_content(void)
     }
 }
 
+static uint32_t xorshift(uint32_t *random)
+{
+    *random ^= *random << 13;
+    *random ^= *random >> 17;
+    *random ^= *random << 5;
+    return *random;
+}
+
+/* Fill a payload with random implemented instructions and a loop back, so that
+ * execution gets further than it does through plain noise. */
+static void random_program(uint8_t *code, uint32_t *random)
+{
+    size_t at = 0;
+    while (at + 32 < MAPPY_CART_SIZE / 8) {
+        uint32_t pick = xorshift(random);
+        uint8_t byte = (uint8_t)(pick >> 8);
+        uint8_t low = (uint8_t)(pick >> 16);
+        uint8_t high = (uint8_t)(0x30 + (pick >> 24 & 3));
+        switch (pick % 8) {
+        case 0: /* point DE at video memory */
+            code[at++] = 0x24;
+            code[at++] = low;
+            code[at++] = high;
+            break;
+        case 1:
+            code[at++] = 0x4a;
+            code[at++] = byte;
+            break;
+        case 2:
+            code[at++] = (pick & 0x100) != 0 ? 0x2a : 0x3a;
+            break;
+        case 3: {
+            static const uint8_t compares[] = {0x47, 0x57, 0x77, 0x69};
+            code[at++] = compares[pick >> 8 & 3];
+            code[at++] = low;
+            break;
+        }
+        case 4:
+            code[at++] = 0x4d;
+            code[at++] = 0xc0;
+            break;
+        case 5:
+            code[at++] = 0x4c;
+            code[at++] = (pick & 0x100) != 0 ? 0xc1 : 0xc2;
+            break;
+        case 6: { /* a tone command, then back to video memory */
+            const uint8_t tone[] = {
+                0x24, 0x00, 0x36, 0x4a, 0x02, 0x4a, byte, 0x4a, low,
+                0x4a, (uint8_t)(pick >> 24), 0x24, low, 0x30
+            };
+            memcpy(code + at, tone, sizeof(tone));
+            at += sizeof(tone);
+            break;
+        }
+        default:
+            code[at++] = 0x00;
+            break;
+        }
+    }
+    code[at++] = 0x54;
+    code[at++] = 0x00;
+    code[at] = 0x80;
+}
+
+/* Random payloads and inputs stay within the frame's time and sample bounds,
+ * and a fault stays put. Odd samples are plain byte noise. */
+static void check_random_frames(void)
+{
+    static uint8_t image[MAPPY_IMAGE_SIZE];
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    static MappyMachine machine;
+    uint32_t random = UINT32_C(0x1d872b41);
+    unsigned completed = 0, faulted = 0, audible = 0;
+
+    memcpy(image, witness, MAPPY_HEADER_SIZE);
+    for (unsigned sample = 0; sample < 256; ++sample) {
+        for (size_t i = MAPPY_HEADER_SIZE; i < sizeof(image); ++i)
+            image[i] = (uint8_t)xorshift(&random);
+        if (sample % 2 == 0)
+            random_program(image + MAPPY_HEADER_SIZE, &random);
+        assert(mappy_load(&machine, image, sizeof(image)) == MAPPY_LOAD_OK);
+
+        for (unsigned i = 0; i < 6; ++i) {
+            uint32_t buttons = xorshift(&random) & (uint32_t)MAPPY_INPUT_ALL;
+            size_t samples = 0;
+            MappyRun run = mappy_run_frame(&machine, buttons, audio,
+                                           MAPPY_AUDIO_MAX_SAMPLES, &samples);
+            assert(machine.cycles <= machine.frame_target);
+            assert(samples <= MAPPY_AUDIO_MAX_SAMPLES);
+            if (run.reason == MAPPY_STOP_BUDGET) {
+                assert(samples == 801 || samples == 802);
+                ++completed;
+                for (size_t n = 0; n < samples; ++n) {
+                    if (audio[n] != 0) {
+                        ++audible;
+                        break;
+                    }
+                }
+                continue;
+            }
+            assert(samples == 0);
+            uint64_t cycles = machine.cycles;
+            MappyRun again = mappy_run_frame(&machine, 0, audio,
+                                             MAPPY_AUDIO_MAX_SAMPLES, &samples);
+            assert(again.reason == run.reason && samples == 0);
+            assert(again.pc == run.pc && again.cycles == run.cycles);
+            assert(again.address == run.address);
+            assert(again.opcode == run.opcode);
+            assert(mappy_run(&machine, 64).reason == run.reason);
+            assert(machine.cycles == cycles);
+            ++faulted;
+            break;
+        }
+    }
+    /* The samples reach both outcomes, and some of them make sound. */
+    assert(completed > 0 && faulted > 0 && audible > 0);
+}
+
 /* Load a small hand-built program; the rest of the cartridge is NOP. */
 static void load_program(MappyMachine *machine, const uint8_t *code,
                          size_t size)
@@ -535,5 +653,6 @@ int main(void)
     check_sound_parser();
     check_sound_commands();
     check_frame_limits();
+    check_random_frames();
     return 0;
 }

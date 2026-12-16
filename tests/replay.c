@@ -374,6 +374,135 @@ static int read_image(const char *name, uint8_t *cartridge)
     return fclose(file) == 0 && size == MAPPY_IMAGE_SIZE;
 }
 
+/* Every field of guest state, compared one by one. */
+static void same_state(const MappyMachine *a, const MappyMachine *b)
+{
+    assert(a->pc == b->pc && a->cycles == b->cycles);
+    assert(a->a == b->a && a->de == b->de && a->pa == b->pa);
+    assert(a->skip == b->skip && a->mvi_a_chain == b->mvi_a_chain);
+    assert(a->buttons == b->buttons);
+    assert(a->frame_target == b->frame_target);
+    assert(a->frame_remainder == b->frame_remainder);
+    assert(a->loaded == b->loaded && a->faulted == b->faulted);
+    assert(memcmp(a->sound.command, b->sound.command,
+                  sizeof(a->sound.command)) == 0);
+    assert(a->sound.length == b->sound.length);
+    assert(a->sound.period == b->sound.period);
+    assert(a->sound.volume == b->sound.volume);
+    assert(a->sound.playing == b->sound.playing);
+    assert(a->sound.phase == b->sound.phase);
+    assert(memcmp(a->video, b->video, sizeof(a->video)) == 0);
+    assert(memcmp(a->cart, b->cart, sizeof(a->cart)) == 0);
+}
+
+enum { LONG_FRAMES = 60 };
+
+/* Trigger 1 goes on and off while every other input takes its turn. */
+static uint32_t scheduled(unsigned index)
+{
+    uint32_t cue = index / 5 % 2 != 0 ? (uint32_t)MAPPY_INPUT_P1_T1 : 0;
+    return cue | table[index / 2 % TABLE_SIZE].bit;
+}
+
+/* Two instances given the same inputs agree on every cell, pixel and sample.
+ * Returns the number of frames compared. */
+static unsigned check_repeatable(void)
+{
+    static Replay first, second;
+    start(&first);
+    start(&second);
+    size_t total = 0;
+    size_t audible = 0;
+    unsigned frames = 0;
+    for (unsigned i = 0; i < LONG_FRAMES; ++i) {
+        frame(&first, scheduled(i));
+        frame(&second, scheduled(i));
+        assert(first.samples == second.samples);
+        assert(memcmp(first.audio, second.audio,
+                      first.samples * sizeof(first.audio[0])) == 0);
+        assert(memcmp(first.pixels, second.pixels, sizeof(first.pixels)) == 0);
+        same_state(&first.machine, &second.machine);
+        total += first.samples;
+        audible += sounding(&first);
+        ++frames;
+    }
+    assert(audible > 0);
+    assert(total == 48061);
+    assert(first.machine.frame_target == 2002578);
+    return frames;
+}
+
+/* mappy_run keeps the inputs of the last frame. Changing that latch before
+ * running puts a press or release edge inside the compared stretch. */
+static void check_split_budgets(void)
+{
+    enum { BUDGET = 6000 };
+    static const struct {
+        uint32_t before, during;
+    } edges[] = {
+        {0, MAPPY_INPUT_P1_T1},
+        {MAPPY_INPUT_P1_T1, 0},
+        {0, MAPPY_INPUT_KEY_7 | MAPPY_INPUT_P2_UP | MAPPY_INPUT_PAUSE}
+    };
+    static Replay replay;
+    static MappyMachine from, whole, split;
+
+    for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); ++i) {
+        start(&replay);
+        frame(&replay, edges[i].before);
+        from = replay.machine;
+        from.buttons = edges[i].during;
+
+        whole = from;
+        assert(mappy_run(&whole, BUDGET).reason == MAPPY_STOP_BUDGET);
+        assert(memcmp(whole.video, from.video, sizeof(from.video)) != 0);
+        if (i < 2)
+            assert(whole.sound.playing != from.sound.playing);
+
+        uint64_t end = from.cycles + BUDGET;
+        for (uint32_t step = 10; step <= 64; ++step) {
+            split = from;
+            uint64_t previous;
+            do {
+                previous = split.cycles;
+                uint64_t left = end - split.cycles;
+                uint32_t budget = left < step ? (uint32_t)left : step;
+                assert(mappy_run(&split, budget).reason == MAPPY_STOP_BUDGET);
+            } while (split.cycles != previous);
+            same_state(&whole, &split);
+        }
+    }
+}
+
+static void check_reload(void)
+{
+    static Replay replay, fresh;
+    static MappyMachine before;
+    static uint8_t refused[MAPPY_IMAGE_SIZE];
+    start(&replay);
+    for (int i = 0; i < 3; ++i)
+        frame(&replay, MAPPY_INPUT_P1_T1);
+    before = replay.machine;
+    assert(before.sound.playing && before.frame_remainder != 0);
+    assert(before.pa != 0xff && before.buttons != 0 && before.cycles != 0);
+
+    memcpy(refused, image, sizeof(refused));
+    refused[0] = 0;
+    assert(mappy_load(&replay.machine, refused, sizeof(refused)) !=
+           MAPPY_LOAD_OK);
+    assert(mappy_load(&replay.machine, image, sizeof(image) - 1) !=
+           MAPPY_LOAD_OK);
+    same_state(&replay.machine, &before);
+
+    assert(mappy_load(&replay.machine, image, sizeof(image)) == MAPPY_LOAD_OK);
+    assert(!replay.machine.frame_target && !replay.machine.frame_remainder);
+    assert(!replay.machine.sound.playing && !replay.machine.sound.phase);
+    assert(replay.machine.pa == 0xff && !replay.machine.buttons);
+    assert(!replay.machine.skip && !replay.machine.mvi_a_chain);
+    start(&fresh);
+    same_state(&replay.machine, &fresh.machine);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3 || !read_image(argv[1], image) ||
@@ -393,6 +522,9 @@ int main(int argc, char **argv)
     check_cue_shape();
     check_no_sound_write();
     check_other_trigger_is_silent();
-    printf("replay ok inputs=%u cue=checked\n", inputs);
+    unsigned frames = check_repeatable();
+    check_split_budgets();
+    check_reload();
+    printf("replay ok inputs=%u cue=checked frames=%u\n", inputs, frames);
     return 0;
 }
