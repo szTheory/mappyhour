@@ -67,8 +67,10 @@ mv "$task_dir/prefix" "$task_dir/moved-prefix"
 
 # Provenance of the fetched source, outside the compared trace.
 fetched=$task_dir/source-build/_deps/nesturbator-src
-revision=$(git -C "$fetched" rev-parse HEAD)
-license=$(sed -n 1p "$fetched/LICENSE")
+stage 'fetched revision' git -C "$fetched" rev-parse HEAD
+revision=$(cat "$task_dir/stage.log")
+stage 'fetched license' sed -n 1p "$fetched/LICENSE"
+license=$(cat "$task_dir/stage.log")
 notices=absent
 [ ! -f "$fetched/THIRD-PARTY-NOTICES.md" ] || notices=present
 printf 'fetched nesturbator %s\nfetched license: %s\nfetched third-party notices: %s\n' \
