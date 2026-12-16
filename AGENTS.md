@@ -16,3 +16,13 @@
   positive control and a meaningful negative control.
 - Use one canonical local gate in CI. Verify the actual installed package and
   record the tested revision, artifact digest, environment and scope.
+- In C, make ownership, lengths, state validity and clock units explicit. Use
+  fixed-width guest data, explicit endian conversion and checked arithmetic
+  at serialization and media boundaries. Avoid unaligned casts, signed
+  overflow and implicit host layout. Use instance-owned state and small
+  dependency boundaries.
+- As implementation lands, run strict compiler diagnostics and static analysis
+  on the local/PR path. Use sanitizers, deterministic properties, targeted
+  mutation controls and bounded fuzzing for distinct failure classes. Turn
+  minimized failures into cheap normal regressions. Measure the actual CI
+  critical path before adding caches, parallel jobs or larger matrices.
