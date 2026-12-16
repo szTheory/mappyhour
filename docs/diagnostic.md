@@ -73,10 +73,10 @@ depending on where in the guest's scan the frame ends.
 
 ### Controls
 
-A player has, for each of two controllers, four directions and two triggers,
-and on the console the keypad digits 0 to 9, CL, EN and pause. The library
-takes them as one bit mask per frame (`MAPPY_INPUT_*` in `src/machine.h`), 25
-bits in total, held for the whole frame. Unknown bits are refused without
+Each of the two controllers has four directions and two triggers. The console
+has the keypad digits 0 to 9, CL, EN and pause. The library takes them as one
+bit mask per frame (`MAPPY_INPUT_*` in `src/machine.h`), 25 bits in total,
+held for the whole frame. Unknown bits are refused without
 advancing the machine. No host keys are assigned yet.
 
 ## Instructions
