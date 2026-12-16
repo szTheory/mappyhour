@@ -275,6 +275,28 @@ static void check_key_matrix(void)
     assert(mappy_run(&machine, 10).cycles == 10 && machine.a == 0xff);
 }
 
+/* Port C bit 0 is the pause key, active low; the other bits read 0. */
+static void check_pause_port(void)
+{
+    static const uint8_t code[] = {0x4c, 0xc2};
+    static const struct {
+        uint32_t buttons;
+        uint8_t port;
+    } cases[] = {
+        {0, 0x01},
+        {MAPPY_INPUT_PAUSE, 0x00},
+        {MAPPY_INPUT_ALL & ~MAPPY_INPUT_PAUSE, 0x01}
+    };
+    MappyMachine machine = {0};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        load_program(&machine, code, sizeof(code));
+        machine.buttons = cases[i].buttons;
+        MappyRun run = mappy_run(&machine, 10);
+        assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 10);
+        assert(run.pc == 0x8002 && machine.a == cases[i].port);
+    }
+}
+
 static void check_renderer_modes(void)
 {
     static uint8_t pixels[MAPPY_SCREEN_PIXELS + 1];
@@ -423,6 +445,7 @@ int main(void)
     check_mvi_a_chain();
     check_prefix_and_read_faults();
     check_key_matrix();
+    check_pause_port();
     check_renderer_modes();
     check_sound_parser();
     check_frame_limits();
