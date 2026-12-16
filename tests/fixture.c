@@ -194,6 +194,10 @@ int main(int argc, char **argv)
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
         Program program = {.code = image + MAPPY_HEADER_SIZE};
         diagnostic_program(&program);
+    } else if (strcmp(argv[1], "nosound") == 0) {
+        memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
+        Program program = {.code = image + MAPPY_HEADER_SIZE};
+        diagnostic_program(&program);
     } else if (strcmp(argv[1], "witness") != 0)
         return 2;
     if (fwrite(image, 1, sizeof(image), stdout) != sizeof(image))

@@ -394,6 +394,90 @@ static void check_sound_parser(void)
     assert(run.reason == MAPPY_STOP_SOUND && samples == 0 && run.cycles == 10);
 }
 
+/* Sound commands: direct writes and small guest programs. */
+static void check_sound_commands(void)
+{
+    static const uint8_t tone[] = {0x02, 0x00, 0x17, 0x10};
+    static const uint8_t partial[] = {0x02, 0x00, 0x0b};
+    static const uint8_t timbre[] = {0x02, 0x07, 0x17, 0x10};
+    static const uint8_t longest[] = {0x02, 0x00, 0xff, 0x1f};
+    MappySound sound = {0};
+    int16_t audio[48];
+
+    /* A partial command leaves the previous output running. */
+    send(&sound, tone, sizeof(tone));
+    mappy_sound_render(&sound, audio, 10);
+    send(&sound, partial, sizeof(partial));
+    mappy_sound_render(&sound, audio, 24);
+    assert(audio[0] == 8192 && audio[13] == 8192 && audio[14] == -8192);
+    assert(mappy_sound_write(&sound, 0x10));
+    mappy_sound_render(&sound, audio, 24);
+    assert(audio[0] == 8192 && audio[11] == 8192 && audio[12] == -8192);
+
+    /* Timbre is ignored, so changing it alone keeps the phase. */
+    send(&sound, tone, sizeof(tone));
+    mappy_sound_render(&sound, audio, 10);
+    send(&sound, timbre, sizeof(timbre));
+    mappy_sound_render(&sound, audio, 24);
+    assert(audio[13] == 8192 && audio[14] == -8192);
+
+    /* The longest period at full volume stays in range and in bounds. */
+    static int16_t wave[1026];
+    wave[0] = wave[1025] = 1234;
+    send(&sound, longest, sizeof(longest));
+    mappy_sound_render(&sound, wave + 1, 1024);
+    for (size_t i = 0; i < 1024; ++i)
+        assert(wave[i + 1] == (i / 256 % 2 == 0 ? 15872 : -15872));
+    assert(wave[0] == 1234 && wave[1025] == 1234);
+
+    /* The guest starts a tone and then silences it. */
+    static const uint8_t start_stop[] = {
+        0x24, 0x00, 0x36,                               /* LXI D,3600h */
+        0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10, /* tone */
+        0x4a, 0x00,                                     /* silence */
+        0x54, 0x0d, 0x80                                /* spin */
+    };
+    static int16_t frame_audio[MAPPY_AUDIO_MAX_SAMPLES];
+    MappyMachine machine = {0};
+    size_t samples = 0;
+    load_program(&machine, start_stop, sizeof(start_stop));
+    assert(mappy_run(&machine, 50).cycles == 50);
+    assert(machine.sound.playing && !machine.sound.length);
+    assert(mappy_run(&machine, 10).cycles == 60 && !machine.sound.playing);
+    load_program(&machine, start_stop, sizeof(start_stop));
+    assert(mappy_run_frame(&machine, 0, frame_audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    /* Both writes complete within the first two samples. */
+    for (size_t i = 2; i < samples; ++i)
+        assert(frame_audio[i] == 0);
+
+    /* A reload drops a half-received command and the phase. */
+    static const uint8_t half[] = {
+        0x24, 0x00, 0x36,
+        0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10,
+        0x4a, 0x02, 0x4a, 0x00,
+        0x54, 0x0f, 0x80
+    };
+    load_program(&machine, half, sizeof(half));
+    assert(mappy_run_frame(&machine, 0, frame_audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    assert(machine.sound.length == 2 && machine.sound.playing);
+    assert(machine.sound.phase != 0);
+    load_program(&machine, start_stop, 0);
+    assert(!machine.sound.length && !machine.sound.playing);
+    assert(!machine.sound.phase && !machine.sound.period);
+    assert(!machine.sound.volume);
+
+    /* An unknown command faults until the next load. */
+    static const uint8_t unknown[] = {0x24, 0x00, 0x36, 0x4a, 0x01};
+    load_program(&machine, unknown, sizeof(unknown));
+    MappyRun run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_SOUND && run.address == 0x3600);
+    assert(mappy_run(&machine, 100).reason == MAPPY_STOP_SOUND);
+    load_program(&machine, unknown, 0);
+    assert(mappy_run(&machine, 100).reason == MAPPY_STOP_BUDGET);
+}
+
 static void check_frame_limits(void)
 {
     static const uint8_t spin[] = {0x54, 0x00, 0x80};
@@ -449,6 +533,7 @@ int main(void)
     check_pause_port();
     check_renderer_modes();
     check_sound_parser();
+    check_sound_commands();
     check_frame_limits();
     return 0;
 }

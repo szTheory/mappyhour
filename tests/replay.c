@@ -50,7 +50,9 @@ static const struct {
 
 enum { TABLE_SIZE = sizeof(table) / sizeof(table[0]) };
 
+/* The diagnostic, and the same program without its sound writes. */
 static uint8_t image[MAPPY_IMAGE_SIZE];
+static uint8_t nosound[MAPPY_IMAGE_SIZE];
 
 typedef struct {
     MappyMachine machine;
@@ -59,10 +61,16 @@ typedef struct {
     uint8_t pixels[MAPPY_SCREEN_PIXELS];
 } Replay;
 
-static void start(Replay *replay)
+static void start_image(Replay *replay, const uint8_t *cartridge)
 {
     memset(replay, 0, sizeof(*replay));
-    assert(mappy_load(&replay->machine, image, sizeof(image)) == MAPPY_LOAD_OK);
+    assert(mappy_load(&replay->machine, cartridge, MAPPY_IMAGE_SIZE) ==
+           MAPPY_LOAD_OK);
+}
+
+static void start(Replay *replay)
+{
+    start_image(replay, image);
 }
 
 static void frame(Replay *replay, uint32_t buttons)
@@ -246,6 +254,89 @@ static void check_first_trigger(void)
     assert(sounding(&replay) == 0);
 }
 
+/* The cue schedule: idle, one input held, released. */
+enum {
+    PRESS_FRAME = 3, RELEASE_FRAME = 7, CUE_FRAMES = 10,
+    HALF_PERIOD = 24, EDGE_BOUND = 100, LEVEL = 8192
+};
+
+/* The samples of all frames joined, so that runs cross frame boundaries. */
+typedef struct {
+    int16_t sample[CUE_FRAMES * MAPPY_AUDIO_MAX_SAMPLES];
+    size_t first[CUE_FRAMES + 1]; /* first sample of each frame, then the end */
+    uint8_t marker[CUE_FRAMES];
+    uint8_t trigger[CUE_FRAMES];
+} Stream;
+
+static void record(Stream *stream, const uint8_t *cartridge, uint32_t input)
+{
+    static Replay replay;
+    start_image(&replay, cartridge);
+    size_t length = 0;
+    for (int i = 0; i < CUE_FRAMES; ++i) {
+        int held = i >= PRESS_FRAME && i < RELEASE_FRAME;
+        frame(&replay, held ? input : 0);
+        stream->first[i] = length;
+        memcpy(stream->sample + length, replay.audio,
+               replay.samples * sizeof(replay.audio[0]));
+        length += replay.samples;
+        stream->marker[i] = cell(&replay, MARKER_X, MARKER_Y);
+        stream->trigger[i] = cell(&replay, 9, 4);
+    }
+    stream->first[CUE_FRAMES] = length;
+}
+
+static void check_silent(const Stream *stream)
+{
+    for (size_t i = 0; i < stream->first[CUE_FRAMES]; ++i)
+        assert(stream->sample[i] == 0);
+}
+
+/* A 1,000 Hz square wave from the press frame to the release frame. */
+static void check_cue_shape(void)
+{
+    static Stream stream;
+    record(&stream, image, MAPPY_INPUT_P1_T1);
+    size_t end = stream.first[CUE_FRAMES];
+
+    size_t onset = 0;
+    while (onset < end && stream.sample[onset] == 0)
+        ++onset;
+    assert(onset >= stream.first[PRESS_FRAME]);
+    assert(onset < stream.first[PRESS_FRAME] + EDGE_BOUND);
+
+    size_t last = end - 1;
+    while (last > onset && stream.sample[last] == 0)
+        --last;
+    assert(last + 1 >= stream.first[RELEASE_FRAME]);
+    assert(last < stream.first[RELEASE_FRAME] + EDGE_BOUND);
+
+    /* Full level throughout, changing sign exactly every half period. */
+    for (size_t i = onset; i <= last; ++i) {
+        int high = (i - onset) / HALF_PERIOD % 2 == 0;
+        assert(stream.sample[i] == (high ? LEVEL : -LEVEL));
+    }
+    for (size_t i = last + 1; i < end; ++i)
+        assert(stream.sample[i] == 0);
+}
+
+/* Without the guest's sound writes the picture still answers, silently. */
+static void check_no_sound_write(void)
+{
+    static Stream stream;
+    record(&stream, nosound, MAPPY_INPUT_P1_T1);
+    for (int i = PRESS_FRAME; i < RELEASE_FRAME; ++i)
+        assert(stream.marker[i] == 0x44 && stream.trigger[i] == 0xcc);
+    check_silent(&stream);
+}
+
+static void check_other_trigger_is_silent(void)
+{
+    static Stream stream;
+    record(&stream, image, MAPPY_INPUT_P2_T1);
+    check_silent(&stream);
+}
+
 static void check_refused_frames(void)
 {
     static Replay replay;
@@ -274,15 +365,19 @@ static void check_refused_frames(void)
     assert(cell(&replay, 9, 4) == 0xcc);
 }
 
+static int read_image(const char *name, uint8_t *cartridge)
+{
+    FILE *file = fopen(name, "rb");
+    if (!file)
+        return 0;
+    size_t size = fread(cartridge, 1, MAPPY_IMAGE_SIZE, file);
+    return fclose(file) == 0 && size == MAPPY_IMAGE_SIZE;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2)
-        return 2;
-    FILE *file = fopen(argv[1], "rb");
-    if (!file)
-        return 2;
-    size_t size = fread(image, 1, sizeof(image), file);
-    if (fclose(file) != 0 || size != sizeof(image))
+    if (argc != 3 || !read_image(argv[1], image) ||
+        !read_image(argv[2], nosound))
         return 2;
 
     unsigned inputs = 0;
@@ -295,6 +390,9 @@ int main(int argc, char **argv)
     check_chords();
     check_first_trigger();
     check_refused_frames();
-    printf("replay ok inputs=%u\n", inputs);
+    check_cue_shape();
+    check_no_sound_write();
+    check_other_trigger_is_silent();
+    printf("replay ok inputs=%u cue=checked\n", inputs);
     return 0;
 }

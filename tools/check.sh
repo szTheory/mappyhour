@@ -59,11 +59,11 @@ check_diagnostic()
     fi
 }
 
-for variant in witness miss unsupported fault diag; do
+for variant in witness miss unsupported fault diag nosound; do
     "$task_dir/fixture" "$variant" > "$task_dir/$variant.mhd"
 done
-"$task_dir/replay-test" "$task_dir/diag.mhd"
-"$task_dir/replay-sanitized" "$task_dir/diag.mhd"
+"$task_dir/replay-test" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
+"$task_dir/replay-sanitized" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
