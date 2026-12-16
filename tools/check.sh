@@ -3,3 +3,57 @@ set -eu
 cd "$(git rev-parse --show-toplevel)"
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
+
+task_dir=$(mktemp -d "${TMPDIR:-/tmp}/mappyhour-check.XXXXXX")
+trap 'rm -rf -- "$task_dir"' EXIT
+trap 'exit 1' HUP INT TERM
+
+cc_strict()
+{
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Werror -Isrc "$@"
+}
+
+cc_strict tests/machine.c src/machine.c -o "$task_dir/machine-test"
+cc_strict tests/fixture.c -o "$task_dir/fixture"
+cc_strict tools/diagnostic.c src/machine.c -o "$task_dir/mappy-diagnostic"
+"$task_dir/machine-test"
+
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    tests/machine.c src/machine.c -o "$task_dir/machine-sanitized"
+"$task_dir/machine-sanitized"
+
+case $("${CC:-cc}" --version) in
+    *clang*)
+        cc_strict --analyze -Xanalyzer -analyzer-output=text \
+            src/machine.c tools/diagnostic.c tests/machine.c tests/fixture.c
+        ;;
+    *)
+        cc_strict -fanalyzer -c src/machine.c -o "$task_dir/machine.o"
+        cc_strict -fanalyzer -c tools/diagnostic.c -o "$task_dir/diagnostic.o"
+        ;;
+esac
+
+check_diagnostic()
+{
+    expected_status=$1
+    expected_message=$2
+    image=$3
+    status=0
+    message=$("$task_dir/mappy-diagnostic" "$image" 2>&1) || status=$?
+    if [ "$status" -ne "$expected_status" ] || [ "$message" != "$expected_message" ]; then
+        printf 'diagnostic %s: expected status %s and "%s", got status %s and "%s"\n' \
+            "${image##*/}" "$expected_status" "$expected_message" "$status" "$message" >&2
+        exit 1
+    fi
+}
+
+for variant in witness miss unsupported fault; do
+    "$task_dir/fixture" "$variant" > "$task_dir/$variant.mhd"
+done
+dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
+
+check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
+check_diagnostic 3 'guest budget pc=8006 cycles=64 video[2000]=59' "$task_dir/miss.mhd"
+check_diagnostic 2 'content malformed' "$task_dir/truncated.mhd"
+check_diagnostic 2 'content unsupported' "$task_dir/unsupported.mhd"
+check_diagnostic 3 'guest opcode pc=8005 opcode=01 address=8005 cycles=17' "$task_dir/fault.mhd"
