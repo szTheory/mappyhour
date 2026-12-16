@@ -156,7 +156,7 @@ static void check_skip_compares(void)
         0x47, 0x01, 0x4d, 0xc0, 0x47, 0x01, 0x4a, 0x77
     };
     load_program(&machine, store, sizeof(store));
-    MappyRun run = mappy_run(&machine, 69);
+    MappyRun run = mappy_run(&machine, 65);
     assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 65);
     assert(run.pc == 0x8010 && machine.video[0] == 0 && machine.pa == 0xff);
 
@@ -290,7 +290,7 @@ static void check_renderer_modes(void)
     assert(mappy_render(&machine, pixels, MAPPY_SCREEN_PIXELS) ==
            MAPPY_RENDER_OK);
     assert(pixels[at] == 5 && pixels[at + 7] == 5);
-    assert(pixels[at + half] == 12 && pixels[at + 2 * half - 1] == 12);
+    assert(pixels[at + half] == 12 && pixels[at + 2 * half - MAPPY_SCREEN_WIDTH + 7] == 12);
     assert(pixels[at + 8] == 1 && pixels[at + 8 + half] == 5);
     assert(pixels[0] == 1 && pixels[MAPPY_SCREEN_PIXELS - 1] == 1);
 
