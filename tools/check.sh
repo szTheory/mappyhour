@@ -32,7 +32,9 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 
 case $("${CC:-cc}" --version) in
     *clang*)
-        cc_strict --analyze -Xanalyzer -analyzer-output=text \
+        # Without analyzer-werror, clang reports findings and still exits 0.
+        cc_strict --analyze -Xanalyzer -analyzer-werror \
+            -Xanalyzer -analyzer-output=text \
             src/machine.c src/sound.c src/video.c tools/diagnostic.c \
             tests/machine.c tests/fixture.c tests/replay.c
         ;;
@@ -41,6 +43,8 @@ case $("${CC:-cc}" --version) in
         cc_strict -fanalyzer -c src/sound.c -o "$task_dir/sound.o"
         cc_strict -fanalyzer -c src/video.c -o "$task_dir/video.o"
         cc_strict -fanalyzer -c tools/diagnostic.c -o "$task_dir/diagnostic.o"
+        cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
+        cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
         cc_strict -fanalyzer -c tests/replay.c -o "$task_dir/replay.o"
         ;;
 esac
