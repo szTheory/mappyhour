@@ -258,8 +258,9 @@ static void check_key_matrix(void)
     for (unsigned bit = 0; bit < 24; ++bit) {
         for (unsigned column = 0; column < 8; ++column) {
             uint8_t select = (uint8_t)(0xffu & ~(1u << column));
-            uint8_t expected = column == wiring[bit].column ?
-                (uint8_t)(0xffu & ~(1u << wiring[bit].row)) : 0xff;
+            uint8_t expected = 0xff;
+            if (column == wiring[bit].column)
+                expected = (uint8_t)(0xffu & ~(1u << wiring[bit].row));
             assert(port_b(UINT32_C(1) << bit, select) == expected);
         }
     }

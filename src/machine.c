@@ -18,7 +18,8 @@ enum {
     OP_EQI_A = 0x77,
     /* Second bytes of the prefixed instructions. */
     OP2_MOV_PA_A = 0xc0, /* after 4Dh */
-    OP2_MOV_A_PB = 0xc1  /* after 4Ch */
+    OP2_MOV_A_PB = 0xc1, /* after 4Ch */
+    OP2_MOV_A_PC = 0xc2  /* after 4Ch */
 };
 
 typedef struct {
@@ -117,6 +118,12 @@ static uint8_t read_port_b(const MappyMachine *machine)
     return (uint8_t)rows;
 }
 
+/* Pause is port C bit 0, active low. The other bits read 0. */
+static uint8_t read_port_c(const MappyMachine *machine)
+{
+    return (machine->buttons & (uint32_t)MAPPY_INPUT_PAUSE) != 0 ? 0x00 : 0x01;
+}
+
 /* 48,000 samples to 2,000,000 states is 3 to 125. */
 static uint64_t sample_index(uint64_t cycles)
 {
@@ -178,7 +185,8 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
                                MAPPY_CART_BASE + MAPPY_CART_SIZE);
         if (instruction.cycles > UINT64_MAX - machine->cycles)
             return guest_fault(machine, MAPPY_STOP_CLOCK_LIMIT, opcode, pc);
-        if ((opcode == OP_PREFIX_4C && code[1] != OP2_MOV_A_PB) ||
+        if ((opcode == OP_PREFIX_4C && code[1] != OP2_MOV_A_PB &&
+             code[1] != OP2_MOV_A_PC) ||
             (opcode == OP_PREFIX_4D && code[1] != OP2_MOV_PA_A))
             return guest_fault(machine, MAPPY_STOP_OPCODE, opcode, pc);
 
@@ -211,7 +219,8 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
                                  completion);
                 break;
             case OP_PREFIX_4C:
-                machine->a = read_port_b(machine);
+                machine->a = code[1] == OP2_MOV_A_PB ? read_port_b(machine)
+                                                     : read_port_c(machine);
                 break;
             case OP_PREFIX_4D:
                 machine->pa = machine->a;

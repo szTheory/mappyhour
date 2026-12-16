@@ -53,8 +53,7 @@ static void land(Program *program, size_t target)
     program->code[target + 1] = (uint8_t)(address >> 8);
 }
 
-/* A holds port B for the selected column; a clear bit is a held control. The
- * two skips never store the unlit value over a held control. */
+/* A holds a port read; a clear bit is a held control. The two skips never store the unlit value over a held control. */
 static void indicator(Program *program, uint16_t cell, uint8_t bit, uint8_t lit)
 {
     lxi_d(program, cell);
@@ -62,6 +61,14 @@ static void indicator(Program *program, uint16_t cell, uint8_t bit, uint8_t lit)
     mvix_d(program, 0xee);
     emit2(program, 0x47, bit); /* ONI A,bit */
     mvix_d(program, lit);
+}
+
+/* Remember the last keypad key: its byte stays after release. */
+static void latch(Program *program, uint8_t bit, uint8_t value)
+{
+    lxi_d(program, 0x3192);
+    emit2(program, 0x47, bit); /* ONI A,bit: skip the store when released */
+    mvix_d(program, value);
 }
 
 static void select_column(Program *program, uint8_t column)
@@ -108,6 +115,30 @@ static void cue(Program *program)
     land(program, to_after_quiet);
 }
 
+/* The cells of one port A column, lowest port B row first. A zero cell is an
+ * unwired row. A keypad key has a latch value. */
+typedef struct {
+    uint16_t cell;
+    uint8_t lit;
+    uint8_t latch;
+} Control;
+
+static const struct {
+    uint8_t select;
+    Control rows[8];
+} columns[] = {
+    {0xfe, {{0x3085, 0xcc, 0}, {0x3066, 0xcc, 0}, {0x3089, 0xcc, 0},
+            {0x3105, 0xcc, 0}, {0x30e6, 0xcc, 0}, {0x3109, 0xcc, 0}}},
+    {0xfd, {{0x30a6, 0xcc, 0}, {0x3087, 0xcc, 0}, {0x308b, 0xcc, 0},
+            {0x3126, 0xcc, 0}, {0x3107, 0xcc, 0}, {0x310b, 0xcc, 0}}},
+    {0xfb, {[6] = {0x3132, 0x66, 0x22}, [7] = {0x3070, 0x66, 0x33}}},
+    {0xf7, {[6] = {0x3072, 0x66, 0x44}, [7] = {0x3074, 0x66, 0x55}}},
+    {0xef, {[6] = {0x30b0, 0x66, 0x66}, [7] = {0x30b2, 0x66, 0x77}}},
+    {0xdf, {[6] = {0x30b4, 0x66, 0x88}, [7] = {0x30f0, 0x66, 0x99}}},
+    {0xbf, {[6] = {0x30f2, 0x66, 0xaa}, [7] = {0x30f4, 0x66, 0xbb}}},
+    {0x7f, {[6] = {0x3130, 0x66, 0xcc}, [7] = {0x3134, 0x66, 0xdd}}}
+};
+
 /* Block graphics over a black background. No character ROM is needed. */
 static void diagnostic_program(Program *program)
 {
@@ -119,9 +150,24 @@ static void diagnostic_program(Program *program)
     mvix_d(program, 0xee);
 
     uint16_t loop = here(program);
-    select_column(program, 0xfe);
-    indicator(program, 0x3089, 0x04, 0xcc); /* P1 trigger 1 */
-    cue(program);
+    for (size_t column = 0; column < sizeof(columns) / sizeof(columns[0]);
+         ++column) {
+        select_column(program, columns[column].select);
+        for (unsigned row = 0; row < 8; ++row) {
+            const Control *control = &columns[column].rows[row];
+            uint8_t bit = (uint8_t)(1u << row);
+            if (control->cell == 0)
+                continue;
+            indicator(program, control->cell, bit, control->lit);
+            if (control->latch)
+                latch(program, bit, control->latch);
+        }
+        /* The cue needs the column FEh read still in A. */
+        if (columns[column].select == 0xfe)
+            cue(program);
+    }
+    emit2(program, 0x4c, 0xc2);              /* MOV A,PC */
+    indicator(program, 0x3077, 0x01, 0x88);  /* pause */
     emit(program, 0x54); /* JMP loop */
     emit2(program, (uint8_t)(loop & 0xff), (uint8_t)(loop >> 8));
 }
