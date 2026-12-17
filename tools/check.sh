@@ -197,4 +197,4 @@ check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.m
 check_diagnostic 3 'guest budget pc=8006 cycles=64 video[2000]=59' "$task_dir/miss.mhd"
 check_diagnostic 2 'content malformed' "$task_dir/truncated.mhd"
 check_diagnostic 2 'content unsupported' "$task_dir/unsupported.mhd"
-check_diagnostic 3 'guest opcode pc=8005 opcode=01 address=8005 cycles=17' "$task_dir/fault.mhd"
+check_diagnostic 3 'guest opcode pc=8005 opcode=06 address=8005 cycles=17' "$task_dir/fault.mhd"

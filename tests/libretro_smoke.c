@@ -886,11 +886,11 @@ static void check_guest_stop(const Image *diag, const Image *fault,
                              unsigned message_version)
 {
     static const char stop[] =
-        "guest opcode pc=8005 opcode=01 address=8005 cycles=17";
+        "guest opcode pc=8005 opcode=06 address=8005 cycles=17";
     /* The message has to carry the reason: a frontend that is not logging
      * has nothing else to show. */
     static const char shown[] =
-        "guest stopped: opcode pc=8005 opcode=01 address=8005";
+        "guest stopped: opcode pc=8005 opcode=06 address=8005";
     host.message_version = message_version;
 
     /* An earlier game in the same module has drawn a picture. */

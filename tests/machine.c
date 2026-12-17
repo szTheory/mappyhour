@@ -299,10 +299,10 @@ static void check_skip_compares(void)
     assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 65);
     assert(run.pc == 0x8010 && machine.video[0] == 0 && machine.cpu.pa == 0xff);
 
-    static const uint8_t unimplemented[] = {0x69, 0x01, 0x47, 0x01, 0x01};
+    static const uint8_t unimplemented[] = {0x69, 0x01, 0x47, 0x01, 0x06};
     load_program(&machine, unimplemented, sizeof(unimplemented));
     run = mappy_run(&machine, 100);
-    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x01);
+    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x06);
     assert(run.pc == 0x8004);
 
     static const uint8_t immediate[] = {
