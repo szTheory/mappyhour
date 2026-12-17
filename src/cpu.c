@@ -5,8 +5,7 @@
  * each instruction's state count. A skipped instruction is read whole and costs
  * its fetch only.
  *
- * Not modelled: Z, CY and HC are never changed, and there are no interrupts,
- * timer or halt. */
+ * Not modelled: interrupts, timer and halt. */
 #include "cpu.h"
 #include "cpu_table.h"
 
@@ -37,6 +36,93 @@ static void queue(Writes *writes, uint16_t address, uint8_t value)
     writes->address[writes->count] = address;
     writes->value[writes->count] = value;
     ++writes->count;
+}
+
+/* The operation index k of the instruction set, shared by every ALU form. */
+enum {
+    ANA = 1, XRA, ORA, ADDNC, GTA, SUBNB, LTA, ADD, ONA, ADC, OFFA, SUB, NEA,
+    SBB, EQA
+};
+
+static void set_flag(uint8_t *psw, uint8_t flag, int on)
+{
+    *psw = (uint8_t)(on ? *psw | flag : *psw & ~flag);
+}
+
+/* a + b + carry, setting Z, HC and CY. HC is the true half carry. */
+static uint8_t add(uint8_t a, uint8_t b, unsigned carry, uint8_t *psw)
+{
+    unsigned sum = (unsigned)a + b + carry;
+    set_flag(psw, MAPPY_PSW_Z, (uint8_t)sum == 0);
+    set_flag(psw, MAPPY_PSW_HC, (a & 15u) + (b & 15u) + carry > 15u);
+    set_flag(psw, MAPPY_PSW_CY, sum > 0xff);
+    return (uint8_t)sum;
+}
+
+/* a - b - borrow, setting Z, HC and CY to the borrows. */
+static uint8_t subtract(uint8_t a, uint8_t b, unsigned borrow, uint8_t *psw)
+{
+    uint8_t difference = (uint8_t)((unsigned)a - b - borrow);
+    set_flag(psw, MAPPY_PSW_Z, difference == 0);
+    set_flag(psw, MAPPY_PSW_HC, (a & 15u) < (b & 15u) + borrow);
+    set_flag(psw, MAPPY_PSW_CY, (unsigned)a < (unsigned)b + borrow);
+    return difference;
+}
+
+/* Operation k on a destination value a and a source b. Sets the flags, and SK
+ * if the operation's skip condition holds. Returns the result, which the
+ * caller stores only if alu_stores says so. */
+static uint8_t alu(unsigned k, uint8_t a, uint8_t b, uint8_t *psw)
+{
+    unsigned carry = k == ADC || k == SBB ? *psw & MAPPY_PSW_CY : 0u;
+    uint8_t result;
+    switch (k) {
+    case ANA:
+    case ONA:
+    case OFFA:
+        result = a & b;
+        set_flag(psw, MAPPY_PSW_Z, result == 0);
+        break;
+    case XRA:
+        result = a ^ b;
+        set_flag(psw, MAPPY_PSW_Z, result == 0);
+        break;
+    case ORA:
+        result = a | b;
+        set_flag(psw, MAPPY_PSW_Z, result == 0);
+        break;
+    case ADDNC:
+    case ADD:
+    case ADC:
+        result = add(a, b, carry, psw);
+        break;
+    default: /* GTA subtracts one more */
+        result = subtract(a, b, carry + (k == GTA), psw);
+        break;
+    }
+
+    int carried = (*psw & MAPPY_PSW_CY) != 0;
+    int zero = (*psw & MAPPY_PSW_Z) != 0;
+    int skip = ((k == ADDNC || k == GTA || k == SUBNB) && !carried) ||
+               (k == LTA && carried) ||
+               ((k == ONA || k == NEA) && !zero) ||
+               ((k == OFFA || k == EQA) && zero);
+    if (skip)
+        *psw |= MAPPY_PSW_SK;
+    return result;
+}
+
+/* The compares and tests leave their destination alone. */
+static int alu_stores(unsigned k)
+{
+    return k != GTA && k != LTA && k != ONA && k != OFFA && k != NEA &&
+           k != EQA;
+}
+
+/* A first-byte immediate opcode holds k in its high nibble and low bit. */
+static unsigned immediate_k(uint8_t opcode)
+{
+    return ((unsigned)opcode >> 4) << 1 | (opcode & 1u);
 }
 
 void mappy_cpu_reset(MappyCpu *cpu)
@@ -160,18 +246,13 @@ static MappyCpuStatus run_base(MappyCpu *cpu, const MappyBus *bus,
     case MAPPY_OP_JMP:
         cpu->pc = word;
         break;
-    case MAPPY_OP_ONI:
-        if ((*a & byte) != 0)
-            cpu->psw |= MAPPY_PSW_SK;
+    case MAPPY_OP_ALU: { /* A and an immediate byte */
+        unsigned k = immediate_k(step->bytes[0]);
+        uint8_t result = alu(k, *a, byte, &cpu->psw);
+        if (alu_stores(k))
+            *a = result;
         break;
-    case MAPPY_OP_OFFI:
-        if ((*a & byte) == 0)
-            cpu->psw |= MAPPY_PSW_SK;
-        break;
-    case MAPPY_OP_EQI:
-        if (*a == byte)
-            cpu->psw |= MAPPY_PSW_SK;
-        break;
+    }
     case MAPPY_OP_MVI: /* A is the only register with a row */
         /* Only the first of consecutive MVI A instructions loads. */
         if ((psw & MAPPY_PSW_L1) == 0)

@@ -18,14 +18,12 @@ typedef enum {
     MAPPY_OP_LXI,
     MAPPY_OP_LDAX,
     MAPPY_OP_STAX,
-    MAPPY_OP_ONI,
+    MAPPY_OP_ALU, /* the operation index k is part of the opcode */
     MAPPY_OP_MVIX,
     MAPPY_OP_MOV_A_PORT,
     MAPPY_OP_MOV_PORT_A,
     MAPPY_OP_JMP,
-    MAPPY_OP_OFFI,
-    MAPPY_OP_MVI,
-    MAPPY_OP_EQI
+    MAPPY_OP_MVI
 } MappyCpuMnemonic;
 
 typedef enum {
@@ -66,15 +64,15 @@ typedef struct {
 #define D MAPPY_GRADE_DATASHEET
 static const MappyCpuRow mappy_cpu_rows[] = {
     {0x00, 0x00, 0x00, 1, MAPPY_OP_NOP, MAPPY_ARG_NONE, 1, 4, S, D},
+    /* The immediate A forms: odd and even operation indices. */
+    {0x00, 0x07, 0x77, 0x10, MAPPY_OP_ALU, MAPPY_ARG_A_BYTE, 2, 7, S, D},
+    {0x00, 0x16, 0x76, 0x10, MAPPY_OP_ALU, MAPPY_ARG_A_BYTE, 2, 7, S, D},
     {0x00, 0x24, 0x24, 1, MAPPY_OP_LXI, MAPPY_ARG_RP_WORD, 3, 10, S, D},
     {0x00, 0x2a, 0x2a, 1, MAPPY_OP_LDAX, MAPPY_ARG_RPA, 1, 7, S, D},
     {0x00, 0x3a, 0x3a, 1, MAPPY_OP_STAX, MAPPY_ARG_RPA, 1, 7, S, D},
-    {0x00, 0x47, 0x47, 1, MAPPY_OP_ONI, MAPPY_ARG_A_BYTE, 2, 7, S, D},
     {0x00, 0x4a, 0x4a, 1, MAPPY_OP_MVIX, MAPPY_ARG_RPA_BYTE, 2, 10, E, D},
     {0x00, 0x54, 0x54, 1, MAPPY_OP_JMP, MAPPY_ARG_WORD, 3, 10, S, D},
-    {0x00, 0x57, 0x57, 1, MAPPY_OP_OFFI, MAPPY_ARG_A_BYTE, 2, 7, S, D},
     {0x00, 0x69, 0x69, 1, MAPPY_OP_MVI, MAPPY_ARG_R_BYTE, 2, 7, S, D},
-    {0x00, 0x77, 0x77, 1, MAPPY_OP_EQI, MAPPY_ARG_A_BYTE, 2, 7, S, D},
     {0x4c, 0xc1, 0xc2, 1, MAPPY_OP_MOV_A_PORT, MAPPY_ARG_A_PORT, 2, 10, S, D},
     {0x4d, 0xc0, 0xc0, 1, MAPPY_OP_MOV_PORT_A, MAPPY_ARG_PORT_A, 2, 10, S, D}
 };
