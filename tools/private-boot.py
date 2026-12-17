@@ -61,6 +61,8 @@ def find_inputs(owner):
     characters = os.path.join(roms, CHARACTER_ROM)
     if os.path.isfile(characters):
         sizes.append((characters, CHARACTER_SIZE))
+    elif os.path.lexists(characters):
+        raise Stop("ERROR", "character-rom")
     else:
         characters = "-"
     if any(os.path.getsize(path) != size for path, size in sizes):

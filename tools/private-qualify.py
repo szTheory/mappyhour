@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import zlib
 
 # The tools loaded below must leave no cache beside them.
 sys.dont_write_bytecode = True
@@ -105,6 +106,26 @@ def revision():
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
     return "private-qualify: revision=%s dirty=%d" % (found, dirty)
+
+
+def system_line(firmware, characters):
+    """Which system files a run uses, in fixed words, by the CRC-32 values that
+    the adapter expects."""
+    with open(os.path.join(ROOT, "src", "libretro.c"),
+              encoding="utf-8") as source:
+        adapter = source.read()
+
+    def word(path, name):
+        if path == "-":
+            return "absent"
+        known = re.search(r"crc32_of\(game\.%s,.*!= 0x([0-9a-f]{8})u" % name,
+                          adapter)[1]
+        with open(path, "rb") as stream:
+            found = zlib.crc32(stream.read())
+        return "known" if found == int(known, 16) else "unknown"
+
+    return "private-qualify: firmware=%s chr=%s" % (
+        word(firmware, "firmware"), word(characters, "chr"))
 
 
 def stage(name, result, reason, figures=()):
@@ -270,6 +291,7 @@ def qualify(root, emit):
         kind, reason = stop.args
         emit("private-qualify: %s reason=%s" % (kind, reason))
         return kind
+    emit(system_line(*inputs[:2]))
     results = [boot_stage(root)]
     results.extend(script_stages(inputs, root))
     for result in results:

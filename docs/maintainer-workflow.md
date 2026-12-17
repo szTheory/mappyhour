@@ -85,7 +85,8 @@ Its limits:
 
 `python3 -I tools/private-boot.py` builds a headless host and boots the files in
 `.local/owner/` for 600 frames: `roms/scv/upd7801g.s01`, optionally
-`roms/scv/epochtv.chr.s02`, and exactly one file in `cart/`. `--root` names
+`roms/scv/epochtv.chr.s02`, and exactly one file in `cart/`. Anything but a file at the character ROM's name is
+`ERROR reason=character-rom`, here and in the two tools below. `--root` names
 another directory than `.local`. It prints fixed names and integers only and
 writes nothing under the root. What it assumes is in
 [the retail profile](retail.md).
@@ -95,7 +96,7 @@ writes nothing under the root. What it assumes is in
 | `PASS` | the cartridge was entered, vblank interrupts kept arriving, no sound command was left unfinished without new bytes and no unanswered poll of INT1 was seen waiting (see below) | 0 |
 | `SKIPPED reason=` | `no-files` or `cartridge-count`: nothing was run | 0 |
 | `FAIL reason=` | `wrong-size`, `guest-stop`, `not-entered`, `no-vblank`, `vblank-stopped`, `sound-stalled` or `sound-wait` | 1 |
-| `ERROR reason=` | `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
+| `ERROR reason=` | `character-rom`, `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
 
 SKIPPED is not a pass. A PASS says that the guest kept running, not that the
 picture or the sound is right, and not that it is free of every wait for sound.
@@ -146,7 +147,7 @@ Each shot has a line with `differing`, the pixels that do not match, and
 | `PASS` | both shots match their references outside tolerated pixels | 0 |
 | `SKIPPED reason=` | `no-files`, `cartridge-count` or `no-script`: nothing was run | 0 |
 | `FAIL reason=` | `wrong-size`, `reference-missing`, `reference-format`, `reference-size`, `reference-colour`, `reference-uniform`, `reference-same`, `guest-stop`, `video-unsupported` or `mismatch` | 1 |
-| `ERROR reason=` | `script`, `tolerate`, `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
+| `ERROR reason=` | `character-rom`, `script`, `tolerate`, `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
 
 SKIPPED is not a pass. So far no reference has been captured and no real run has
 been made. How MAME's frame count lines up with a script frame is not yet known:
@@ -158,7 +159,11 @@ guest cycle 0 is taken as the start of blanking (A5 in
 `python3 -I tools/private-qualify.py` runs everything the two tools above need
 and more, on the same files: `.local/owner/`, `.local/reference/` and
 `--root` as for them. It prints a line naming the source revision and whether
-the tree had changes, a line for each stage and an overall last line.
+the tree had changes, a line naming the system files, a line for each stage and
+an overall last line. The second line reads
+`firmware=known|unknown chr=known|unknown|absent`, where `known` means the
+CRC-32 that the core expects. It changes no verdict: read it before counting a
+`PASS`.
 
 | Stage | What it passes on |
 | --- | --- |
@@ -185,7 +190,7 @@ The run without directions takes them out of the lines after `play` only.
 | `PASS` | `none` | 0 |
 | `SKIPPED` | `no-files`, `cartridge-count`, `no-script`, or `no-reference` for a stage that needs a reference that was refused | 0 |
 | `FAIL` | those of the boot and frames tools, `video-unsupported` (any frame, not only a shot), `play-too-short`, `freeze`, `not-silent`, `play-shape`, `control-started`, `directions-no-effect`, `replay-differs` | 1 |
-| `ERROR` | `script`, `tolerate`, `build`, `run`, `timeout`, `internal` or `log` | 2 |
+| `ERROR` | `character-rom`, `script`, `tolerate`, `build`, `run`, `timeout`, `internal` or `log` | 2 |
 
 The last line is the worst of the stages in the order `FAIL`, `ERROR`,
 `SKIPPED`, `PASS`, so a stage that did not run never gives `PASS`.

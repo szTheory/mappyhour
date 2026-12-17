@@ -50,15 +50,16 @@ def files(top):
                   for directory, _, names in os.walk(top) for name in names)
 
 
-def stand_ins(work):
-    """The firmware and cartridge that tests/fixture.c writes."""
+def stand_ins(work, variants=("firmware", "cart")):
+    """The stand-ins that tests/fixture.c writes, by default the firmware and
+    the cartridge."""
     fixture = os.path.join(work, "fixture")
     subprocess.run(
         [os.environ.get("CC", "cc"), "-std=c11", "-Isrc", "tests/fixture.c",
          "-o", fixture], cwd=ROOT, check=True, timeout=120)
     return [subprocess.run([fixture, variant], stdout=subprocess.PIPE,
                            check=True, timeout=60).stdout
-            for variant in ("firmware", "cart")]
+            for variant in variants]
 
 
 def picture(*blocks, width=WIDTH, height=HEIGHT, background=BLACK):

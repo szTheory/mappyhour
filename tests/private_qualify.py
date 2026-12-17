@@ -33,6 +33,8 @@ write, files, png, picture = (frames_test.write, frames_test.files,
                               frames_test.png, frames_test.picture)
 
 STAGES = ("boot", "frames", "play", "replay", "ramff")
+# The stand-ins whose checksums are the recognized ones, filled in by main.
+KNOWN = {}
 PLAY_FRAMES = 3600
 
 SCRIPT = """# authored
@@ -144,8 +146,9 @@ def run(top, status, **environment):
 def stages(lines):
     """The fields of each stage line, in the fixed order."""
     assert lines[0].startswith("private-qualify: revision="), lines
+    assert lines[1].startswith("private-qualify: firmware="), lines
     found = {}
-    for line in lines[1:-1]:
+    for line in lines[2:-1]:
         values = dict(field.split("=", 1) for field in line.split()[1:])
         found[values["stage"]] = values
     assert tuple(found) == STAGES, lines
@@ -157,10 +160,18 @@ def verdicts(found):
             for name, values in found.items()}
 
 
+def characters(top):
+    """Where a planted character ROM goes."""
+    return os.path.join(top, "local", "owner", "roms", "scv",
+                        "epochtv.chr.s02")
+
+
 def check_pass(top, firmware):
-    plant(top, firmware, stand_in())
+    plant(top, KNOWN["firmware-known"], stand_in())
+    write(characters(top), KNOWN["chr-known"])
     lines = run(top, 0)
     assert lines[-1] == "private-qualify: PASS", lines
+    assert lines[1] == "private-qualify: firmware=known chr=known", lines
     found = stages(lines)
     assert verdicts(found) == {name: ("PASS", "none") for name in STAGES}, \
         lines
@@ -291,7 +302,9 @@ shot gameplay
 
 def check_freeze(top, firmware):
     plant(top, firmware, stand_in(changing=False))
+    write(characters(top), bytes(1024))
     lines = run(top, 1)
+    assert lines[1] == "private-qualify: firmware=unknown chr=unknown", lines
     assert lines[-1] == "private-qualify: FAIL", lines
     found = stages(lines)
     assert verdicts(found)["play"] == ("FAIL", "freeze"), lines
@@ -340,6 +353,7 @@ chmod +x "$out"
     lines = run(top, 1, CC=compiler, OUTPUTS=outputs,
                 REAL_CC=os.environ.get("CC", "cc"))
     assert lines[-1] == "private-qualify: FAIL", lines
+    assert lines[1] == "private-qualify: firmware=unknown chr=absent", lines
     assert verdicts(stages(lines)) == {
         "boot": ("PASS", "none"),
         "frames": ("FAIL", "reference-missing"),
@@ -381,9 +395,22 @@ def check_broken_tool(top, firmware):
             assert stream.read() == result.stdout, broken
 
 
+def check_character_rom_not_a_file(top, firmware):
+    """Something else at its name is an error, not an absent file."""
+    for name, place in (
+            ("directory", os.mkdir),
+            ("link", lambda path: os.symlink("nowhere", path))):
+        case = os.path.join(top, name)
+        plant(case, firmware, stand_in())
+        place(characters(case))
+        assert run(case, 2, CC="false")[1:] == \
+            ["private-qualify: ERROR reason=character-rom"], name
+
+
 CHECKS = (check_pass, check_freeze, check_filled_ram, check_no_files,
           check_no_script, check_no_reference, check_no_build,
-          check_idle_minute, check_broken_tool)
+          check_idle_minute, check_broken_tool,
+          check_character_rom_not_a_file)
 
 
 def main():
@@ -392,7 +419,10 @@ def main():
     check_verdicts(tool)
     check_window(tool)
     with tempfile.TemporaryDirectory() as work:
-        firmware, _ = frames_test.stand_ins(work)
+        variants = ("firmware", "firmware-known", "chr-known")
+        built = dict(zip(variants, frames_test.stand_ins(work, variants)))
+    firmware = built.pop("firmware")
+    KNOWN.update(built)
     for check in CHECKS:
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), firmware)
