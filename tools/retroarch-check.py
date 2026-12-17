@@ -476,8 +476,8 @@ def stopped(run):
     require(status == 0, "exit status %d" % status)
 
 
-STOP = "guest opcode pc=8005 opcode=01 address=8005 cycles=17"
-SHOWN = "guest stopped: opcode pc=8005 opcode=01 address=8005"
+STOP = "guest opcode pc=8005 opcode=06 address=8005 cycles=17"
+SHOWN = "guest stopped: opcode pc=8005 opcode=06 address=8005"
 
 
 def case_guest_stop(install):

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "checkpoint.h"
 #include "machine.h"
 
 #include <assert.h>
@@ -135,13 +136,16 @@ static uint32_t xorshift(uint32_t *random)
  * execution gets further than it does through plain noise. */
 static void random_program(uint8_t *code, uint32_t *random)
 {
-    size_t at = 0;
+    /* JMP over a RET that the calls go to, then LXI SP into internal RAM. */
+    static const uint8_t start[] = {0x54, 0x04, 0x80, 0x08, 0x04, 0xc0, 0xff};
+    memcpy(code, start, sizeof(start));
+    size_t at = sizeof(start);
     while (at + 32 < MAPPY_CART_SIZE / 8) {
         uint32_t pick = xorshift(random);
         uint8_t byte = (uint8_t)(pick >> 8);
         uint8_t low = (uint8_t)(pick >> 16);
         uint8_t high = (uint8_t)(0x30 + (pick >> 24 & 3));
-        switch (pick % 8) {
+        switch (pick % 12) {
         case 0: /* point DE at video memory */
             code[at++] = 0x24;
             code[at++] = low;
@@ -177,6 +181,27 @@ static void random_program(uint8_t *code, uint32_t *random)
             at += sizeof(tone);
             break;
         }
+        case 7: { /* PUSH any pair, POP into any but DE, the store pointer */
+            static const uint8_t pops[] = {0x0f, 0x1f, 0x3f};
+            code[at++] = 0x48;
+            code[at++] = (uint8_t)(0x0e | (pick >> 8 & 3) << 4);
+            code[at++] = 0x48;
+            code[at++] = pops[(pick >> 10) % 3];
+            break;
+        }
+        case 8: /* CALL the RET */
+            code[at++] = 0x44;
+            code[at++] = 0x03;
+            code[at++] = 0x80;
+            break;
+        case 9: /* op A,r: every second byte from 88h is legal */
+            code[at++] = 0x60;
+            code[at++] = (uint8_t)(0x88 + byte % 0x78);
+            break;
+        case 10: /* ADI or SUI A */
+            code[at++] = (pick & 0x100) != 0 ? 0x46 : 0x66;
+            code[at++] = low;
+            break;
         default:
             code[at++] = 0x00;
             break;
@@ -250,6 +275,139 @@ static void load_program(MappyMachine *machine, const uint8_t *code,
     assert(mappy_load(machine, image, sizeof(image)) == MAPPY_LOAD_OK);
 }
 
+static uint16_t de(const MappyMachine *machine)
+{
+    return (uint16_t)((uint32_t)machine->cpu.reg[MAPPY_REG_D] << 8 |
+                      machine->cpu.reg[MAPPY_REG_E]);
+}
+
+/* LXI SP, a call to a RET, then the instruction after the CALL. */
+static void check_call_and_return(void)
+{
+    static const uint8_t code[] = {
+        0x04, 0x90, 0xff, /* LXI SP,FF90h */
+        0x44, 0x0c, 0x80, /* CALL 800Ch */
+        0x24, 0x34, 0x12, /* LXI D,1234h */
+        0x54, 0x09, 0x80, /* spin */
+        0x08              /* RET */
+    };
+    MappyMachine machine = {0};
+    load_program(&machine, code, sizeof(code));
+    MappyRun run = mappy_run(&machine, 26);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 26);
+    assert(run.pc == 0x800c && machine.cpu.sp == 0xff8e);
+    assert(machine.ram[0x0e] == 0x06 && machine.ram[0x0f] == 0x80);
+    run = mappy_run(&machine, 21);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 47);
+    assert(run.pc == 0x8009 && machine.cpu.sp == 0xff90);
+    assert(de(&machine) == 0x1234);
+
+    /* Any split of the budget reaches the same state. */
+    static MappyMachine whole, split;
+    load_program(&whole, code, sizeof(code));
+    assert(mappy_run(&whole, 200).reason == MAPPY_STOP_BUDGET);
+    for (uint32_t step = 16; step <= 48; ++step) {
+        load_program(&split, code, sizeof(code));
+        uint64_t previous;
+        do {
+            previous = split.cycles;
+            uint64_t left = 200 - split.cycles;
+            uint32_t budget = left < step ? (uint32_t)left : step;
+            assert(mappy_run(&split, budget).reason == MAPPY_STOP_BUDGET);
+        } while (split.cycles != previous);
+        assert(split.cycles == whole.cycles && split.cpu.pc == whole.cpu.pc);
+        assert(split.cpu.sp == whole.cpu.sp && de(&split) == de(&whole));
+        assert(memcmp(split.ram, whole.ram, sizeof(whole.ram)) == 0);
+    }
+}
+
+/* A push that reaches unmapped memory changes nothing, even when its first
+ * byte would have been taken. */
+static void check_refused_call(void)
+{
+    static const struct {
+        uint16_t sp, refused;
+    } cases[] = {
+        {0x8100, 0x80ff}, /* cartridge ROM */
+        {0xff81, 0xff7f}  /* the low byte falls below internal RAM */
+    };
+    static MappyMachine machine, before;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint8_t code[] = {
+            0x04, (uint8_t)(cases[i].sp & 0xff), (uint8_t)(cases[i].sp >> 8),
+            0x44, 0x00, 0x90
+        };
+        load_program(&machine, code, sizeof(code));
+        before = machine;
+        MappyRun run = mappy_run(&machine, 100);
+        assert(run.reason == MAPPY_STOP_WRITE && run.opcode == 0x44);
+        assert(run.address == cases[i].refused);
+        assert(run.pc == 0x8003 && run.cycles == 10);
+        assert(machine.cpu.pc == 0x8003 && machine.cpu.sp == cases[i].sp);
+        assert(memcmp(machine.ram, before.ram, sizeof(before.ram)) == 0);
+        assert(memcmp(machine.cart, before.cart, sizeof(before.cart)) == 0);
+        assert(memcmp(machine.video, before.video, sizeof(before.video)) == 0);
+    }
+}
+
+/* Internal RAM spans FF80h to FFFFh, and a reload clears it. */
+static void check_internal_ram(void)
+{
+    static const uint16_t inside[] = {0xff80, 0xffff};
+    MappyMachine machine = {0};
+    for (size_t i = 0; i < sizeof(inside) / sizeof(inside[0]); ++i) {
+        const uint8_t code[] = {
+            0x24, (uint8_t)(inside[i] & 0xff), (uint8_t)(inside[i] >> 8),
+            0x4a, 0x5a, /* MVIX D,5Ah */
+            0x2a        /* LDAX D */
+        };
+        load_program(&machine, code, sizeof(code));
+        MappyRun run = mappy_run(&machine, 27);
+        assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 27);
+        assert(machine.ram[inside[i] - MAPPY_RAM_BASE] == 0x5a);
+        assert(machine.cpu.reg[MAPPY_REG_A] == 0x5a);
+        load_program(&machine, code, 0);
+        for (size_t at = 0; at < MAPPY_RAM_SIZE; ++at)
+            assert(machine.ram[at] == 0);
+    }
+
+    static const uint8_t below[][4] = {
+        {0x24, 0x7f, 0xff, 0x2a}, /* LDAX D at FF7Fh */
+        {0x24, 0x7f, 0xff, 0x3a}  /* STAX D at FF7Fh */
+    };
+    static const MappyStop reasons[] = {MAPPY_STOP_READ, MAPPY_STOP_WRITE};
+    for (size_t i = 0; i < sizeof(below) / sizeof(below[0]); ++i) {
+        load_program(&machine, below[i], sizeof(below[i]));
+        MappyRun run = mappy_run(&machine, 100);
+        assert(run.reason == reasons[i] && run.address == 0xff7f);
+        assert(run.pc == 0x8003 && run.cycles == 10);
+    }
+}
+
+/* A word store is all or nothing across the end of the address space, and a
+ * table call with nothing mapped at its vector stops as a read. */
+static void check_word_store_and_table_call(void)
+{
+    static const uint8_t store[] = {
+        0x34, 0x34, 0x12,      /* LXI H,1234h */
+        0x70, 0x3e, 0xff, 0xff /* SHLD FFFFh */
+    };
+    MappyMachine machine = {0};
+    load_program(&machine, store, sizeof(store));
+    MappyRun run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_WRITE && run.address == 0x0000);
+    assert(run.opcode == 0x703e && run.pc == 0x8003 && run.cycles == 10);
+    assert(machine.ram[MAPPY_RAM_SIZE - 1] == 0);
+
+    static const uint8_t table_call[] = {0x04, 0x00, 0x00, 0x81};
+    load_program(&machine, table_call, sizeof(table_call));
+    run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_READ && run.address == 0x0082);
+    assert(run.pc == 0x8003 && machine.cpu.sp == 0);
+    assert(machine.ram[MAPPY_RAM_SIZE - 1] == 0 &&
+           machine.ram[MAPPY_RAM_SIZE - 2] == 0);
+}
+
 static void check_skip_compares(void)
 {
     static const struct {
@@ -271,15 +429,15 @@ static void check_skip_compares(void)
         MappyRun run = mappy_run(&machine, 24);
         assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 24);
         assert(run.pc == 0x8007);
-        assert(machine.de == (cases[i].skips ? 0 : 0x1234));
+        assert(de(&machine) == (cases[i].skips ? 0 : 0x1234));
         /* Exactly one instruction was skipped. */
-        assert(mappy_run(&machine, 10).cycles == 34 && machine.de == 0x5678);
+        assert(mappy_run(&machine, 10).cycles == 34 && de(&machine) == 0x5678);
 
         /* The pending skip survives a budget boundary. */
         load_program(&machine, code, sizeof(code));
         assert(mappy_run(&machine, 14).pc == 0x8004);
         assert(mappy_run(&machine, 10).pc == 0x8007);
-        assert(machine.de == (cases[i].skips ? 0 : 0x1234));
+        assert(de(&machine) == (cases[i].skips ? 0 : 0x1234));
     }
 
     /* A skipped store does not write; a skipped prefixed instruction consumes
@@ -289,14 +447,14 @@ static void check_skip_compares(void)
         0x47, 0x01, 0x4d, 0xc0, 0x47, 0x01, 0x4a, 0x77
     };
     load_program(&machine, store, sizeof(store));
-    MappyRun run = mappy_run(&machine, 65);
-    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 65);
-    assert(run.pc == 0x8010 && machine.video[0] == 0 && machine.pa == 0xff);
+    MappyRun run = mappy_run(&machine, 57);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 57);
+    assert(run.pc == 0x8010 && machine.video[0] == 0 && machine.cpu.pa == 0xff);
 
-    static const uint8_t unimplemented[] = {0x69, 0x01, 0x47, 0x01, 0x01};
+    static const uint8_t unimplemented[] = {0x69, 0x01, 0x47, 0x01, 0x06};
     load_program(&machine, unimplemented, sizeof(unimplemented));
     run = mappy_run(&machine, 100);
-    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x01);
+    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x06);
     assert(run.pc == 0x8004);
 
     static const uint8_t immediate[] = {
@@ -304,7 +462,50 @@ static void check_skip_compares(void)
     };
     load_program(&machine, immediate, sizeof(immediate));
     assert(mappy_run(&machine, 27).cycles == 27);
-    assert(machine.video[0] == 0x11 && machine.a == 0x5a);
+    assert(machine.video[0] == 0x11 && machine.cpu.reg[MAPPY_REG_A] == 0x5a);
+}
+
+/* A skipped instruction needs only its skip cost in the budget: 4 states per
+ * opcode byte and 3 per operand byte. */
+static void check_skip_budget(void)
+{
+    static const struct {
+        uint8_t code[3];
+        unsigned states;
+        uint16_t next;
+    } cases[] = {
+        {{0x3a}, 4, 0x8005},             /* STAX D */
+        {{0x4a, 0x77}, 7, 0x8006},       /* MVIX D,byte */
+        {{0x54, 0x00, 0x80}, 10, 0x8007}, /* JMP */
+        {{0x4d, 0xc0}, 8, 0x8006}        /* MOV PA,A */
+    };
+    MappyMachine machine = {0};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint8_t code[] = {
+            0x69, 0x01, 0x47, 0x01, /* ONI skips what follows */
+            cases[i].code[0], cases[i].code[1], cases[i].code[2]
+        };
+        load_program(&machine, code, sizeof(code));
+        assert(mappy_run(&machine, 14).cycles == 14);
+        MappyRun run = mappy_run(&machine, cases[i].states - 1);
+        assert(run.cycles == 14 && run.pc == 0x8004);
+        run = mappy_run(&machine, cases[i].states);
+        assert(run.reason == MAPPY_STOP_BUDGET);
+        assert(run.cycles == 14 + cases[i].states && run.pc == cases[i].next);
+    }
+}
+
+/* A read-modify-write of port A starts from its output latch, not from
+ * another port's pins. */
+static void check_port_a_read(void)
+{
+    static const uint8_t code[] = {0x64, 0x98, 0x00}; /* ORI PA,00h */
+    MappyMachine machine = {0};
+    load_program(&machine, code, sizeof(code));
+    machine.cpu.pa = 0xfb;
+    MappyRun run = mappy_run(&machine, 17);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 17);
+    assert(machine.cpu.pa == 0xfb);
 }
 
 static void check_mvi_a_chain(void)
@@ -317,33 +518,154 @@ static void check_mvi_a_chain(void)
     };
     MappyMachine machine = {0};
     load_program(&machine, code, sizeof(code));
-    assert(mappy_run(&machine, 7).cycles == 7 && machine.a == 0x01);
-    assert(mappy_run(&machine, 14).cycles == 21 && machine.a == 0x01);
-    assert(mappy_run(&machine, 11).cycles == 32 && machine.a == 0x04);
-    assert(mappy_run(&machine, 21).cycles == 53 && machine.a == 0x05);
+    assert(mappy_run(&machine, 7).cycles == 7 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x01);
+    assert(mappy_run(&machine, 14).cycles == 21 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x01);
+    assert(mappy_run(&machine, 11).cycles == 32 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x04);
+    assert(mappy_run(&machine, 21).cycles == 53 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x05);
+}
+
+/* The machine serves no peripheral: the access stops by name before anything
+ * changes, and stays stopped. */
+static void check_peripheral_stop(const uint8_t *code, size_t size,
+                                  uint32_t setup, uint16_t opcode,
+                                  uint16_t address)
+{
+    static MappyMachine machine, expected;
+    load_program(&machine, code, size);
+    MappyRun run = mappy_run(&machine, setup);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == setup);
+    uint16_t pc = run.pc;
+    memcpy(&expected, &machine, sizeof(expected));
+
+    run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_PERIPHERAL && run.opcode == opcode);
+    assert(run.pc == pc && run.address == address && run.cycles == setup);
+    expected.faulted = 1;
+    memcpy(&expected.fault, &machine.fault, sizeof(expected.fault));
+    assert(memcmp(&machine, &expected, sizeof(machine)) == 0);
+
+    MappyRun again = mappy_run(&machine, 100);
+    assert(again.reason == run.reason && again.opcode == run.opcode);
+    assert(again.pc == run.pc && again.address == run.address);
+    assert(again.cycles == run.cycles);
+    assert(memcmp(&machine, &expected, sizeof(machine)) == 0);
+}
+
+/* IN and OUT, after MVI A,5Ah and LXI B,1234h. */
+static void check_external_stops(void)
+{
+    static const uint8_t prefixes[] = {0x4c, 0x4d};
+    for (size_t i = 0; i < sizeof(prefixes); ++i) {
+        const uint8_t code[] = {0x69, 0x5a, 0x14, 0x34, 0x12,
+                                prefixes[i], 0x07};
+        check_peripheral_stop(code, sizeof(code), 17,
+                              (uint16_t)(prefixes[i] << 8 | 0x07), 0x1207);
+    }
+}
+
+/* SIO, MOV A,S, MOV S,A, PEN and PEX, after MVI A,5Ah. */
+static void check_serial_and_port_e_stops(void)
+{
+    static const struct {
+        uint8_t code[2];
+        size_t size;
+        uint16_t opcode;
+    } cases[] = {
+        {{0x09}, 1, 0x09},
+        {{0x4c, 0xc8}, 2, 0x4cc8},
+        {{0x4d, 0xc8}, 2, 0x4dc8},
+        {{0x48, 0x2d}, 2, 0x482d}, /* PEX */
+        {{0x48, 0x2c}, 2, 0x482c}  /* PEN */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint8_t code[4] = {0x69, 0x5a};
+        memcpy(code + 2, cases[i].code, cases[i].size);
+        check_peripheral_stop(code, 2 + cases[i].size, 7, cases[i].opcode,
+                              0x8002);
+    }
+}
+
+/* Run a whole program that ends within the given states, and return A. */
+static uint8_t run_to(MappyMachine *machine, const uint8_t *code, size_t size,
+                      uint32_t buttons, uint32_t states)
+{
+    load_program(machine, code, size);
+    machine->buttons = buttons;
+    MappyRun run = mappy_run(machine, states);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == states);
+    assert(run.pc == MAPPY_CART_BASE + size);
+    return machine->cpu.reg[MAPPY_REG_A];
+}
+
+/* Every latch is stored and PER changes nothing. A port read gives the port A
+ * latch, the keyboard rows, the pause bit or the mask. */
+static void check_port_latches(void)
+{
+    static const uint8_t store[] = {
+        0x69, 0x11, 0x4d, 0xc0, 0x69, 0x22, 0x4d, 0xc1,
+        0x69, 0x33, 0x4d, 0xc2, 0x69, 0x44, 0x4d, 0xc3,
+        0x69, 0x55, 0x4d, 0xc4, 0x69, 0x66, 0x4d, 0xc5,
+        0x69, 0x77, 0x4d, 0xc6, 0x69, 0x88, 0x4d, 0xc7,
+        0x48, 0x3c
+    };
+    static MappyMachine machine;
+    assert(run_to(&machine, store, sizeof(store), 0, 147) == 0x88);
+    const MappyCpu *cpu = &machine.cpu;
+    assert(cpu->pa == 0x11 && cpu->pb == 0x22 && cpu->pc_latch == 0x33);
+    assert(cpu->mk == 0x44 && cpu->mb == 0x55 && cpu->mc == 0x66);
+    assert(cpu->tm0 == 0x77 && cpu->tm1 == 0x88);
+
+    load_program(&machine, store, 0);
+    assert(cpu->pa == 0xff && cpu->pb == 0 && cpu->pc_latch == 0);
+    assert(cpu->mk == 0xff && cpu->mb == 0xff && cpu->mc == 0xff);
+    assert(cpu->tm0 == 0 && cpu->tm1 == 0);
+
+    static const uint8_t port_a[] = {0x69, 0xfb, 0x4d, 0xc0,
+                                     0x69, 0x00, 0x4c, 0xc0};
+    assert(run_to(&machine, port_a, sizeof(port_a), 0, 34) == 0xfb);
+
+    /* The port B latch does not show on the pins: the keys do. */
+    static const uint8_t port_b_rows[] = {0x69, 0xfe, 0x4d, 0xc0,
+                                          0x4d, 0xc1, 0x4c, 0xc1};
+    assert(run_to(&machine, port_b_rows, sizeof(port_b_rows),
+                  MAPPY_INPUT_P1_UP, 37) == 0xfd);
+
+    static const uint8_t port_c[] = {0x69, 0x5a, 0x4d, 0xc2, 0x4c, 0xc2};
+    assert(run_to(&machine, port_c, sizeof(port_c), 0, 27) == 0x01);
+    assert(run_to(&machine, port_c, sizeof(port_c), MAPPY_INPUT_PAUSE, 27) ==
+           0x00);
+
+    static const uint8_t mask[] = {0x69, 0x17, 0x4d, 0xc3,
+                                   0x69, 0x00, 0x4c, 0xc3};
+    assert(run_to(&machine, mask, sizeof(mask), 0, 34) == 0x17);
 }
 
 static void check_prefix_and_read_faults(void)
 {
     MappyMachine machine = {0};
+    static const uint8_t illegal[] = {0x48, 0x05};
+    load_program(&machine, illegal, sizeof(illegal));
+    MappyRun stopped = mappy_run(&machine, 100);
+    assert(stopped.reason == MAPPY_STOP_OPCODE);
+    assert(stopped.opcode == 0x4805); /* both bytes */
+    assert(stopped.pc == 0x8000 && stopped.cycles == 0);
+
     static const uint8_t prefixes[] = {0x4c, 0x4d};
     for (size_t i = 0; i < sizeof(prefixes); ++i) {
-        const uint8_t code[] = {prefixes[i], 0x00};
-        load_program(&machine, code, sizeof(code));
-        MappyRun run = mappy_run(&machine, 100);
-        assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == prefixes[i]);
-        assert(run.pc == 0x8000 && run.cycles == 0);
-
         uint8_t image[MAPPY_IMAGE_SIZE] = {'M', 'H', 'D', 'G', 1, 1, 0, 0,
                                            0x54, 0xff, 0x9f};
         image[sizeof(image) - 1] = prefixes[i];
         assert(mappy_load(&machine, image, sizeof(image)) == MAPPY_LOAD_OK);
-        run = mappy_run(&machine, 100);
+        MappyRun run = mappy_run(&machine, 100);
         assert(run.reason == MAPPY_STOP_FETCH && run.opcode == prefixes[i]);
         assert(run.pc == 0x9fff && run.address == 0xa000);
     }
 
-    static const uint16_t unreadable[] = {0x1fff, 0x3404, 0x3600, 0x8000};
+    static const uint16_t unreadable[] = {0x1fff, 0x3404, 0x3600, 0xa000};
     for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); ++i) {
         const uint8_t code[] = {0x24, (uint8_t)(unreadable[i] & 0xff),
                                 (uint8_t)(unreadable[i] >> 8), 0x2a};
@@ -353,11 +675,26 @@ static void check_prefix_and_read_faults(void)
         assert(run.address == unreadable[i] && run.pc == 0x8003);
     }
 
+    /* The cartridge reads as data. */
+    static const uint8_t read_cart[] = {0x24, 0x00, 0x80, 0x2a};
+    load_program(&machine, read_cart, sizeof(read_cart));
+    assert(mappy_run(&machine, 17).cycles == 17);
+    assert(machine.cpu.reg[MAPPY_REG_A] == 0x24);
+
+    /* Video memory is fetched like any mapped memory: here its cleared bytes
+     * run as NOPs. */
+    static const uint8_t into_video[] = {0x54, 0x00, 0x20};
+    load_program(&machine, into_video, sizeof(into_video));
+    MappyRun ran = mappy_run(&machine, 18);
+    assert(ran.reason == MAPPY_STOP_BUDGET && ran.cycles == 18);
+    assert(ran.pc == 0x2002);
+
     static const uint8_t read_back[] = {
         0x24, 0x03, 0x34, 0x4a, 0x6b, 0x2a
     };
     load_program(&machine, read_back, sizeof(read_back));
-    assert(mappy_run(&machine, 27).cycles == 27 && machine.a == 0x6b);
+    assert(mappy_run(&machine, 27).cycles == 27 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x6b);
 
     static const uint8_t unmapped[] = {0x24, 0x04, 0x34, 0x4a, 0x01};
     load_program(&machine, unmapped, sizeof(unmapped));
@@ -373,8 +710,8 @@ static uint8_t port_b(uint32_t buttons, uint8_t select)
     load_program(&machine, code, sizeof(code));
     machine.buttons = buttons;
     assert(mappy_run(&machine, 27).cycles == 27);
-    assert(machine.pa == select);
-    return machine.a;
+    assert(machine.cpu.pa == select);
+    return machine.cpu.reg[MAPPY_REG_A];
 }
 
 static void check_key_matrix(void)
@@ -406,7 +743,8 @@ static void check_key_matrix(void)
     MappyMachine machine = {0};
     load_program(&machine, unselected, sizeof(unselected));
     machine.buttons = MAPPY_INPUT_ALL;
-    assert(mappy_run(&machine, 10).cycles == 10 && machine.a == 0xff);
+    assert(mappy_run(&machine, 10).cycles == 10 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0xff);
 }
 
 /* Port C bit 0 is the pause key, active low; the other bits read 0. */
@@ -427,7 +765,8 @@ static void check_pause_port(void)
         machine.buttons = cases[i].buttons;
         MappyRun run = mappy_run(&machine, 10);
         assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 10);
-        assert(run.pc == 0x8002 && machine.a == cases[i].port);
+        assert(run.pc == 0x8002 &&
+               machine.cpu.reg[MAPPY_REG_A] == cases[i].port);
     }
 }
 
@@ -472,6 +811,13 @@ static void check_renderer_modes(void)
         assert(pixels[i] == 0xaa);
     assert(mappy_render(&machine, pixels, sizeof(pixels)) == MAPPY_RENDER_OK);
     assert(pixels[MAPPY_SCREEN_PIXELS] == 0xaa);
+
+    /* A machine that never loaded renders color 0 everywhere. */
+    static const MappyMachine unloaded;
+    assert(mappy_render(&unloaded, pixels, MAPPY_SCREEN_PIXELS) ==
+           MAPPY_RENDER_OK);
+    for (size_t i = 0; i < MAPPY_SCREEN_PIXELS; ++i)
+        assert(pixels[i] == 0);
 }
 
 static void send(MappySound *sound, const uint8_t *bytes, size_t size)
@@ -525,6 +871,28 @@ static void check_sound_parser(void)
     run = mappy_run_frame(&machine, 0, frame_audio, MAPPY_AUDIO_MAX_SAMPLES,
                           &samples);
     assert(run.reason == MAPPY_STOP_SOUND && samples == 0 && run.cycles == 10);
+}
+
+/* A refused sound byte takes no samples up to itself and leaves the tone where
+ * it was. */
+static void check_refused_sound_leaves_tone(void)
+{
+    static uint8_t code[128]; /* NOP unless written below */
+    static const uint8_t start[] = {
+        0x24, 0x00, 0x36, 0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10
+    };
+    memcpy(code, start, sizeof(start));
+    code[sizeof(start) + 100] = 0x4a; /* 400 states later */
+    code[sizeof(start) + 101] = 0x01;
+
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    MappyMachine machine = {0};
+    load_program(&machine, code, sizeof(code));
+    size_t samples = 1;
+    MappyRun run = mappy_run_frame(&machine, 0, audio,
+                                   MAPPY_AUDIO_MAX_SAMPLES, &samples);
+    assert(run.reason == MAPPY_STOP_SOUND && run.cycles == 450);
+    assert(machine.sound.playing && machine.sound.phase == 0);
 }
 
 /* Sound commands: direct writes and small guest programs. */
@@ -703,22 +1071,176 @@ static void check_sound_address(void)
 static void check_prefix_second_bytes(void)
 {
     static const uint8_t wrong[][2] = {
-        {0x4c, 0xc0}, {0x4d, 0xc1}, {0x4d, 0xc2}
+        {0x4c, 0xc4}, {0x4c, 0xc9}, {0x4d, 0xc9}
     };
     MappyMachine machine = {0};
     for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); ++i) {
         load_program(&machine, wrong[i], sizeof(wrong[i]));
         MappyRun run = mappy_run(&machine, 100);
-        assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == wrong[i][0]);
+        assert(run.reason == MAPPY_STOP_OPCODE);
+        assert(run.opcode == (wrong[i][0] << 8 | wrong[i][1]));
         assert(run.pc == 0x8000 && run.cycles == 0);
     }
 
     /* MVI A,01h; ONI A,01h skips the prefixed instruction after them. */
-    static const uint8_t skipped[] = {0x69, 0x01, 0x47, 0x01, 0x4c, 0x00};
+    static const uint8_t skipped[] = {0x69, 0x01, 0x47, 0x01, 0x48, 0x05};
     load_program(&machine, skipped, sizeof(skipped));
     MappyRun run = mappy_run(&machine, 100);
-    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x4c);
+    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x4805);
     assert(run.pc == 0x8004 && run.cycles == 14);
+
+    /* A skipped IN touches no peripheral. */
+    static const uint8_t passed[] = {0x69, 0x01, 0x47, 0x01, 0x4c, 0x00};
+    load_program(&machine, passed, sizeof(passed));
+    run = mappy_run(&machine, 22);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 22);
+    assert(run.pc == 0x8006);
+}
+
+/* A timer interrupt pushes into internal RAM and reaches the vector, where no
+ * firmware is mapped: the stop names it. */
+static void check_timer_interrupt(void)
+{
+    static const uint8_t code[] = {
+        0x04, 0xc0, 0xff, /* LXI SP,FFC0h */
+        0x69, 0x07,       /* MVI A,07h */
+        0x4d, 0xc6,       /* MOV TM0,A: a period of 64 states */
+        0x69, 0xfd,       /* MVI A,FDh */
+        0x4d, 0xc3,       /* MOV MK,A: INTT only */
+        0x48, 0x2b,       /* STC */
+        0x48, 0x20,       /* EI */
+        0x19,             /* STM, which ends at state 64 */
+        0xff              /* JR itself, 13 states */
+    };
+    static MappyMachine machine;
+    load_program(&machine, code, sizeof(code));
+    /* The fifth JR passes the borrow. The entry then waits for its 19 states. */
+    MappyRun run = mappy_run(&machine, 129);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 129);
+    run = mappy_run(&machine, MAPPY_IRQ_STATES - 1);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 129);
+    assert(run.pc == 0x8010 && machine.cpu.sp == 0xffc0);
+
+    run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_FETCH && run.pc == 0x0008);
+    assert(run.address == 0x0008 && run.cycles == 148);
+    assert(machine.cpu.sp == 0xffbd && !machine.cpu.iff);
+    assert(machine.ram[0x3f] == MAPPY_PSW_CY);
+    assert(machine.ram[0x3e] == 0x80 && machine.ram[0x3d] == 0x10);
+
+    /* Any split of the budget stops at the same place. */
+    static MappyMachine split;
+    for (uint32_t step = 19; step <= 64; ++step) {
+        load_program(&split, code, sizeof(code));
+        MappyRun part;
+        do
+            part = mappy_run(&split, step);
+        while (part.reason == MAPPY_STOP_BUDGET && part.cycles < 148);
+        part = mappy_run(&split, step);
+        assert(part.reason == run.reason && part.pc == run.pc);
+        assert(part.cycles == run.cycles);
+        assert(memcmp(split.ram, machine.ram, sizeof(split.ram)) == 0);
+    }
+
+    /* A stack in the cartridge refuses the push, and nothing changes. */
+    static const uint8_t refused[] = {
+        0x04, 0x00, 0x90, 0x69, 0x00, 0x4d, 0xc6, 0x69, 0xfd, 0x4d, 0xc3,
+        0x48, 0x20, 0x19, 0xff
+    };
+    load_program(&machine, refused, sizeof(refused));
+    run = mappy_run(&machine, 200);
+    assert(run.reason == MAPPY_STOP_WRITE && run.opcode == 0);
+    assert(run.pc == 0x800e && run.address == 0x8fff);
+    assert(machine.cpu.sp == 0x9000 && machine.cpu.iff);
+    assert(machine.cpu.requests == MAPPY_IRQ_INTT);
+}
+
+/* A guest halted with every source masked is not a fault: it uses up its
+ * budget in idle steps. */
+static void check_halt(void)
+{
+    static const uint8_t code[] = {0x01}; /* HLT */
+    static MappyMachine machine;
+    load_program(&machine, code, sizeof(code));
+    MappyRun run = mappy_run(&machine, 1000);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 998);
+    assert(run.pc == 0x8001 && machine.cpu.halted && !machine.faulted);
+}
+
+static int a_loaded(const MappyMachine *machine)
+{
+    return machine->cpu.reg[MAPPY_REG_A] == 0x5a;
+}
+
+static int de_points_at_video(const MappyMachine *machine)
+{
+    return de(machine) == MAPPY_VIDEO_BASE;
+}
+
+static int byte_stored(const MappyMachine *machine)
+{
+    return machine->video[0] == 0x5a;
+}
+
+static int never(const MappyMachine *machine)
+{
+    (void)machine;
+    return 0;
+}
+
+/* The checkpoint runner counts in order and names the last one reached. */
+static void check_checkpoints(void)
+{
+    static const uint8_t store[] = {
+        0x69, 0x5a,       /* MVI A,5Ah */
+        0x24, 0x00, 0x20, /* LXI D,2000h */
+        0x3a,             /* STAX D */
+        0x54, 0x06, 0x80  /* spin */
+    };
+    static const uint8_t stops[] = {0x69, 0x5a, 0x06}; /* 06h is illegal */
+    static const Checkpoint list[] = {
+        {"loaded", a_loaded},
+        {"pointed", de_points_at_video},
+        {"stored", byte_stored}
+    };
+    /* The second one holds after MVI, but the first is never reached. */
+    static const Checkpoint blocked[] = {
+        {"never", never},
+        {"loaded", a_loaded}
+    };
+    static MappyMachine machine;
+    char message[CHECKPOINT_MESSAGE_SIZE];
+
+    load_program(&machine, store, sizeof(store));
+    CheckpointResult result = checkpoint_run(&machine, list, 3, 100);
+    assert(result.reached == 3 && strcmp(result.last, "stored") == 0);
+    assert(result.run.reason == MAPPY_STOP_BUDGET);
+    assert(result.run.cycles == 24 && result.run.pc == 0x8006);
+
+    /* The budget covers MVI but not LXI. */
+    load_program(&machine, store, sizeof(store));
+    result = checkpoint_run(&machine, list, 3, 16);
+    assert(result.reached == 1);
+    checkpoint_miss(&result, message, sizeof(message));
+    assert(strcmp(message,
+                  "checkpoint missed: last=loaded stop=0 pc=8002 cycles=7") ==
+           0);
+
+    load_program(&machine, store, sizeof(store));
+    result = checkpoint_run(&machine, blocked, 2, 100);
+    assert(result.reached == 0);
+    checkpoint_miss(&result, message, sizeof(message));
+    assert(strcmp(message,
+                  "checkpoint missed: last=none stop=0 pc=8006 cycles=94") ==
+           0);
+
+    load_program(&machine, stops, sizeof(stops));
+    result = checkpoint_run(&machine, list, 3, 100);
+    assert(result.reached == 1);
+    checkpoint_miss(&result, message, sizeof(message));
+    assert(strcmp(message,
+                  "checkpoint missed: last=loaded stop=2 pc=8002 cycles=7") ==
+           0);
 }
 
 static void check_frame_limits(void)
@@ -761,12 +1283,11 @@ static void check_frame_limits(void)
     assert(run.reason == MAPPY_STOP_CLOCK_LIMIT && samples == 0);
     assert(mappy_run(&machine, 100).reason == MAPPY_STOP_CLOCK_LIMIT);
 
-    machine.pa = 0;
-    machine.skip = 1;
-    machine.mvi_a_chain = 1;
+    machine.cpu.pa = 0;
+    machine.cpu.psw = MAPPY_PSW_SK | MAPPY_PSW_L1;
     machine.sound.playing = 1;
     load_program(&machine, spin, sizeof(spin));
-    assert(machine.pa == 0xff && !machine.skip && !machine.mvi_a_chain);
+    assert(machine.cpu.pa == 0xff && !machine.cpu.psw);
     assert(!machine.sound.playing && !machine.sound.length);
     assert(!machine.frame_target && !machine.frame_remainder);
     assert(!machine.buttons && !machine.faulted);
@@ -779,18 +1300,31 @@ int main(void)
     check_faults();
     check_reset_and_budget_properties();
     check_varied_content();
+    check_call_and_return();
+    check_refused_call();
+    check_internal_ram();
+    check_word_store_and_table_call();
     check_skip_compares();
+    check_skip_budget();
+    check_port_a_read();
     check_mvi_a_chain();
     check_prefix_and_read_faults();
+    check_external_stops();
+    check_serial_and_port_e_stops();
+    check_port_latches();
     check_key_matrix();
     check_pause_port();
     check_renderer_modes();
     check_sound_parser();
+    check_refused_sound_leaves_tone();
     check_sound_commands();
     check_sound_write_timing();
     check_volume_change_and_refusal();
     check_sound_address();
     check_prefix_second_bytes();
+    check_timer_interrupt();
+    check_halt();
+    check_checkpoints();
     check_frame_limits();
     check_random_frames();
     return 0;

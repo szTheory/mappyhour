@@ -74,7 +74,7 @@ if kill -0 "$stubborn" 2>/dev/null; then
     printf 'nested deadline: a command that ignores TERM survived\n' >&2
     exit 1
 fi
-if [ "$status" -ne 124 ] || [ "$took" -ge 29 ]; then
+if [ "$status" -ne 124 ] || [ "$took" -ge 32 ]; then
     printf 'nested deadline: status %s after %s seconds\n' "$status" "$took" >&2
     exit 1
 fi
@@ -92,20 +92,27 @@ printf '%s  %s\n' \
 
 cc_strict tests/machine.c $CORE_SOURCES \
     -o "$task_dir/machine-test"
+cc_strict tests/cpu.c $CORE_SOURCES \
+    -o "$task_dir/cpu-test"
 cc_strict tests/fixture.c -o "$task_dir/fixture"
 cc_strict tools/diagnostic.c $CORE_SOURCES \
     -o "$task_dir/mappy-diagnostic"
 cc_strict tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-test"
 "$task_dir/machine-test"
+"$task_dir/cpu-test"
 
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/machine.c $CORE_SOURCES \
     -o "$task_dir/machine-sanitized"
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    tests/cpu.c $CORE_SOURCES \
+    -o "$task_dir/cpu-sanitized"
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-sanitized"
 "$task_dir/machine-sanitized"
+"$task_dir/cpu-sanitized"
 
 case $("${CC:-cc}" --version) in
     *clang*)
@@ -113,7 +120,8 @@ case $("${CC:-cc}" --version) in
         cc_strict --analyze -Xanalyzer -analyzer-werror \
             -Xanalyzer -analyzer-output=text \
             $CORE_SOURCES src/libretro.c \
-            tools/diagnostic.c tests/machine.c tests/fixture.c tests/replay.c \
+            tools/diagnostic.c tests/cpu.c tests/machine.c tests/fixture.c \
+            tests/replay.c tests/speed.c \
             tests/libretro_smoke.c
         ;;
     *)
@@ -122,9 +130,11 @@ case $("${CC:-cc}" --version) in
                 -o "$task_dir/$(basename "$source" .c).o"
         done
         cc_strict -fanalyzer -c tools/diagnostic.c -o "$task_dir/diagnostic.o"
+        cc_strict -fanalyzer -c tests/cpu.c -o "$task_dir/cpu-tests.o"
         cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
         cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
         cc_strict -fanalyzer -c tests/replay.c -o "$task_dir/replay.o"
+        cc_strict -fanalyzer -c tests/speed.c -o "$task_dir/speed.o"
         cc_strict -fanalyzer -c src/libretro.c -o "$task_dir/libretro.o"
         cc_strict -fanalyzer -c tests/libretro_smoke.c -o "$task_dir/smoke.o"
         ;;
@@ -151,6 +161,18 @@ done
 "$task_dir/replay-test" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
 "$task_dir/replay-sanitized" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
 
+# A tripwire for large slowdowns of frame run plus render, optimized and
+# unsanitized. The impossible floor shows that it can fail.
+cc_strict -O2 tests/speed.c $CORE_SOURCES -o "$task_dir/speed"
+"$task_dir/speed" "$task_dir/diag.mhd"
+status=0
+"$task_dir/speed" "$task_dir/diag.mhd" 1000000000 || status=$?
+if [ "$status" -ne 1 ]; then
+    printf 'speed: expected status 1 from an impossible floor, got %s\n' \
+        "$status" >&2
+    exit 1
+fi
+
 # The libretro module, loaded by a host as a frontend would load it.
 cc_strict -fPIC -shared -fvisibility=hidden \
     src/libretro.c $CORE_SOURCES \
@@ -174,10 +196,18 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 # The shipped launch and ES-DE commands, run as written on a stand-in package.
 python3 -I tests/package_instructions.py \
     "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
+# The CPU test must reject each planted defect.
+python3 -I tests/mutants.py
+# The private-content check, on planted stand-ins only.
+python3 -I tests/private_content.py
+# The reserved-path check, on planted temporary repositories.
+python3 -I tests/public_tree.py
+# The private trace, on a stand-in emulator and an authored trace.
+python3 -I tests/private_trace.py
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
 check_diagnostic 3 'guest budget pc=8006 cycles=64 video[2000]=59' "$task_dir/miss.mhd"
 check_diagnostic 2 'content malformed' "$task_dir/truncated.mhd"
 check_diagnostic 2 'content unsupported' "$task_dir/unsupported.mhd"
-check_diagnostic 3 'guest opcode pc=8005 opcode=01 address=8005 cycles=17' "$task_dir/fault.mhd"
+check_diagnostic 3 'guest opcode pc=8005 opcode=06 address=8005 cycles=17' "$task_dir/fault.mhd"

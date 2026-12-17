@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "machine.h"
 
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
@@ -16,6 +17,7 @@ typedef struct {
 
 static void emit(Program *program, uint8_t byte)
 {
+    assert(program->at < MAPPY_CART_SIZE);
     program->code[program->at++] = byte;
 }
 
@@ -231,7 +233,7 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "unsupported") == 0)
         image[5] = 2;
     else if (strcmp(argv[1], "fault") == 0)
-        image[MAPPY_HEADER_SIZE + 5] = 0x01;
+        image[MAPPY_HEADER_SIZE + 5] = 0x06; /* no such opcode */
     else if (strcmp(argv[1], "diag") == 0 ||
              strcmp(argv[1], "nosound") == 0) {
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);

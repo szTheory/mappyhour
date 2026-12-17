@@ -144,7 +144,7 @@ the log.
 
 If the emulated program faults, a message such as
 
-  guest stopped: opcode pc=8005 opcode=01 address=8005
+  guest stopped: opcode pc=8005 opcode=06 address=8005
 
 appears for about ten seconds, the last picture stays and the sound is silent.
 The word after "stopped:" is the reason, and the numbers say where. The packaged

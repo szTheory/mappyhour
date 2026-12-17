@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
+oids=
 while read -r local_ref local_oid remote_ref remote_oid; do
     [ "$local_ref" = '(delete)' ] && continue
     tools/check-public-tree.sh --history "$local_oid"
+    oids="$oids $local_oid"
 done
+# With no private files this prints SKIPPED and lets the push go on.
+if [ -n "$oids" ]; then
+    # shellcheck disable=SC2086
+    python3 -I tools/check-private-content.py --history $oids
+fi

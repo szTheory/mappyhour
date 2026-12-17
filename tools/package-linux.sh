@@ -73,6 +73,8 @@ sed "s|@CORE_PATH@|$module|" "$work/installed/$name/es-de/es_systems.xml.in" \
 grep -qF -- "-L \"$module\"" "$work/es_systems.xml" ||
     { printf '%s\n' 'package: the ES-DE template does not name the module' >&2; exit 1; }
 xmllint --noout "$work/es_systems.xml"
+# Stops on a match or an error. Without .local/owner, as in CI, it skips.
+python3 -I tools/check-private-content.py --package "$work/out/$archive"
 mv -f "$work/out/$archive" "$work/out/$archive.sha256" dist/
 
 printf 'revision %s\n' "$revision"

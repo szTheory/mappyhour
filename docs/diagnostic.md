@@ -5,17 +5,21 @@ cartridge at `0x8000`. The machine has a 4 MHz crystal and counts instruction
 costs in states of two crystal periods: 2,000,000 states per second
 ([NEC catalog](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/nec/_dataBooks/1984_NEC_Microcomputer_Catalog.pdf),
 pp. 4-11 and 4-13). Every cycle count here is a state count. A successful load
-copies the 8 KiB cartridge payload, clears video RAM and the implemented CPU
-registers, and resets the cycle counter. The preview runs a small uPD7801G
-instruction subset. Stock firmware startup, interrupts, and addresses outside
-the implemented cartridge, video, sound and port accesses remain outside this mode.
+copies the 8 KiB cartridge payload, clears video RAM, internal RAM and the CPU
+registers, and resets the cycle counter. The diagnostic uses a small subset of
+the uPD7801 instruction set; [the CPU notes](cpu.md) describe the whole core,
+what it assumes and why it claims no hardware accuracy. Stock firmware startup,
+interrupt wiring, and addresses outside the implemented cartridge, video,
+internal RAM, sound and port accesses remain outside this mode.
 
 The guest loads DE with `0x2000`, loads A with `0x5a`, and stores A to the first
 mapped video RAM byte. The store completes at cycle 24 and the guest then loops.
 The negative program follows the same path with `0x59`. The diagnostic runner
 evaluates the byte after a budget of 64 cycles. A guest fault reports its
-instruction PC, opcode, address and elapsed cycles. If the opcode fetch itself
-failed, the opcode field is zero. Refusals and guest stops use path-free output.
+instruction PC, opcode, address and elapsed cycles. A prefixed opcode shows
+both bytes, or the prefix alone if the second cannot be fetched. If the opcode
+fetch itself failed, or an interrupt entry could not push, the opcode field is
+zero. Refusals and guest stops use path-free output.
 
 ## Interactive diagnostic
 
@@ -82,14 +86,24 @@ pad buttons and keyboard keys to them.
 
 ## Instructions
 
-These are the only instructions implemented. Any other opcode, or any other
-second byte after `4C` or `4D`, is a guest fault.
+These are the instructions the diagnostic is built from. The core runs the
+rest of the uPD7801 set too, including HLT and the interrupt and timer
+instructions; see [the CPU notes](cpu.md). An illegal encoding, `06`, `40`, `50` or an unused second byte
+after a prefix, is a guest fault. IN and OUT (`4C 00` to
+`4C BF`, `4D 00` to `4D BF`) reach the external bus, and SIO, MOV A,S, MOV S,A,
+PEN and PEX the serial interface and port E. None of these is implemented: they
+stop the guest with the reason `peripheral` and change nothing.
+
+MOV stores PA, PB, PC, MK, MB, MC, TM0 and TM1. MOV A reads PA, PB, PC or MK
+back: the port A latch, the keyboard rows, the pause bit or the mask. TM1:TM0 is
+the timer period, and with MC bit 4 clear, port C bit 4 reads the timer output.
+MB has no effect, and PER does nothing, which is assumed.
 
 | Bytes | Instruction | States | Effect |
 | --- | --- | --- | --- |
 | `00` | NOP | 4 | none |
 | `24 lo hi` | LXI D,word | 10 | DE takes the word |
-| `2A` | LDAX D | 7 | A takes the byte at DE, video RAM only |
+| `2A` | LDAX D | 7 | A takes the byte at DE, cartridge or video RAM |
 | `3A` | STAX D | 7 | store A at DE |
 | `47 nn` | ONI A,nn | 7 | skip the next instruction if `A & nn` is nonzero |
 | `4A nn` | MVIX D,nn | 10 | store `nn` at DE; A is unchanged |
@@ -101,11 +115,14 @@ second byte after `4C` or `4D`, is a guest fault.
 | `69 nn` | MVI A,nn | 7 | A takes `nn`; ignored directly after another MVI A |
 | `77 nn` | EQI A,nn | 7 | skip the next instruction if `A == nn` |
 
-A skipped instruction is read whole, has no effect and costs the same states as
-an executed one. The hex encodings and that skipped-instruction cost rest on the
-pinned MAME table alone, so treat them as medium confidence: no hardware or
-second source was checked. Stores go to video RAM (`2000h` to `3403h`) or the
-sound address `3600h`; anything else is a guest fault.
+A skipped instruction is read whole, has no effect and costs its fetch only: 4
+states for each opcode byte and 3 for each operand byte. That cost is assumed,
+not verified on hardware. No encoding was checked on hardware; the sources of
+each are graded in [the CPU notes](cpu.md#grades).
+Stores go to video RAM (`2000h` to `3403h`), internal RAM (`FF80h` to `FFFFh`)
+or the sound address `3600h`; a store anywhere else is a guest fault. Instruction
+fetches and data reads take the cartridge (`8000h` to `9FFFh`), video RAM or
+internal RAM; the sound address is write-only.
 
 ## Frame timing
 
@@ -115,7 +132,10 @@ marks only the clock as verified. That is about 33,376.31 states. The machine
 carries the fraction from frame to frame, runs only whole instructions that fit
 and yields 801 or 802 samples per frame. No wall time is read.
 
-Interrupts and vertical blanking are not modelled. The guest runs freely, and
+The CPU models its interrupts and timer, but the machine drives no interrupt
+pin: no vertical blanking source is wired. No firmware is mapped at
+the interrupt vectors, so a guest that takes an interrupt stops with `fetch` at
+its vector. The guest runs freely, and
 the picture is a snapshot of video memory at the end of the frame, not a raster.
 
 ## Video

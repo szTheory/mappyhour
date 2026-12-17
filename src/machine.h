@@ -2,6 +2,8 @@
 #ifndef MAPPY_MACHINE_H
 #define MAPPY_MACHINE_H
 
+#include "cpu.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -16,6 +18,9 @@ enum {
     MAPPY_VIDEO_BASE = 0x2000,
     MAPPY_VIDEO_SIZE = 0x1404,
     MAPPY_SOUND_ADDRESS = 0x3600,
+    /* The CPU's own RAM, at the top of the address space. */
+    MAPPY_RAM_BASE = 0xff80,
+    MAPPY_RAM_SIZE = 128,
     MAPPY_AUDIO_RATE = 48000,
     MAPPY_AUDIO_MAX_SAMPLES = 802,
     /* Japanese NTSC frames per second, as a fraction. */
@@ -71,6 +76,8 @@ typedef enum {
     MAPPY_STOP_CLOCK_LIMIT,
     MAPPY_STOP_READ,
     MAPPY_STOP_SOUND,
+    /* A peripheral the machine does not implement was asked for. */
+    MAPPY_STOP_PERIPHERAL,
     /* A frame request was invalid. Nothing advanced and nothing is retained. */
     MAPPY_STOP_REFUSED
 } MappyStop;
@@ -86,7 +93,9 @@ typedef struct {
     uint64_t cycles;
     uint16_t pc;
     uint16_t address;
-    uint8_t opcode;
+    /* The first instruction byte. A prefixed instruction whose two bytes were
+     * both fetched has the prefix in bits 8-15 and the second byte below. */
+    uint16_t opcode;
 } MappyRun;
 
 /* Behavioral tone model behind the sound command address. */
@@ -102,24 +111,23 @@ typedef struct {
 typedef struct {
     uint8_t cart[MAPPY_CART_SIZE];
     uint8_t video[MAPPY_VIDEO_SIZE];
+    uint8_t ram[MAPPY_RAM_SIZE];
     uint64_t cycles;
     /* State target of the last frame and the fraction carried to the next. */
     uint64_t frame_target;
     uint64_t frame_remainder;
     uint32_t buttons;
-    uint16_t pc;
-    uint16_t de;
-    uint8_t a;
-    uint8_t pa;
-    uint8_t skip;
-    uint8_t mvi_a_chain;
+    MappyCpu cpu;
     MappySound sound;
     int loaded;
     int faulted;
     MappyRun fault;
 } MappyMachine;
 
-/* Zero-initialize once. Admission copies the image and resets guest state.
+/* machine must be non-null for mappy_load, mappy_run and mappy_render.
+ * mappy_run_frame alone refuses a null machine.
+ *
+ * Zero-initialize once. Admission copies the image and resets guest state.
  * A refused load preserves the instance. Image storage must not overlap it. */
 MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size);
 
@@ -138,7 +146,9 @@ MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
                          int16_t *audio, size_t capacity, size_t *samples);
 
 /* Write one MAPPY_SCREEN_WIDTH by MAPPY_SCREEN_HEIGHT image of color numbers,
- * row by row. The buffer is untouched unless the result is MAPPY_RENDER_OK. */
+ * row by row. The buffer is untouched unless the result is MAPPY_RENDER_OK. A
+ * null or short buffer yields MAPPY_RENDER_TOO_SMALL. A zero-initialized
+ * machine that never loaded yields MAPPY_RENDER_OK with every pixel 0. */
 MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
                          size_t capacity);
 

@@ -20,6 +20,9 @@ cc_strict()
 # shellcheck disable=SC2086
 cc_strict tests/machine.c $CORE_SOURCES -o "$task_dir/machine-test"
 "$task_dir/machine-test"
+# shellcheck disable=SC2086
+cc_strict tests/cpu.c $CORE_SOURCES -o "$task_dir/cpu-test"
+"$task_dir/cpu-test"
 cc_strict tests/fixture.c -o "$task_dir/fixture"
 "$task_dir/fixture" diag >"$task_dir/diag.mhd"
 "$task_dir/fixture" nosound >"$task_dir/nosound.mhd"

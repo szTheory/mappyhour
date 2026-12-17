@@ -378,7 +378,7 @@ static void check_refused_frames(void)
     assert(replay.machine.frame_target == before.frame_target);
     assert(replay.machine.frame_remainder == before.frame_remainder);
     assert(replay.machine.buttons == before.buttons);
-    assert(replay.machine.pc == before.pc && !replay.machine.faulted);
+    assert(replay.machine.cpu.pc == before.cpu.pc && !replay.machine.faulted);
     assert(memcmp(replay.machine.video, before.video, sizeof(before.video)) == 0);
     frame(&replay, MAPPY_INPUT_P1_T1);
     assert(cell(&replay, 9, 4) == 0xcc);
@@ -396,9 +396,23 @@ static int read_image(const char *name, uint8_t *cartridge)
 /* Every field of guest state, compared one by one. */
 static void same_state(const MappyMachine *a, const MappyMachine *b)
 {
-    assert(a->pc == b->pc && a->cycles == b->cycles);
-    assert(a->a == b->a && a->de == b->de && a->pa == b->pa);
-    assert(a->skip == b->skip && a->mvi_a_chain == b->mvi_a_chain);
+    assert(a->cycles == b->cycles);
+    for (size_t i = 0; i < MAPPY_REG_COUNT; ++i)
+        assert(a->cpu.reg[i] == b->cpu.reg[i] &&
+               a->cpu.alt[i] == b->cpu.alt[i]);
+    assert(a->cpu.pc == b->cpu.pc && a->cpu.sp == b->cpu.sp);
+    assert(a->cpu.psw == b->cpu.psw && a->cpu.pa == b->cpu.pa);
+    assert(a->cpu.pb == b->cpu.pb && a->cpu.pc_latch == b->cpu.pc_latch);
+    assert(a->cpu.mk == b->cpu.mk && a->cpu.mb == b->cpu.mb);
+    assert(a->cpu.mc == b->cpu.mc && a->cpu.tm0 == b->cpu.tm0);
+    assert(a->cpu.tm1 == b->cpu.tm1);
+    assert(a->cpu.iff == b->cpu.iff && a->cpu.ei_delay == b->cpu.ei_delay);
+    assert(a->cpu.requests == b->cpu.requests);
+    assert(a->cpu.timer == b->cpu.timer);
+    assert(a->cpu.prescaler == b->cpu.prescaler);
+    assert(a->cpu.timer_running == b->cpu.timer_running);
+    assert(a->cpu.timer_ff == b->cpu.timer_ff);
+    assert(a->cpu.lines == b->cpu.lines && a->cpu.halted == b->cpu.halted);
     assert(a->buttons == b->buttons);
     assert(a->frame_target == b->frame_target);
     assert(a->frame_remainder == b->frame_remainder);
@@ -411,6 +425,7 @@ static void same_state(const MappyMachine *a, const MappyMachine *b)
     assert(a->sound.playing == b->sound.playing);
     assert(a->sound.phase == b->sound.phase);
     assert(memcmp(a->video, b->video, sizeof(a->video)) == 0);
+    assert(memcmp(a->ram, b->ram, sizeof(a->ram)) == 0);
     assert(memcmp(a->cart, b->cart, sizeof(a->cart)) == 0);
 }
 
@@ -503,7 +518,7 @@ static void check_reload(void)
         frame(&replay, MAPPY_INPUT_P1_T1);
     before = replay.machine;
     assert(before.sound.playing && before.frame_remainder != 0);
-    assert(before.pa != 0xff && before.buttons != 0 && before.cycles != 0);
+    assert(before.cpu.pa != 0xff && before.buttons != 0 && before.cycles != 0);
 
     memcpy(refused, image, sizeof(refused));
     refused[0] = 0;
@@ -516,8 +531,8 @@ static void check_reload(void)
     assert(mappy_load(&replay.machine, image, sizeof(image)) == MAPPY_LOAD_OK);
     assert(!replay.machine.frame_target && !replay.machine.frame_remainder);
     assert(!replay.machine.sound.playing && !replay.machine.sound.phase);
-    assert(replay.machine.pa == 0xff && !replay.machine.buttons);
-    assert(!replay.machine.skip && !replay.machine.mvi_a_chain);
+    assert(replay.machine.cpu.pa == 0xff && !replay.machine.buttons);
+    assert(!(replay.machine.cpu.psw & (MAPPY_PSW_SK | MAPPY_PSW_L1)));
     start(&fresh);
     same_state(&replay.machine, &fresh.machine);
 }
