@@ -2,6 +2,7 @@
 #include "machine.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const uint8_t witness[MAPPY_IMAGE_SIZE] = {
@@ -38,6 +39,20 @@ static void check_admission_and_budget(void)
     run = mappy_run(&machine, 64);
     assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 64);
     assert(machine.video[0] == 0x59);
+}
+
+/* Every length short of a header, each in a buffer of exactly that length, so
+ * the sanitized run catches a read past it. */
+static void check_short_header(void)
+{
+    MappyMachine machine = {0};
+    for (size_t size = 1; size < MAPPY_HEADER_SIZE; ++size) {
+        uint8_t *image = malloc(size);
+        assert(image);
+        memcpy(image, witness, size);
+        assert(mappy_load(&machine, image, size) == MAPPY_LOAD_MALFORMED);
+        free(image);
+    }
 }
 
 static void check_faults(void)
@@ -760,6 +775,7 @@ static void check_frame_limits(void)
 int main(void)
 {
     check_admission_and_budget();
+    check_short_header();
     check_faults();
     check_reset_and_budget_properties();
     check_varied_content();
