@@ -84,6 +84,9 @@ typedef struct {
     uint16_t address;
     uint8_t preset, result;
     uint8_t states;
+    /* A second byte of memory, for the two-byte forms. Unused if zero. */
+    uint16_t address2;
+    uint8_t preset2, result2;
 } Vector;
 
 #define V [MAPPY_REG_V]
@@ -418,7 +421,26 @@ static const Vector table[] = {
     {.code = {0x48, 0x37},
      .before = {.reg = {C = 0x01}, .pc = 0x0100},
      .after = {.pc = 0x0102, .psw = CY},
-     .states = 8}
+     .states = 8},
+
+    /* LXI SP,word */
+    {.code = {0x04, 0x34, 0x12},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x0103, .sp = 0x1234},
+     .states = 10},
+    /* CALL word: the return address goes high at SP-1, low at SP-2. */
+    {.code = {0x44, 0xcd, 0xab},
+     .before = {.pc = 0x12fe, .sp = 0x2000},
+     .after = {.pc = 0xabcd, .sp = 0x1ffe},
+     .address = 0x1fff, .result = 0x13, .address2 = 0x1ffe, .result2 = 0x01,
+     .states = 16},
+    /* RET */
+    {.code = {0x08},
+     .before = {.pc = 0x0100, .sp = 0x1ffe},
+     .after = {.pc = 0x1301, .sp = 0x2000},
+     .address = 0x1ffe, .preset = 0x01, .result = 0x01,
+     .address2 = 0x1fff, .preset2 = 0x13, .result2 = 0x13,
+     .states = 11}
 };
 
 #undef AR
@@ -457,8 +479,12 @@ static void check_vectors(void)
         assert(step.states == v->states);
         assert(same_cpu(&cpu, &v->before));
         flat.memory[v->address] = v->preset;
+        if (v->address2 != 0)
+            flat.memory[v->address2] = v->preset2;
         memcpy(expected_memory, flat.memory, sizeof(expected_memory));
         expected_memory[v->address] = v->result;
+        if (v->address2 != 0)
+            expected_memory[v->address2] = v->result2;
         assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
         assert(same_cpu(&cpu, &v->after));
         assert(memcmp(flat.memory, expected_memory,
@@ -927,6 +953,32 @@ static void check_refused_write(void)
     }
 }
 
+/* A refused push or pop leaves SP, PC and memory as they were. */
+static void check_refused_stack(void)
+{
+    const MappyCpu before = {.pc = 0x0100, .sp = 0x2000};
+    static const uint8_t call[4] = {0x44, 0xcd, 0xab};
+    static const uint8_t ret[4] = {0x08};
+    MappyCpu cpu = before;
+    MappyCpuStep step;
+
+    assert(place(&cpu, call, &step) == MAPPY_CPU_OK);
+    flat.refuse = 1;
+    flat.refusal = MAPPY_CPU_WRITE;
+    memcpy(expected_memory, flat.memory, sizeof(expected_memory));
+    assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_WRITE);
+    assert(step.address == 0x1fff && same_cpu(&cpu, &before));
+    assert(memcmp(flat.memory, expected_memory, sizeof(expected_memory)) == 0);
+    ++vectors;
+
+    assert(place(&cpu, ret, &step) == MAPPY_CPU_OK);
+    flat.unreadable = 1;
+    flat.hole = 0x2001; /* the second byte of the return address */
+    assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_READ);
+    assert(step.address == 0x2001 && same_cpu(&cpu, &before));
+    ++vectors;
+}
+
 /* The prefix bytes of the instruction set, each opening a second page. */
 static const uint8_t pages[] = {0x48, 0x4c, 0x4d, 0x60, 0x64, 0x70, 0x74};
 
@@ -945,6 +997,13 @@ static unsigned rows_covering(uint8_t page, uint8_t opcode)
             count += row->page == page && at == opcode;
     }
     return count;
+}
+
+/* Whether an executed instruction can continue somewhere other than after
+ * itself. */
+static int transfers(MappyCpuMnemonic mnemonic)
+{
+    return mnemonic == MAPPY_OP_CALL || mnemonic == MAPPY_OP_RET;
 }
 
 /* One encoding: legal exactly when a row covers it. Run, it moves PC by the
@@ -977,7 +1036,8 @@ static void sweep_encoding(uint8_t page, uint8_t opcode)
         assert(place(&cpu, code, &step) == MAPPY_CPU_OK);
     }
     assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
-    assert(cpu.pc == AT + length);
+    assert(transfers(mappy_cpu_rows[step.row].mnemonic) ||
+           cpu.pc == AT + length);
 
     before.psw = MAPPY_PSW_Z | MAPPY_PSW_SK | MAPPY_PSW_HC | MAPPY_PSW_L1 |
                  MAPPY_PSW_L0 | MAPPY_PSW_CY;
@@ -1053,6 +1113,7 @@ int main(void)
     check_refused_read();
     check_page_counts();
     check_refused_write();
+    check_refused_stack();
     check_sweep();
     check_rows();
     printf("cpu ok rows=%u vectors=%u\n", (unsigned)MAPPY_CPU_ROW_COUNT,

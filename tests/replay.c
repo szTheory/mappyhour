@@ -415,6 +415,7 @@ static void same_state(const MappyMachine *a, const MappyMachine *b)
     assert(a->sound.playing == b->sound.playing);
     assert(a->sound.phase == b->sound.phase);
     assert(memcmp(a->video, b->video, sizeof(a->video)) == 0);
+    assert(memcmp(a->ram, b->ram, sizeof(a->ram)) == 0);
     assert(memcmp(a->cart, b->cart, sizeof(a->cart)) == 0);
 }
 

@@ -256,6 +256,109 @@ static uint16_t de(const MappyMachine *machine)
                       machine->cpu.reg[MAPPY_REG_E]);
 }
 
+/* LXI SP, a call to a RET, then the instruction after the CALL. */
+static void check_call_and_return(void)
+{
+    static const uint8_t code[] = {
+        0x04, 0x90, 0xff, /* LXI SP,FF90h */
+        0x44, 0x0c, 0x80, /* CALL 800Ch */
+        0x24, 0x34, 0x12, /* LXI D,1234h */
+        0x54, 0x09, 0x80, /* spin */
+        0x08              /* RET */
+    };
+    MappyMachine machine = {0};
+    load_program(&machine, code, sizeof(code));
+    MappyRun run = mappy_run(&machine, 26);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 26);
+    assert(run.pc == 0x800c && machine.cpu.sp == 0xff8e);
+    assert(machine.ram[0x0e] == 0x06 && machine.ram[0x0f] == 0x80);
+    run = mappy_run(&machine, 21);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 47);
+    assert(run.pc == 0x8009 && machine.cpu.sp == 0xff90);
+    assert(de(&machine) == 0x1234);
+
+    /* Any split of the budget reaches the same state. */
+    static MappyMachine whole, split;
+    load_program(&whole, code, sizeof(code));
+    assert(mappy_run(&whole, 200).reason == MAPPY_STOP_BUDGET);
+    for (uint32_t step = 16; step <= 48; ++step) {
+        load_program(&split, code, sizeof(code));
+        uint64_t previous;
+        do {
+            previous = split.cycles;
+            uint64_t left = 200 - split.cycles;
+            uint32_t budget = left < step ? (uint32_t)left : step;
+            assert(mappy_run(&split, budget).reason == MAPPY_STOP_BUDGET);
+        } while (split.cycles != previous);
+        assert(split.cycles == whole.cycles && split.cpu.pc == whole.cpu.pc);
+        assert(split.cpu.sp == whole.cpu.sp && de(&split) == de(&whole));
+        assert(memcmp(split.ram, whole.ram, sizeof(whole.ram)) == 0);
+    }
+}
+
+/* A push that reaches unmapped memory changes nothing, even when its first
+ * byte would have been taken. */
+static void check_refused_call(void)
+{
+    static const struct {
+        uint16_t sp, refused;
+    } cases[] = {
+        {0x8100, 0x80ff}, /* cartridge ROM */
+        {0xff81, 0xff7f}  /* the low byte falls below internal RAM */
+    };
+    static MappyMachine machine, before;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint8_t code[] = {
+            0x04, (uint8_t)(cases[i].sp & 0xff), (uint8_t)(cases[i].sp >> 8),
+            0x44, 0x00, 0x90
+        };
+        load_program(&machine, code, sizeof(code));
+        before = machine;
+        MappyRun run = mappy_run(&machine, 100);
+        assert(run.reason == MAPPY_STOP_WRITE && run.opcode == 0x44);
+        assert(run.address == cases[i].refused);
+        assert(run.pc == 0x8003 && run.cycles == 10);
+        assert(machine.cpu.pc == 0x8003 && machine.cpu.sp == cases[i].sp);
+        assert(memcmp(machine.ram, before.ram, sizeof(before.ram)) == 0);
+        assert(memcmp(machine.cart, before.cart, sizeof(before.cart)) == 0);
+        assert(memcmp(machine.video, before.video, sizeof(before.video)) == 0);
+    }
+}
+
+/* Internal RAM spans FF80h to FFFFh, and a reload clears it. */
+static void check_internal_ram(void)
+{
+    static const uint16_t inside[] = {0xff80, 0xffff};
+    MappyMachine machine = {0};
+    for (size_t i = 0; i < sizeof(inside) / sizeof(inside[0]); ++i) {
+        const uint8_t code[] = {
+            0x24, (uint8_t)(inside[i] & 0xff), (uint8_t)(inside[i] >> 8),
+            0x4a, 0x5a, /* MVIX D,5Ah */
+            0x2a        /* LDAX D */
+        };
+        load_program(&machine, code, sizeof(code));
+        MappyRun run = mappy_run(&machine, 27);
+        assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 27);
+        assert(machine.ram[inside[i] - MAPPY_RAM_BASE] == 0x5a);
+        assert(machine.cpu.reg[MAPPY_REG_A] == 0x5a);
+        load_program(&machine, code, 0);
+        for (size_t at = 0; at < MAPPY_RAM_SIZE; ++at)
+            assert(machine.ram[at] == 0);
+    }
+
+    static const uint8_t below[][4] = {
+        {0x24, 0x7f, 0xff, 0x2a}, /* LDAX D at FF7Fh */
+        {0x24, 0x7f, 0xff, 0x3a}  /* STAX D at FF7Fh */
+    };
+    static const MappyStop reasons[] = {MAPPY_STOP_READ, MAPPY_STOP_WRITE};
+    for (size_t i = 0; i < sizeof(below) / sizeof(below[0]); ++i) {
+        load_program(&machine, below[i], sizeof(below[i]));
+        MappyRun run = mappy_run(&machine, 100);
+        assert(run.reason == reasons[i] && run.address == 0xff7f);
+        assert(run.pc == 0x8003 && run.cycles == 10);
+    }
+}
+
 static void check_skip_compares(void)
 {
     static const struct {
@@ -879,6 +982,9 @@ int main(void)
     check_faults();
     check_reset_and_budget_properties();
     check_varied_content();
+    check_call_and_return();
+    check_refused_call();
+    check_internal_ram();
     check_skip_compares();
     check_skip_budget();
     check_port_a_read();
