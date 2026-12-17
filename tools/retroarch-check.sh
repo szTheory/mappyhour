@@ -51,6 +51,10 @@ mkdir "$work/controls"
 "$work/fixture" fault >"$work/controls/fault.mhd"
 "$work/fixture" witness >"$work/witness.mhd"
 dd if="$work/witness.mhd" of="$work/controls/truncated.mhd" bs=1 count=10 2>/dev/null
+# Authored stand-ins for a cartridge and its firmware; the -known checksum is
+# the recognized one, so no warning covers the picture.
+"$work/fixture" firmware-known >"$work/controls/firmware-known.bin"
+"$work/fixture" cart >"$work/controls/cart.bin"
 
 rm -rf -- dist/retroarch-check
 mkdir dist/retroarch-check

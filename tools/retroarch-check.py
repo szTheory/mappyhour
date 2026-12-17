@@ -200,14 +200,18 @@ class Install:
         self.nosound = os.path.join(controls, "nosound.mhd")
         self.truncated = os.path.join(controls, "truncated.mhd")
         self.fault = os.path.join(controls, "fault.mhd")
+        self.cart = os.path.join(controls, "cart.bin")
+        self.firmware = os.path.join(controls, "firmware-known.bin")
         self.output = output
         self.work = work
 
 
 class Run:
-    """One RetroArch process with its own home, configuration and capture."""
+    """One RetroArch process with its own home, configuration and capture.
+    System maps a name in the system directory to the file copied there."""
 
-    def __init__(self, install, name, content, settings=None, verbose=True):
+    def __init__(self, install, name, content, settings=None, verbose=True,
+                 system=None):
         self.name = name
         self.output = install.output
         self.core = install.core
@@ -218,6 +222,8 @@ class Run:
                        for key in ("home", "shots", "saves", "system")}
         for path in (root, *directories.values()):
             os.mkdir(path)
+        for wanted, source in (system or {}).items():
+            shutil.copy(source, os.path.join(directories["system"], wanted))
         self.shots = directories["shots"]
         self.audio_path = os.path.join(self.output, name + ".raw")
         self.log_path = os.path.join(self.output, name + ".log")
@@ -379,6 +385,12 @@ class Run:
         self.expect_log(marker)
         frames = self.log().split(marker, 1)[1].split()[0]
         require(int(frames) > 0, "no frames ran")
+
+    def end(self):
+        """Stop the frontend without asking anything of its log."""
+        self.command("QUIT")
+        status = self.process.wait(timeout=self.remaining())
+        require(status == 0, "exit status %d" % status)
 
     def samples(self):
         with open(self.audio_path, "rb") as stream:
@@ -552,6 +564,28 @@ def case_input_off(install):
         run.expect_loaded()
 
 
+def case_retail(install):
+    """A stand-in cartridge with stand-in firmware from the system directory,
+    logging off."""
+    system = {"upd7801g.s01": install.firmware}
+    with Run(install, "retail", install.cart, verbose=False,
+             system=system) as run:
+        run.ready()
+        before = run.screenshot("before")
+        before.expect(TRIGGER, UNLIT, "idle trigger block")
+        before.expect(BACKGROUND, BLACK, "background")
+        run.button(B, True)
+        run.pause(2)
+        held = run.screenshot("held")
+        held.expect(TRIGGER, YELLOW, "held trigger block")
+        held.expect(BACKGROUND, BLACK, "background")
+        run.button(B, False)
+        run.pause(0.5)
+        run.end()
+        require("[libretro" not in run.log(),
+                "a core line was logged without --verbose")
+
+
 CASES = (
     ("pad", case_pad),
     ("idle", case_idle),
@@ -562,6 +596,7 @@ CASES = (
     ("quiet-stop", case_quiet_stop),
     ("no-sound", case_no_sound),
     ("input-off", case_input_off),
+    ("retail", case_retail),
 )
 
 
