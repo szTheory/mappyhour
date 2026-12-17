@@ -1,0 +1,253 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* libretro adapter over the machine. It maps inputs and presents pixels and
+ * samples; all guest behaviour and timing stay in the machine. */
+#include "libretro.h"
+#include "machine.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Colour numbers 0 to 15 as XRGB8888, the values of the pinned MAME palette
+ * (src/mame/epoch/scv.cpp at 75e10139652651946200cd5e70379c8772803dea). */
+static const uint32_t palette[16] = {
+    0x00009b, 0x000000, 0x0000ff, 0xa100ff, 0x00ff00, 0xa0ff9d, 0x00ffff,
+    0x00a100, 0xff0000, 0xffa100, 0xff00ff, 0xffa09f, 0xffff00, 0xa3a000,
+    0xa1a09d, 0xffffff
+};
+
+/* libretro allows one instance per loaded module, so the frontend callbacks
+ * and the one game live in file statics. */
+static retro_environment_t environment_cb;
+static retro_video_refresh_t video_cb;
+static retro_audio_sample_batch_t audio_batch_cb;
+static retro_input_poll_t input_poll_cb;
+static retro_input_state_t input_state_cb;
+static retro_log_printf_t log_cb;
+
+static struct {
+    MappyMachine machine;
+    uint8_t image[MAPPY_IMAGE_SIZE];
+    int loaded;
+    uint8_t indices[MAPPY_SCREEN_PIXELS];
+    /* Zero until a frame renders; then the last rendered picture. */
+    uint32_t xrgb[MAPPY_SCREEN_PIXELS];
+    int16_t mono[MAPPY_AUDIO_MAX_SAMPLES];
+    int16_t stereo[2 * MAPPY_AUDIO_MAX_SAMPLES];
+} game;
+
+/* Every line is path-free. */
+static void core_log(const char *format, ...)
+{
+    char line[160];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+    if (log_cb)
+        log_cb(RETRO_LOG_INFO, "%s\n", line);
+    else
+        fprintf(stderr, "%s\n", line);
+}
+
+void retro_set_environment(retro_environment_t cb)
+{
+    struct retro_log_callback logging = {0};
+    environment_cb = cb;
+    log_cb = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging) ? logging.log
+                                                               : NULL;
+}
+
+void retro_set_video_refresh(retro_video_refresh_t cb)
+{
+    video_cb = cb;
+}
+
+void retro_set_audio_sample(retro_audio_sample_t cb)
+{
+    (void)cb;
+}
+
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
+{
+    audio_batch_cb = cb;
+}
+
+void retro_set_input_poll(retro_input_poll_t cb)
+{
+    input_poll_cb = cb;
+}
+
+void retro_set_input_state(retro_input_state_t cb)
+{
+    input_state_cb = cb;
+}
+
+void retro_init(void)
+{
+}
+
+void retro_deinit(void)
+{
+    memset(&game, 0, sizeof(game));
+}
+
+unsigned retro_api_version(void)
+{
+    return RETRO_API_VERSION;
+}
+
+void retro_get_system_info(struct retro_system_info *info)
+{
+    *info = (struct retro_system_info){
+        .library_name = "MappyHour",
+        .library_version = "0.1.0-preview",
+        .valid_extensions = "mhd",
+        .need_fullpath = false,
+        .block_extract = false
+    };
+}
+
+void retro_get_system_av_info(struct retro_system_av_info *info)
+{
+    *info = (struct retro_system_av_info){
+        .geometry = {
+            .base_width = MAPPY_SCREEN_WIDTH,
+            .base_height = MAPPY_SCREEN_HEIGHT,
+            .max_width = MAPPY_SCREEN_WIDTH,
+            .max_height = MAPPY_SCREEN_HEIGHT,
+            /* A presentation choice; the pixel aspect is not established. */
+            .aspect_ratio = 4.0f / 3.0f
+        },
+        .timing = {
+            .fps = (double)MAPPY_FRAME_RATE_NUMERATOR /
+                   (double)MAPPY_FRAME_RATE_DENOMINATOR,
+            .sample_rate = (double)MAPPY_AUDIO_RATE
+        }
+    };
+}
+
+void retro_set_controller_port_device(unsigned port, unsigned device)
+{
+    (void)port;
+    (void)device;
+}
+
+bool retro_load_game(const struct retro_game_info *info)
+{
+    if (!info || !info->data)
+        return false;
+    enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+    if (!environment_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format))
+        return false;
+    MappyLoad load = mappy_load(&game.machine, info->data, info->size);
+    if (load != MAPPY_LOAD_OK) {
+        core_log("%s", load == MAPPY_LOAD_MALFORMED ? "content malformed" :
+                                                      "content unsupported");
+        return false;
+    }
+    /* mappy_load accepts only an image of exactly this size. */
+    memcpy(game.image, info->data, sizeof(game.image));
+    memset(game.xrgb, 0, sizeof(game.xrgb));
+    game.loaded = 1;
+    core_log("content loaded");
+    return true;
+}
+
+bool retro_load_game_special(unsigned type, const struct retro_game_info *info,
+                             size_t count)
+{
+    (void)type;
+    (void)info;
+    (void)count;
+    return false;
+}
+
+static uint32_t held_inputs(void)
+{
+    uint32_t buttons = 0;
+    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B))
+        buttons |= (uint32_t)MAPPY_INPUT_P1_T1;
+    return buttons;
+}
+
+void retro_run(void)
+{
+    if (!game.loaded)
+        return;
+    input_poll_cb();
+
+    size_t samples = 0;
+    MappyRun run = mappy_run_frame(&game.machine, held_inputs(), game.mono,
+                                   MAPPY_AUDIO_MAX_SAMPLES, &samples);
+    if (run.reason == MAPPY_STOP_BUDGET &&
+        mappy_render(&game.machine, game.indices, sizeof(game.indices)) ==
+            MAPPY_RENDER_OK) {
+        for (size_t i = 0; i < MAPPY_SCREEN_PIXELS; ++i)
+            game.xrgb[i] = palette[game.indices[i] & 0x0f];
+    }
+    video_cb(game.xrgb, MAPPY_SCREEN_WIDTH, MAPPY_SCREEN_HEIGHT,
+             MAPPY_SCREEN_WIDTH * sizeof(game.xrgb[0]));
+
+    if (samples > MAPPY_AUDIO_MAX_SAMPLES || samples == 0)
+        return;
+    for (size_t i = 0; i < samples; ++i)
+        game.stereo[2 * i] = game.stereo[2 * i + 1] = game.mono[i];
+    audio_batch_cb(game.stereo, samples);
+}
+
+void retro_reset(void)
+{
+}
+
+void retro_unload_game(void)
+{
+    memset(&game, 0, sizeof(game));
+}
+
+size_t retro_serialize_size(void)
+{
+    return 0;
+}
+
+bool retro_serialize(void *data, size_t size)
+{
+    (void)data;
+    (void)size;
+    return false;
+}
+
+bool retro_unserialize(const void *data, size_t size)
+{
+    (void)data;
+    (void)size;
+    return false;
+}
+
+void retro_cheat_reset(void)
+{
+}
+
+void retro_cheat_set(unsigned index, bool enabled, const char *code)
+{
+    (void)index;
+    (void)enabled;
+    (void)code;
+}
+
+unsigned retro_get_region(void)
+{
+    return RETRO_REGION_NTSC;
+}
+
+void *retro_get_memory_data(unsigned id)
+{
+    (void)id;
+    return NULL;
+}
+
+size_t retro_get_memory_size(unsigned id)
+{
+    (void)id;
+    return 0;
+}

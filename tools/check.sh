@@ -10,8 +10,14 @@ trap 'exit 1' HUP INT TERM
 
 cc_strict()
 {
-    "${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Werror -Isrc "$@"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Werror -Isrc \
+        -isystem third_party/libretro "$@"
 }
+
+# The vendored header must be the recorded upstream file.
+printf '%s  %s\n' \
+    c514c89581056191046860cba32d5a2ec61d694c7d054f08041cf0720a3c55f9 \
+    third_party/libretro/libretro.h | shasum -a 256 -c - >/dev/null
 
 cc_strict tests/machine.c src/machine.c src/sound.c src/video.c \
     -o "$task_dir/machine-test"
@@ -35,8 +41,9 @@ case $("${CC:-cc}" --version) in
         # Without analyzer-werror, clang reports findings and still exits 0.
         cc_strict --analyze -Xanalyzer -analyzer-werror \
             -Xanalyzer -analyzer-output=text \
-            src/machine.c src/sound.c src/video.c tools/diagnostic.c \
-            tests/machine.c tests/fixture.c tests/replay.c
+            src/machine.c src/sound.c src/video.c src/libretro.c \
+            tools/diagnostic.c tests/machine.c tests/fixture.c tests/replay.c \
+            tests/libretro_smoke.c
         ;;
     *)
         cc_strict -fanalyzer -c src/machine.c -o "$task_dir/machine.o"
@@ -46,6 +53,8 @@ case $("${CC:-cc}" --version) in
         cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
         cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
         cc_strict -fanalyzer -c tests/replay.c -o "$task_dir/replay.o"
+        cc_strict -fanalyzer -c src/libretro.c -o "$task_dir/libretro.o"
+        cc_strict -fanalyzer -c tests/libretro_smoke.c -o "$task_dir/smoke.o"
         ;;
 esac
 
@@ -68,6 +77,23 @@ for variant in witness miss unsupported fault diag nosound; do
 done
 "$task_dir/replay-test" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
 "$task_dir/replay-sanitized" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
+
+# The libretro module, loaded by a host as a frontend would load it.
+cc_strict -fPIC -shared -fvisibility=hidden \
+    src/libretro.c src/machine.c src/sound.c src/video.c \
+    -o "$task_dir/mappyhour_libretro.so"
+cc_strict tests/libretro_smoke.c -o "$task_dir/libretro-smoke"
+"$task_dir/libretro-smoke" "$task_dir/mappyhour_libretro.so" \
+    "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    -fPIC -shared -fvisibility=hidden \
+    src/libretro.c src/machine.c src/sound.c src/video.c \
+    -o "$task_dir/mappyhour_libretro-sanitized.so"
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    tests/libretro_smoke.c -o "$task_dir/libretro-smoke-sanitized"
+"$task_dir/libretro-smoke-sanitized" \
+    "$task_dir/mappyhour_libretro-sanitized.so" \
+    "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
