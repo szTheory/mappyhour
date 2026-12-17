@@ -6,6 +6,7 @@ images only, each case in a temporary private directory. It never reads the
 real private directory.
 """
 
+import concurrent.futures
 import importlib.util
 import os
 import shutil
@@ -423,9 +424,14 @@ def main():
         built = dict(zip(variants, frames_test.stand_ins(work, variants)))
     firmware = built.pop("firmware")
     KNOWN.update(built)
-    for check in CHECKS:
+
+    def alone(check):
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), firmware)
+
+    # Each case has its own root, and its time goes to other processes.
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        list(pool.map(alone, CHECKS))
     print("private qualify ok")
 
 
