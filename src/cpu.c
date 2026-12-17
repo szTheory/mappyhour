@@ -704,7 +704,7 @@ static void enter_interrupt(MappyCpu *cpu, Writes *writes)
     cpu->psw &= (uint8_t)~(MAPPY_PSW_SK | MAPPY_PSW_L1 | MAPPY_PSW_L0);
     if (1u << source != MAPPY_IRQ_INT0) /* F0 follows its pin */
         cpu->requests &= (uint8_t)~(1u << source);
-    cpu->pc = source == 0 ? 0x0004 : (uint16_t)(0x0008u << (source - 1));
+    cpu->pc = (uint16_t)(source == 0 ? 0x0004u : 0x0008u << (source - 1));
 }
 
 /* 48 00 to 04 and 10 to 14: SKIT skips on a set request flag, SKNIT on a
@@ -859,7 +859,7 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
         status = load(bus, step, working(cpu, byte), &value);
         if (status != MAPPY_CPU_OK)
             return status;
-        if (value >> (opcode & 7u) & 1u)
+        if ((unsigned)value >> (opcode & 7u) & 1u)
             cpu->psw |= MAPPY_PSW_SK;
         break;
     case MAPPY_OP_DIGIT:
