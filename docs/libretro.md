@@ -123,7 +123,7 @@ and released between two polls is lost.
 ## Evidence
 
 There are two kinds of evidence: callbacks seen by a test host in the gate,
-and one scripted launch in a real RetroArch, recorded under
+and scripted launches in a real RetroArch, recorded under
 [Qualification](#qualification). There has been no observed play.
 
 `tools/check.sh` builds the module and `tests/libretro_smoke.c`, which loads it
@@ -255,6 +255,50 @@ message or ES-DE.
 - Latency and cadence.
 - Hosted CI for the package build or the RetroArch check. Hosted CI runs only
   `tools/check.sh`; it passed on `4e8ea8f`, after the archive was built.
+
+### Stand-in cartridge, refusals and second port
+
+Dated 2026-12-17. Added to the record above, which is unchanged and describes
+its own archive. The firmware and cartridges here are authored stand-ins. No
+real firmware, cartridge or device was run, and this is not the published
+archive.
+
+- Tested revision: `7bd019bd6965257765abd64b61d2868cda0e7690`
+- Archive SHA-256:
+  `80e5bf6101242f9632ce23a09b9c872cac20af39c020db05e3149d1be1ef5e38`
+- Module SHA-256:
+  `19a4f74aa7ad51339a3a41827a0f7cf8915be55f98f737d05cbb70c257228ad0`
+- Built from a fresh clone in the same build image and compiler as above, and
+  launched in the same frontend image and RetroArch binary, amd64 emulated on
+  an Apple Silicon Mac, no network
+- All 13 cases passed: the nine above and the four below
+
+| Case | What it did | Outcome |
+| --- | --- | --- |
+| retail | Stand-in cartridge, stand-in firmware from the system directory, without `--verbose`, held B | passed: the block at (9,4) went from grey to yellow on a black background, clean exit, no core line in the log |
+| quiet-refusal | Without `--verbose`, with `--load-menu-on-error` and the RGUI menu: no firmware, then a 1023-byte character ROM, then no content as a control | passed: each refusal drew a message that was later gone, the two differed, the control changed no bright pixel, neither reason was in the log |
+| quiet-retail-stop | Stand-in cartridge that stops the guest, without `--verbose` | passed: the message was drawn and later gone; the stop was not in the log |
+| port-two | Held B on the frontend's second port (index 1) | passed: the player 2 trigger 1 cell lit and the player 1 cell did not |
+
+The saved screenshots were read once. They show `firmware missing`,
+`character ROM wrong size` and
+`guest stopped: opcode pc=8001 opcode=06 address=8001`. The check itself
+compares bright pixels; it does not read text.
+
+With the menu up, this RetroArch's `SCREENSHOT` holds its notices but not the
+menu. A one-off capture of the virtual display, on an archive with the same
+module built from `6cfbee1`, showed `firmware missing` drawn over the menu. The
+check does not repeat that capture.
+
+A refusal is drawn only if the frontend stays up. That was tried with
+`--load-menu-on-error`; a load chosen from the menu was not tried. A default
+command-line launch exits with status 1 after a refusal (`bad-content`), so
+nothing stays on screen to read. The package's launch and ES-DE commands do
+not pass that option. Whether they should is open.
+
+Still open: gameplay through the published `0.1.0-preview` or a later release
+archive, refusals and stops with real firmware and cartridges, refusals on a
+default command-line launch, ES-DE dispatch and Deck play.
 
 ### Rerunning
 
