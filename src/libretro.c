@@ -279,7 +279,7 @@ void retro_get_system_info(struct retro_system_info *info)
     *info = (struct retro_system_info){
         .library_name = "MappyHour",
         .library_version = "0.1.0-preview",
-        .valid_extensions = "mhd",
+        .valid_extensions = "mhd|bin|0",
         .need_fullpath = false,
         .block_extract = false
     };

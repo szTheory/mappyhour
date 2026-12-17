@@ -334,7 +334,7 @@ static void check_description(void)
     core.retro_get_system_info(&info);
     assert(strcmp(info.library_name, "MappyHour") == 0);
     assert(strcmp(info.library_version, "0.1.0-preview") == 0);
-    assert(strcmp(info.valid_extensions, "mhd") == 0);
+    assert(strcmp(info.valid_extensions, "mhd|bin|0") == 0);
     assert(!info.need_fullpath && !info.block_extract);
 
     struct retro_system_av_info av = {0};
@@ -778,6 +778,10 @@ static void check_descriptors(const Image *diag)
     core.retro_unload_game();
 }
 
+/* The system files the core reads. */
+#define FIRMWARE_NAME "upd7801g.s01"
+#define CHR_NAME "epochtv.chr.s02"
+
 /* The value of one key = "value" line of the .info file. */
 static void info_value(const char *name, const char *key, char *value,
                        size_t capacity)
@@ -817,6 +821,18 @@ static void check_metadata(const char *name, const Image *diag)
     assert(strcmp(value, info.need_fullpath ? "true" : "false") == 0);
     info_value(name, "savestate", value, sizeof(value));
     assert(strcmp(value, core.retro_serialize_size() ? "true" : "false") == 0);
+
+    /* The two system files the core reads. The diagnostic needs neither. */
+    info_value(name, "firmware_count", value, sizeof(value));
+    assert(strcmp(value, "2") == 0);
+    info_value(name, "firmware0_path", value, sizeof(value));
+    assert(strcmp(value, FIRMWARE_NAME) == 0);
+    info_value(name, "firmware1_path", value, sizeof(value));
+    assert(strcmp(value, CHR_NAME) == 0);
+    info_value(name, "firmware0_opt", value, sizeof(value));
+    assert(strcmp(value, "true") == 0);
+    info_value(name, "firmware1_opt", value, sizeof(value));
+    assert(strcmp(value, "true") == 0);
 
     host.descriptor_count = 0;
     assert(load(diag->bytes, diag->size));
@@ -1138,9 +1154,6 @@ static void system_file(const char *name, const uint8_t *bytes, size_t size)
     assert(put == size);
     assert(fclose(file) == 0);
 }
-
-#define FIRMWARE_NAME "upd7801g.s01"
-#define CHR_NAME "epochtv.chr.s02"
 
 /* The stand-in firmware and nothing else, in an answered system directory. */
 static void offer_firmware(void)
