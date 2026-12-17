@@ -1,25 +1,37 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""usage: check-private-content.py --history OID... [--private DIR]
+"""usage: check-private-content.py (--history OID... | --package ARCHIVE)
+                                [--private DIR]
 
 Looks for content of the private files (default: .local/owner of this
-checkout) in everything reachable from the given objects. Prints one fixed
-line and never a private name, private bytes or a path. Exit status 0: no
-match, or nothing to compare (SKIPPED); 1: a match; 2: the check could not run.
+checkout) in everything reachable from the given objects, or in a release
+archive and its members. Prints one fixed line and never a private name,
+private bytes or a path. An offset counts bytes of the object or member, or of
+the bytes decoded from hex text in it. Exit status 0: no match, or nothing to
+compare (SKIPPED); 1: a match; 2: the check could not run.
 """
 
 import argparse
+import bz2
+import io
+import lzma
 import os
+import re
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
+import zipfile
+import zlib
 
 # A copy is found when it holds WINDOW verbatim bytes of a private file, or all
 # of a private file of at least SHORTEST bytes.
 WINDOW = 32
 SHORTEST = 16
+# Bytes read and expanded, and layers of containers, per side.
 LIMIT = 64 * 1024 * 1024
+DEPTH = 3
 
 # Every reason an ERROR line can give.
 USAGE = "usage"
@@ -28,6 +40,9 @@ SHALLOW = "shallow repository"
 OBJECT = "bad object id"
 UNREADABLE = "private input unreadable"
 TOO_LARGE = "private input too large"
+UNSUPPORTED = "private input unsupported"
+PACKAGE = "package unreadable"
+PACKAGE_LARGE = "package too deep or large"
 INTERNAL = "internal error"
 
 
@@ -38,6 +53,156 @@ class Stop(Exception):
 class Arguments(argparse.ArgumentParser):
     def error(self, message):
         raise Stop(USAGE)
+
+
+CORRUPT, FOREIGN, LARGE = "corrupt", "foreign", "large"
+PRIVATE_REASONS = {CORRUPT: UNREADABLE, FOREIGN: UNSUPPORTED,
+                   LARGE: TOO_LARGE}
+PACKAGE_REASONS = {CORRUPT: PACKAGE, FOREIGN: PACKAGE, LARGE: PACKAGE_LARGE}
+
+
+class Refused(Exception):
+    """A container that cannot be expanded in full."""
+
+
+def container(data):
+    """The compression or archive format data starts as, or None."""
+    if data.startswith(b"\x1f\x8b\x08"):
+        return "gzip"
+    if data.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
+        return "zip"
+    if (data.startswith(b"BZh") and
+            data[4:10] in (b"1AY&SY", b"\x17rE8P\x90")):
+        return "bz2"
+    if data.startswith(b"\xfd7zXZ\x00"):
+        return "xz"
+    if len(data) >= 512 and data[257:263] in (b"ustar\x00", b"ustar "):
+        return "tar"
+    if data.startswith((b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07",
+                        b"\x28\xb5\x2f\xfd")):
+        return "foreign"
+    return None
+
+
+DECOMPRESSORS = {
+    "gzip": lambda: zlib.decompressobj(31),
+    "bz2": bz2.BZ2Decompressor,
+    "xz": lambda: lzma.LZMADecompressor(lzma.FORMAT_XZ, memlimit=4 * LIMIT),
+}
+
+
+class Budget:
+    def __init__(self):
+        self.left = LIMIT
+
+    def spend(self, length):
+        if length > self.left:
+            raise Refused(LARGE)
+        self.left -= length
+
+
+def inflate(data, form, budget):
+    parts = []
+    while data:
+        stream = DECOMPRESSORS[form]()
+        part = stream.decompress(data, budget.left + 1)
+        budget.spend(len(part))
+        if not stream.eof:
+            raise Refused(CORRUPT)
+        parts.append(part)
+        data = stream.unused_data.lstrip(b"\x00")
+    return b"".join(parts)
+
+
+def unpack(data, form, budget):
+    """(content, is a named member) for one layer, without writing files."""
+    if form in DECOMPRESSORS:
+        return [(inflate(data, form, budget), False)]
+    found = []
+    if form == "zip":
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for entry in archive.infolist():
+                if entry.flag_bits & 1:
+                    raise Refused(FOREIGN)
+                with archive.open(entry) as stream:
+                    content = stream.read(budget.left + 1)
+                budget.spend(len(content))
+                found.append((content, True))
+        return found
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+        for entry in archive:
+            if not entry.isreg():
+                continue
+            content = archive.extractfile(entry).read(budget.left + 1)
+            budget.spend(len(content))
+            if len(content) != entry.size:
+                raise Refused(CORRUPT)
+            found.append((content, True))
+        # tarfile stops silently at a damaged header.
+        if data[archive.offset:].strip(b"\x00"):
+            raise Refused(CORRUPT)
+    return found
+
+
+def expand(data, budget, members, depth=0, number=0):
+    """(content, member number) for data and all it holds, innermost first.
+    members counts the named members met so far."""
+    form = container(data)
+    if form is None:
+        yield data, number
+        return
+    if form == "foreign":
+        raise Refused(FOREIGN)
+    if depth == DEPTH:
+        raise Refused(LARGE)
+    try:
+        inner = unpack(data, form, budget)
+    except (Refused, MemoryError):
+        raise
+    except Exception:
+        # The libraries raise many types on damaged input.
+        raise Refused(CORRUPT)
+    for content, named in inner:
+        if named:
+            members[0] += 1
+        yield from expand(content, budget, members, depth + 1,
+                          members[0] if named else number)
+    yield data, number
+
+
+# A dump's offset column: with a colon, or as hexdump writes it.
+COLON_OFFSET = re.compile(rb"\s*(?:0[xX])?[0-9A-Fa-f]{4,16}:")
+BARE_OFFSET = re.compile(rb"\s*[0-9A-Fa-f]{7,8}(?=  |\r?$)")
+SPACED_PAIRS = re.compile(rb"\s*[0-9A-Fa-f]{2}(?:\s+[0-9A-Fa-f]{2})*\s*")
+PREFIXED = re.compile(rb"(?:0|\\)[xX]([0-9A-Fa-f]+)")
+HEX_RUN = re.compile(rb"[0-9A-Fa-f]{32,}")
+
+
+def bare_hex(line):
+    match = COLON_OFFSET.match(line)
+    if match:
+        line = line[match.end():].lstrip()
+        head, gap, tail = line.partition(b"  ")
+        # xxd puts its text column after two spaces.
+        if gap and not SPACED_PAIRS.fullmatch(tail):
+            line = head
+        return line
+    match = BARE_OFFSET.match(line)
+    if match:
+        return line[match.end():].partition(b"|")[0]
+    return line
+
+
+def decoded(data):
+    """The bytes of each long hex run in text, at both digit alignments."""
+    text = b"".join(bare_hex(line) for line in data.split(b"\n"))
+    text = PREFIXED.sub(
+        lambda m: m[1] if len(m[1]) > 1 else b"0" + m[1], text)
+    text = text.translate(None, b",\"'\\ \t\r\n\v\f")
+    for run in HEX_RUN.finditer(text):
+        for start in (0, 1):
+            digits = run[0][start:]
+            yield bytes.fromhex(digits[:len(digits) & ~1].decode())
 
 
 def informative(window):
@@ -89,6 +254,17 @@ class Private:
                 best = (offset, number)
         return best
 
+    def find_in_text(self, data):
+        """find, on data as it is and then on the hex it spells."""
+        found = self.find(data)
+        if found:
+            return found
+        for content in decoded(data):
+            found = self.find(content)
+            if found:
+                return found
+        return None
+
 
 def private_paths(top):
     """Every file under top, following links."""
@@ -122,21 +298,27 @@ def private_paths(top):
 
 def read_private(top):
     private = Private()
-    total = 0
+    budget = Budget()
     for path in private_paths(top):
         try:
             # A pipe or device could block or never end.
             if not stat.S_ISREG(os.stat(path).st_mode):
                 raise Stop(UNREADABLE)
             with open(path, "rb") as stream:
-                data = stream.read(LIMIT - total + 1)
+                data = stream.read(budget.left + 1)
         except OSError:
             raise Stop(UNREADABLE)
-        total += len(data)
-        if total > LIMIT:
-            raise Stop(TOO_LARGE)
         private.files += 1
-        if not private.add(data, private.files):
+        checkable = False
+        try:
+            budget.spend(len(data))
+            for content, _ in expand(data, budget, [0]):
+                # A tar stream's headers are not private; its members are.
+                if content is data or container(content) != "tar":
+                    checkable |= private.add(content, private.files)
+        except Refused as refused:
+            raise Stop(PRIVATE_REASONS[refused.args[0]])
+        if not checkable:
             private.unchecked += 1
     return private
 
@@ -197,7 +379,10 @@ def check_history(revisions, private):
     objects = 0
     for name, data in history_objects(revisions):
         objects += 1
-        found = private.find(data)
+        # Archives are refused by type, not read.
+        if container(data) or any(map(container, decoded(data))):
+            return 1, "FAIL object=%s reason=archive" % name
+        found = private.find_in_text(data)
         if found:
             return 1, "FAIL object=%s offset=%d private-file=#%d" % (
                 name, found[0], found[1])
@@ -205,22 +390,66 @@ def check_history(revisions, private):
         objects, private.count(), private.files, private.unchecked)
 
 
-def private_directory():
-    top = git("rev-parse", "--show-toplevel")
-    return os.path.join(os.fsdecode(top.rstrip(b"\n")), ".local", "owner")
+def read_package(path):
+    """All (content, member number) of the archive at path."""
+    budget = Budget()
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise Stop(PACKAGE)
+        with open(path, "rb") as stream:
+            data = stream.read(budget.left + 1)
+    except OSError:
+        raise Stop(PACKAGE)
+    if container(data) is None:
+        raise Stop(PACKAGE)
+    members = [0]
+    try:
+        budget.spend(len(data))
+        return list(expand(data, budget, members)), members[0]
+    except Refused as refused:
+        raise Stop(PACKAGE_REASONS[refused.args[0]])
+
+
+def check_package(contents, members, private):
+    for content, number in contents:
+        found = private.find_in_text(content)
+        if found:
+            return 1, "FAIL member=#%d offset=%d private-file=#%d" % (
+                number, found[0], found[1])
+    return 0, "PASS members=%d windows=%d files=%d unchecked=%d" % (
+        members, private.count(), private.files, private.unchecked)
+
+
+def private_directory(package):
+    """.local/owner of the checkout being pushed, or, for a package, of the
+    checkout that holds this script."""
+    if package:
+        top = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    else:
+        top = os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))
+    return os.path.join(top, ".local", "owner")
 
 
 def check(argv):
     parser = Arguments(add_help=False, allow_abbrev=False)
-    parser.add_argument("--history", nargs="+", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--history", nargs="+")
+    mode.add_argument("--package")
     parser.add_argument("--private")
     arguments = parser.parse_args(argv)
     top = arguments.private
-    private = read_private(private_directory() if top is None else top)
+    if top is None:
+        top = private_directory(arguments.package is not None)
+    private = read_private(top)
+    # A package that cannot be read is an error even with nothing to compare.
+    if arguments.package is not None:
+        contents, members = read_package(arguments.package)
     if private.files == 0:
         return 0, "SKIPPED (no private files)"
     if private.count() == 0:
         return 0, "SKIPPED (nothing checkable) files=%d" % private.files
+    if arguments.package is not None:
+        return check_package(contents, members, private)
     return check_history(arguments.history, private)
 
 

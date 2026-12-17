@@ -14,7 +14,11 @@ macOS, Windows and the RetroArch package check all pass. Publish only such a
 draft; a release made by hand skips these gates. Publishing the draft is
 a separate decision.
 The runner has no private files, so before publishing, download the draft's
-archive and check it on a machine that has them.
+archive and check it on the machine that holds `.local/owner`:
+
+    python3 -I tools/check-private-content.py --package path/to/archive.tar.gz
+
+Publish only on PASS. SKIPPED means nothing was compared.
 
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed. Require the Actions job when
@@ -35,6 +39,33 @@ The source-only clone contains everything needed to run the source gate.
   the direct local checks miss. Run only the relevant job with an isolated
   configuration and public test inputs. Use hosted evidence for behavior
   that depends on GitHub or its runner environment.
+
+## Private files
+
+Put firmware and cartridge files in `.local/owner/`. Traces and screenshots go
+in `.local/trace/`, outside the scanned media.
+
+`tools/check-private-content.py` compares 32-byte stretches of those files
+(a whole file of 16 to 31 bytes) with everything a push would send and with a
+release archive's members. The pre-push hook runs it on the history of every
+pushed object, and `tools/package-linux.sh` runs it before the archive reaches
+`dist/`. The source gate only tests it on planted stand-ins.
+
+It prints one line. PASS, or SKIPPED when there is nothing to compare, exits 0;
+a match (FAIL) exits 1; a check that could not run (ERROR) exits 2. A match
+names the object or member by number; `git log --find-object=<id>` locates an
+object.
+
+Its limits:
+
+- It does not catch disassembly listings, re-encoded screenshots, base64,
+  copies shorter than 32 bytes, altered bytes, or compression formats other
+  than gzip, zip, bz2, xz and tar (7z, rar and zstd are refused, not read).
+- Fills and ramps in private files are not compared.
+- Compressed and archive objects in history are refused by type. Adding one to
+  the repository needs this rule revisited.
+- A linked worktree has no `.local/owner` and prints SKIPPED.
+- Hooks can be bypassed.
 
 ## During and after every CI or release run
 
