@@ -10,6 +10,7 @@ by default. Inputs are read from DIR/owner and DIR/reference.
 Exit status: 0 PASS or SKIPPED, 1 FAIL, 2 ERROR or usage.
 """
 
+import argparse
 import importlib.util
 import os
 import re
@@ -32,9 +33,16 @@ def load(name, filename):
     return module
 
 
-frames_tool = load("private_frames", "private-frames.py")
-boot = frames_tool.boot
-Stop = boot.Stop
+# The other tools, which main loads once an earlier log is gone.
+frames_tool = boot = Stop = None
+
+
+def load_tools():
+    global frames_tool, boot, Stop
+    frames_tool = load("private_frames", "private-frames.py")
+    boot = frames_tool.boot
+    Stop = boot.Stop
+
 
 STAGES = ("boot", "frames", "play", "replay", "ramff")
 BOOT_REASONS = ("none", "guest-stop", "not-entered", "no-vblank",
@@ -271,7 +279,7 @@ def qualify(root, emit):
     return verdict
 
 
-class Parser(boot.Parser):
+class Parser(argparse.ArgumentParser):
     def error(self, message):
         # The message would repeat an argument, which may be a path.
         self.exit(2, "usage: private-qualify.py [--root DIR]\n")
@@ -293,6 +301,7 @@ def main():
         if os.path.lexists(log):
             os.remove(log)
         emit(revision())
+        load_tools()
         verdict = qualify(root, emit)
     except (Exception, KeyboardInterrupt):
         # A traceback would show paths.

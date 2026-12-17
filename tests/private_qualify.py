@@ -8,6 +8,7 @@ real private directory.
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -357,13 +358,37 @@ def check_no_build(top, firmware):
         {name: ("ERROR", "build") for name in STAGES}, lines
 
 
+def check_broken_tool(top, firmware):
+    """An earlier PASS must not outlive a tool that does not load."""
+    log = os.path.join(top, "local", "qualify", "log.txt")
+    for broken in ("private-frames.py", "private-boot.py",
+                   "retroarch-check.py"):
+        tools = os.path.join(top, broken, "tools")
+        shutil.copytree(os.path.dirname(TOOL), tools)
+        write(os.path.join(tools, broken), b"def (:\n")
+        write(log, b"private-qualify: PASS\n")
+        result = subprocess.run(
+            [sys.executable, "-I",
+             os.path.join(tools, os.path.basename(TOOL)),
+             "--root", os.path.join(top, "local")],
+            cwd=top, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, timeout=600)
+        assert (result.returncode, result.stderr) == (2, ""), \
+            (broken, result.returncode, result.stdout, result.stderr)
+        lines = result.stdout.splitlines()
+        assert lines[-1] == "private-qualify: ERROR reason=internal", lines
+        with open(log, encoding="ascii") as stream:
+            assert stream.read() == result.stdout, broken
+
+
 CHECKS = (check_pass, check_freeze, check_filled_ram, check_no_files,
           check_no_script, check_no_reference, check_no_build,
-          check_idle_minute)
+          check_idle_minute, check_broken_tool)
 
 
 def main():
     tool = load("private_qualify_tool", TOOL)
+    tool.load_tools()
     check_verdicts(tool)
     check_window(tool)
     with tempfile.TemporaryDirectory() as work:
