@@ -116,8 +116,8 @@ seed. This is a bounded, repeatable run. Coverage-guided fuzzing is deferred.
 
 ## Qualification
 
-Dated 2026-12-16. One archive of the unpublished `0.1.0-preview`, built and
-launched in containers. Nothing was pushed, tagged or released.
+Dated 2026-12-16. One archive of `0.1.0-preview`, built and
+launched in containers. It was later published unchanged as the `v0.1.0-preview` prerelease.
 
 This record replaces the one for revision `c7413bb`, after guest stops, load
 refusals and unsupported video gained on-screen messages that carry the reason,
