@@ -140,17 +140,17 @@ static void core_log(enum retro_log_level level, const char *format, ...)
 }
 
 /* An on-screen message through whichever message call the frontend has. An
- * error stays long enough to read; a notice is brief. */
+ * error or warning stays long enough to read; a notice is brief. */
 static void show_message(enum retro_log_level level, const char *text)
 {
-    bool error = level == RETRO_LOG_ERROR;
+    bool notice = level == RETRO_LOG_INFO;
     unsigned version = 0;
     if (environment_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
                        &version) && version >= 1) {
         struct retro_message_ext message = {
             .msg = text,
-            .duration = error ? 10000 : 1500,
-            .priority = error ? 3 : 1,
+            .duration = notice ? 1500 : 10000,
+            .priority = level == RETRO_LOG_ERROR ? 3 : notice ? 1 : 2,
             .level = level,
             .target = RETRO_MESSAGE_TARGET_ALL,
             .type = RETRO_MESSAGE_TYPE_NOTIFICATION,
@@ -158,7 +158,7 @@ static void show_message(enum retro_log_level level, const char *text)
         };
         environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message);
     } else {
-        struct retro_message message = {text, error ? 600 : 90};
+        struct retro_message message = {text, notice ? 90 : 600};
         environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
     }
 }
@@ -169,6 +169,12 @@ static void report_error(const char *text)
 {
     core_log(RETRO_LOG_ERROR, "%s", text);
     show_message(RETRO_LOG_ERROR, text);
+}
+
+static void report_warning(const char *text)
+{
+    core_log(RETRO_LOG_WARN, "%s", text);
+    show_message(RETRO_LOG_WARN, text);
 }
 
 static const char *guest_stop(MappyStop reason)
@@ -339,6 +345,19 @@ static bool load_image(const void *data, size_t size)
     return true;
 }
 
+/* CRC-32 as in zlib. It only tells the user that a system file is not the
+ * usual one, which still loads. The cartridge is never hashed. */
+static uint32_t crc32_of(const uint8_t *bytes, size_t size)
+{
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < size; ++i) {
+        crc ^= bytes[i];
+        for (int bit = 0; bit < 8; ++bit)
+            crc = crc >> 1 ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
 /* An 8 KiB cartridge, run with the user's own firmware. The files are read
  * into temporaries, so a refusal leaves what reset needs as it was. One byte
  * over each size is read, to see a file that is too long. */
@@ -366,6 +385,11 @@ static bool load_cartridge(const uint8_t *cart)
     memcpy(game.chr, chr, chr_size);
     game.chr_size = chr_size;
     memcpy(game.cart, cart, sizeof(game.cart));
+    /* The CRC-32 values MAME records for these two files. */
+    if (crc32_of(game.firmware, sizeof(game.firmware)) != 0x7ac06182u)
+        report_warning("firmware unrecognized");
+    if (game.chr_size && crc32_of(game.chr, game.chr_size) != 0xdb521533u)
+        report_warning("character ROM unrecognized");
     return true;
 }
 
