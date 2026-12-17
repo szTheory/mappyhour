@@ -15,10 +15,14 @@ and it does not act on the controller type a frontend selects.
 The core logs refusals, guest stops and unsupported video at the libretro error
 level, and `content loaded` and `unloaded` at the info level. The error level
 keeps them when a frontend's core log level is raised. It does not turn logging
-on: RetroArch 1.22.2 without `--verbose` writes no core line at any level, so
-the log that `guest stopped (see log)` points to is then empty.
+on: RetroArch 1.22.2 without `--verbose` writes no core line at any level.
 
-A load is refused, with one path-free log line, when the content is not a
+So each refusal, guest stop and unsupported video mode is also sent to the
+frontend as an on-screen message that carries the reason itself. It contains no
+path and asks for ten seconds (600 frames through the older message call). A
+frontend's notification settings can hide it.
+
+A load is refused, with one path-free log line and message, when the content is not a
 well-formed image (`content malformed`) or names an unsupported format or
 profile (`content unsupported`). A load is also refused if the frontend passes
 no data (`content missing`) or does not accept XRGB8888 pixels
@@ -28,12 +32,13 @@ Each frame polls input once, runs one machine frame and submits one picture and
 one batch of audio.
 
 **Guest stop.** A guest fault is logged once with its reason, instruction PC,
-opcode, address and cycle count, and the frontend is asked to show
-`guest stopped (see log)`. The core does not ask the frontend to shut down. It
+opcode, address and cycle count. The message shows all but the cycle count, for
+example `guest stopped: opcode pc=8005 opcode=01 address=8005`. The core does not ask the frontend to shut down. It
 keeps submitting the last rendered picture, with 801 silent samples per frame.
 
 **Unsupported video.** A video mode the machine does not render is logged once
-as `video unsupported`, and the last rendered picture is submitted.
+as `video unsupported`, shown once as that message, and the last rendered
+picture is submitted.
 
 In both cases the picture is all zero (black) if no frame has rendered since
 the content was loaded or reset. A picture from an earlier game is never shown.

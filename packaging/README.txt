@@ -132,16 +132,24 @@ selected key, such as "Keypad: 5". It changes neither the picture the console
 draws nor its sound. Notification settings can hide it.
 
 Refusal: a file that is not a well-formed image, or names an unsupported format
-or profile, does not start. With --verbose the log says "content malformed" or
-"content unsupported", as a core error.
+or profile, does not start. The core sends the message "content malformed" or
+"content unsupported". When content is given on the command line, RetroArch
+exits, so the message may never be seen; run again with --verbose to read it in
+the log.
 
-If the emulated program faults, the message "guest stopped (see log)" appears,
-the last picture stays and the sound is silent. With --verbose the log has a
-core error that starts with "guest" and names the reason. The packaged diag.mhd
-is not expected to do this.
+If the emulated program faults, a message such as
 
-RetroArch 1.22.2 writes none of these lines unless logging is on, so add
---verbose to the launch command and run it again to see them.
+  guest stopped: opcode pc=8005 opcode=01 address=8005
+
+appears for about ten seconds, the last picture stays and the sound is silent.
+The word after "stopped:" is the reason, and the numbers say where. The packaged
+diag.mhd is not expected to do this. A video mode that is not supported shows
+"video unsupported" in the same way. Notification settings can hide these
+messages.
+
+The same reasons go to the log as core errors, but RetroArch 1.22.2 writes none
+of them unless logging is on, so add --verbose to the launch command to keep a
+record.
 
 
 FIXTURE
