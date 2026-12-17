@@ -4,6 +4,7 @@
 #include "libretro.h"
 #include "machine.h"
 
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -29,6 +30,10 @@ static struct {
     MappyMachine machine;
     uint8_t image[MAPPY_IMAGE_SIZE];
     int loaded;
+    int stop_reported;
+    int video_reported;
+    /* retro_run calls since the last load or reset. */
+    uint64_t frames;
     uint8_t indices[MAPPY_SCREEN_PIXELS];
     /* Zero until a frame renders; then the last rendered picture. */
     uint32_t xrgb[MAPPY_SCREEN_PIXELS];
@@ -48,6 +53,44 @@ static void core_log(const char *format, ...)
         log_cb(RETRO_LOG_INFO, "%s\n", line);
     else
         fprintf(stderr, "%s\n", line);
+}
+
+static const char *guest_stop(MappyStop reason)
+{
+    switch (reason) {
+    case MAPPY_STOP_BUDGET: return "budget";
+    case MAPPY_STOP_UNLOADED: return "unloaded";
+    case MAPPY_STOP_OPCODE: return "opcode";
+    case MAPPY_STOP_FETCH: return "fetch";
+    case MAPPY_STOP_WRITE: return "write";
+    case MAPPY_STOP_CLOCK_LIMIT: return "clock-limit";
+    case MAPPY_STOP_READ: return "read";
+    case MAPPY_STOP_SOUND: return "sound";
+    case MAPPY_STOP_REFUSED: return "refused";
+    }
+    return "unknown";
+}
+
+/* A guest stop is permanent until reload, so it is reported once. */
+static void report_stop(const MappyRun *run)
+{
+    if (game.stop_reported)
+        return;
+    game.stop_reported = 1;
+    core_log("guest %s pc=%04x opcode=%02x address=%04x cycles=%" PRIu64,
+             guest_stop(run->reason), (unsigned)run->pc,
+             (unsigned)run->opcode, (unsigned)run->address, run->cycles);
+    struct retro_message message = {"guest stopped (see log)", 180};
+    environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+}
+
+/* Clear what belongs to one run of the guest. */
+static void start_session(void)
+{
+    memset(game.xrgb, 0, sizeof(game.xrgb));
+    game.stop_reported = 0;
+    game.video_reported = 0;
+    game.frames = 0;
 }
 
 void retro_set_environment(retro_environment_t cb)
@@ -148,7 +191,7 @@ bool retro_load_game(const struct retro_game_info *info)
     }
     /* mappy_load accepts only an image of exactly this size. */
     memcpy(game.image, info->data, sizeof(game.image));
-    memset(game.xrgb, 0, sizeof(game.xrgb));
+    start_session();
     game.loaded = 1;
     core_log("content loaded");
     return true;
@@ -171,24 +214,42 @@ static uint32_t held_inputs(void)
     return buttons;
 }
 
+static void draw_frame(void)
+{
+    MappyRender render =
+        mappy_render(&game.machine, game.indices, sizeof(game.indices));
+    if (render == MAPPY_RENDER_OK) {
+        for (size_t i = 0; i < MAPPY_SCREEN_PIXELS; ++i)
+            game.xrgb[i] = palette[game.indices[i] & 0x0f];
+    } else if (!game.video_reported) {
+        game.video_reported = 1;
+        core_log("video unsupported");
+    }
+}
+
 void retro_run(void)
 {
     if (!game.loaded)
         return;
+    ++game.frames;
     input_poll_cb();
 
     size_t samples = 0;
     MappyRun run = mappy_run_frame(&game.machine, held_inputs(), game.mono,
                                    MAPPY_AUDIO_MAX_SAMPLES, &samples);
-    if (run.reason == MAPPY_STOP_BUDGET &&
-        mappy_render(&game.machine, game.indices, sizeof(game.indices)) ==
-            MAPPY_RENDER_OK) {
-        for (size_t i = 0; i < MAPPY_SCREEN_PIXELS; ++i)
-            game.xrgb[i] = palette[game.indices[i] & 0x0f];
-    }
+    /* A stopped or unsupported frame presents the picture unchanged. */
+    if (run.reason == MAPPY_STOP_BUDGET)
+        draw_frame();
+    else
+        report_stop(&run);
     video_cb(game.xrgb, MAPPY_SCREEN_WIDTH, MAPPY_SCREEN_HEIGHT,
              MAPPY_SCREEN_WIDTH * sizeof(game.xrgb[0]));
 
+    if (run.reason != MAPPY_STOP_BUDGET) {
+        /* Silence keeps the frontend's pacing. */
+        samples = MAPPY_AUDIO_MAX_SAMPLES - 1;
+        memset(game.mono, 0, samples * sizeof(game.mono[0]));
+    }
     if (samples > MAPPY_AUDIO_MAX_SAMPLES || samples == 0)
         return;
     for (size_t i = 0; i < samples; ++i)
@@ -196,12 +257,19 @@ void retro_run(void)
     audio_batch_cb(game.stereo, samples);
 }
 
+/* The machine has no reset; loading the retained image again is one. */
 void retro_reset(void)
 {
+    if (game.loaded &&
+        mappy_load(&game.machine, game.image, sizeof(game.image)) ==
+            MAPPY_LOAD_OK)
+        start_session();
 }
 
 void retro_unload_game(void)
 {
+    if (game.loaded)
+        core_log("unloaded frames=%" PRIu64, game.frames);
     memset(&game, 0, sizeof(game));
 }
 
