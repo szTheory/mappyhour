@@ -462,25 +462,33 @@ def case_bad_content(install):
                        "[ERROR] [Content] Failed to load content.")
 
 
-def case_quiet_refusal(install):
-    """Without --verbose the log still says why the load was refused."""
-    with Run(install, "quiet-refusal", install.truncated, verbose=False) as run:
-        status = run.process.wait(timeout=run.remaining())
-        require(status == 1, "exit status %d" % status)
-        run.expect_log("[libretro ERROR] content malformed")
-        require("[INFO]" not in run.log(), "the frontend was verbose")
+def stopped(run):
+    """Run the faulting image to a clean exit."""
+    run.ready()
+    run.command("QUIT")
+    status = run.process.wait(timeout=run.remaining())
+    require(status == 0, "exit status %d" % status)
+
+
+STOP = "guest opcode pc=8005 opcode=01 address=8005 cycles=17"
+
+
+def case_guest_stop(install):
+    """With core logging cut to errors, the stop is still logged."""
+    settings = {"libretro_log_level": "3"}
+    with Run(install, "guest-stop", install.fault, settings) as run:
+        stopped(run)
+        run.expect_log("[libretro ERROR] " + STOP,
+                       "SET_MESSAGE_EXT: guest stopped (see log)")
+        require("[libretro INFO]" not in run.log(),
+                "the core log level was not applied")
 
 
 def case_quiet_stop(install):
-    """Without --verbose the log the on-screen notice points to has the stop."""
+    """Without --verbose this frontend logs no core line, errors included."""
     with Run(install, "quiet-stop", install.fault, verbose=False) as run:
-        run.ready()
-        run.command("QUIT")
-        status = run.process.wait(timeout=run.remaining())
-        require(status == 0, "exit status %d" % status)
-        run.expect_log("[libretro ERROR] guest opcode pc=8005 opcode=01 "
-                       "address=8005 cycles=17")
-        require("[INFO]" not in run.log(), "the frontend was verbose")
+        stopped(run)
+        require(STOP not in run.log(), "the stop was logged without --verbose")
 
 
 def case_no_sound(install):
@@ -517,7 +525,7 @@ CASES = (
     ("selector", case_selector),
     ("keyboard", case_keyboard),
     ("bad-content", case_bad_content),
-    ("quiet-refusal", case_quiet_refusal),
+    ("guest-stop", case_guest_stop),
     ("quiet-stop", case_quiet_stop),
     ("no-sound", case_no_sound),
     ("input-off", case_input_off),

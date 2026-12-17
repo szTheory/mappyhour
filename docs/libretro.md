@@ -13,7 +13,10 @@ and it does not act on the controller type a frontend selects.
 ## Loading and running
 
 The core logs refusals, guest stops and unsupported video at the libretro error
-level, and `content loaded` and `unloaded` at the info level.
+level, and `content loaded` and `unloaded` at the info level. The error level
+keeps them when a frontend's core log level is raised. It does not turn logging
+on: RetroArch 1.22.2 without `--verbose` writes no core line at any level, so
+the log that `guest stopped (see log)` points to is then empty.
 
 A load is refused, with one path-free log line, when the content is not a
 well-formed image (`content malformed`) or names an unsupported format or
