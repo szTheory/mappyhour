@@ -171,10 +171,147 @@ def check_pass(top, firmware):
     assert int(play["realtime_x10"]) > 0, play
 
 
+def a_run(**changes):
+    """A run result that passes every check."""
+    run = dict(stop="none", video="ok", unsupported_frames=0,
+               play_frames=PLAY_FRAMES, still_max=0, nonzero_samples=0,
+               cart_writes=0, elapsed_us=1, digest="0" * 16)
+    run.update(changes)
+    return run
+
+
+def check_verdicts(tool):
+    """The verdict functions alone, on fabricated results."""
+    matching = {"title": "none", "gameplay": "none"}
+    differing = {"title": "none", "gameplay": "mismatch"}
+
+    def judged(idle=differing, **changed):
+        runs = {name: a_run() for name in ("full", "replay", "idle", "ramff")}
+        runs["nodir"] = a_run(digest="1" * 16)
+        for name, changes in changed.items():
+            runs[name].update(changes)
+        shots = {"full": matching, "ramff": matching, "idle": idle}
+        return tool.judge(runs, shots)
+
+    passing = {name: ("PASS", "none") for name in STAGES[1:]}
+    assert judged() == passing
+    # The time a run took is no difference.
+    assert judged(replay={"elapsed_us": 2}) == passing
+    for change in ({"digest": "2" * 16}, {"cart_writes": 1}):
+        assert judged(replay=change)["replay"] == ("FAIL", "replay-differs")
+    assert judged(full={"still_max": 599},
+                  replay={"still_max": 599}) == passing
+    for change, reason in (
+            ({"still_max": 600}, "freeze"),
+            ({"play_frames": PLAY_FRAMES - 1}, "play-too-short"),
+            ({"nonzero_samples": 1}, "not-silent"),
+            ({"stop": "opcode", "play_frames": 0}, "guest-stop"),
+            ({"video": "unsupported"}, "video-unsupported"),
+            ({"unsupported_frames": 1}, "video-unsupported")):
+        found = judged(full=change, replay=change)
+        assert found["play"] == ("FAIL", reason), (change, found)
+        assert judged(ramff=change)["ramff"] == ("FAIL", reason), change
+    for name in ("idle", "nodir"):
+        assert judged(**{name: {"stop": "opcode"}})["play"] == \
+            ("FAIL", "guest-stop"), name
+    assert judged(idle=matching)["play"] == ("FAIL", "control-started")
+    assert judged(nodir={"digest": "0" * 16})["play"] == \
+        ("FAIL", "directions-no-effect")
+
+    # Without references nothing that needs one passes.
+    runs = {name: a_run() for name in ("full", "replay", "ramff")}
+    runs["nodir"] = a_run(digest="1" * 16)
+    found = tool.judge(runs, None, ("FAIL", "reference-missing"))
+    assert found == {
+        "frames": ("FAIL", "reference-missing"),
+        "play": ("SKIPPED", "no-reference"), "replay": ("PASS", "none"),
+        "ramff": ("SKIPPED", "no-reference")}, found
+
+    for results, expected in (
+            (("PASS",), "PASS"), (("PASS", "SKIPPED"), "SKIPPED"),
+            (("SKIPPED", "ERROR", "PASS"), "ERROR"),
+            (("ERROR", "FAIL", "SKIPPED"), "FAIL")):
+        assert tool.overall(results) == expected, results
+
+
+def check_freeze(top, firmware):
+    plant(top, firmware, stand_in(changing=False))
+    lines = run(top, 1)
+    assert lines[-1] == "private-qualify: FAIL", lines
+    found = stages(lines)
+    assert verdicts(found)["play"] == ("FAIL", "freeze"), lines
+    assert int(found["play"]["still_max"]) >= 600, lines
+
+
+def check_filled_ram(top, firmware):
+    plant(top, firmware, stand_in(trap=True))
+    lines = run(top, 1)
+    expected = {name: ("PASS", "none") for name in STAGES}
+    expected["ramff"] = ("FAIL", "guest-stop")
+    assert verdicts(stages(lines)) == expected, lines
+
+
+def check_no_files(top, firmware):
+    lines = run(top, 0)
+    assert lines[1:] == ["private-qualify: SKIPPED reason=no-files"], lines
+
+
+def check_no_script(top, firmware):
+    plant(top, firmware, stand_in(), script=None)
+    lines = run(top, 0)
+    assert lines[-1] == "private-qualify: SKIPPED", lines
+    expected = {name: ("SKIPPED", "no-script") for name in STAGES[1:]}
+    expected["boot"] = ("PASS", "none")
+    assert verdicts(stages(lines)) == expected, lines
+
+
+def check_no_reference(top, firmware):
+    """Nothing is drawn: every play-run is told to write no frame."""
+    plant(top, firmware, stand_in(), names=("title",))
+    outputs = os.path.join(top, "outputs")
+    compiler = os.path.join(top, "cc")
+    # The compiler's output, wrapped to record each run's fifth argument.
+    write(compiler, """#!/bin/sh
+for argument; do
+    [ "${previous-}" = -o ] && out=$argument
+    previous=$argument
+done
+"$REAL_CC" "$@" || exit 1
+mv "$out" "$out.real"
+printf '#!/bin/sh\\necho "$5" >>"$OUTPUTS"\\nexec "$0.real" "$@"\\n' >"$out"
+chmod +x "$out"
+""".encode())
+    os.chmod(compiler, 0o755)
+    lines = run(top, 1, CC=compiler, OUTPUTS=outputs,
+                REAL_CC=os.environ.get("CC", "cc"))
+    assert lines[-1] == "private-qualify: FAIL", lines
+    assert verdicts(stages(lines)) == {
+        "boot": ("PASS", "none"),
+        "frames": ("FAIL", "reference-missing"),
+        "play": ("SKIPPED", "no-reference"), "replay": ("PASS", "none"),
+        "ramff": ("SKIPPED", "no-reference")}, lines
+    with open(outputs, encoding="ascii") as stream:
+        # The boot, then four play runs: there is no idle control.
+        assert stream.read().splitlines() == ["", "-", "-", "-", "-"]
+
+
+def check_no_build(top, firmware):
+    plant(top, firmware, stand_in())
+    lines = run(top, 2, CC="false")
+    assert lines[-1] == "private-qualify: ERROR", lines
+    assert verdicts(stages(lines)) == \
+        {name: ("ERROR", "build") for name in STAGES}, lines
+
+
+CHECKS = (check_pass, check_freeze, check_filled_ram, check_no_files,
+          check_no_script, check_no_reference, check_no_build)
+
+
 def main():
+    check_verdicts(load("private_qualify_tool", TOOL))
     with tempfile.TemporaryDirectory() as work:
         firmware, _ = frames_test.stand_ins(work)
-    for check in (check_pass,):
+    for check in CHECKS:
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), firmware)
     print("private qualify ok")
