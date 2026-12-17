@@ -120,6 +120,10 @@ typedef struct {
     uint64_t firmware_writes;   /* bytes written to firmware, ignored */
     uint64_t cart_writes;       /* bytes written to the cartridge, ignored */
     uint64_t cart_instructions; /* instructions fetched at 8000h and above */
+    uint64_t bank_selects;      /* PC5 or PC6 newly driven high */
+    uint64_t port_modes;        /* MB left FFh, or PC3, 5 or 6 left port mode */
+    uint64_t per;               /* PER executed */
+    uint64_t video_register_writes; /* bytes written to 3400h-3403h */
 } MappyCounters;
 
 typedef struct {

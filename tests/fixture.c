@@ -227,7 +227,8 @@ static void diagnostic_program(Program *program, int audible, Trap kind)
 }
 
 /* Stand-in firmware, authored here: it sets SP and two video registers, leaves
- * a marker in RAM and enters a cartridge whose first byte is 'H'. */
+ * a marker in RAM, raises PC3 and enters a cartridge whose first byte is
+ * 'H'. */
 static void firmware_program(Program *program)
 {
     emit(program, 0x04);            /* LXI SP,FFE0h */
@@ -238,6 +239,10 @@ static void firmware_program(Program *program)
     mvix_d(program, 0x01);
     lxi_d(program, MAPPY_RAM_BASE);
     mvix_d(program, 0xa5);
+    emit2(program, 0x69, 0xff);     /* MVI A,FFh */
+    emit2(program, 0x4d, 0xc5);     /* MOV MC,A */
+    emit(program, 0x64);            /* ORI PC,08h */
+    emit2(program, 0x9a, 0x08);
     lxi_d(program, MAPPY_CART_BASE);
     emit(program, 0x2a);            /* LDAX D */
     emit2(program, 0x77, 0x48);     /* EQI A,'H': skip the spin if equal */

@@ -69,6 +69,8 @@ static void check_boot(void)
     }
     assert(result.reached == BOOT_COUNT);
     assert(result.run.reason == MAPPY_STOP_BUDGET);
+    assert(machine.cpu.pc_latch & 0x08);
+    assert(machine.counters.video_register_writes == 2);
 }
 
 /* Negative control: a cartridge that does not start with 'H' is never run. */
@@ -266,6 +268,153 @@ static void check_cart_instructions(void)
     assert(machine.counters.cart_instructions == 4);
 }
 
+/* Run a program that ends by looping on itself, on the retail profile. */
+static void run_program(MappyMachine *machine, const uint8_t *program,
+                        size_t size)
+{
+    static uint8_t looped[256];
+    assert(size + 3 <= sizeof(looped));
+    memcpy(looped, program, size);
+    looped[size] = 0x54; /* JMP to itself */
+    looped[size + 1] = (uint8_t)size;
+    looped[size + 2] = 0;
+    load_program(machine, looped, size + 3, stand_in_cart);
+    assert(mappy_run(machine, 2000).reason == MAPPY_STOP_BUDGET);
+    assert(machine->cpu.pc == size);
+}
+
+/* A read-modify-write of port C must not clear the other latches. */
+static void check_port_c_keeps_latches(void)
+{
+    static const uint8_t program[] = {
+        0x69, 0x28, 0x4d, 0xc2, /* MVI A,28h; MOV PC,A */
+        0x64, 0x9a, 0x40        /* ORI PC,40h */
+    };
+    static MappyMachine machine;
+    run_program(&machine, program, sizeof(program));
+    assert((machine.cpu.pc_latch & 0x68) == 0x68);
+}
+
+/* MC, then the latch, then MOV A,PC into the first RAM byte. */
+static void check_port_c_reads(void)
+{
+    static const struct {
+        uint8_t mc, latch, paused, timer, expected;
+    } cases[] = {
+        {0xff, 0xff, 0, 0, 0x79}, {0xff, 0xff, 1, 0, 0x78},
+        {0xff, 0x00, 0, 0, 0x01}, {0xfc, 0xff, 1, 0, 0x7b},
+        {0xfc, 0x00, 0, 0, 0x00}, {0xfd, 0xff, 1, 0, 0x79},
+        {0x87, 0xff, 0, 0, 0x01}, {0x87, 0xff, 0, 1, 0x11},
+        {0xf7, 0xff, 0, 0, 0x71}
+    };
+    static MappyMachine machine;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint8_t program[] = {
+            0x69, cases[i].mc, 0x4d, 0xc5,    /* MOV MC,A */
+            0x24, 0x80, 0xff,                 /* LXI D,FF80h */
+            0x69, cases[i].latch, 0x4d, 0xc2, /* MOV PC,A */
+            0x4c, 0xc2, 0x3a,                 /* MOV A,PC; STAX D */
+            0x54, 0x0e, 0x00                  /* JMP to itself */
+        };
+        load_program(&machine, program, sizeof(program), stand_in_cart);
+        machine.buttons = cases[i].paused ? (uint32_t)MAPPY_INPUT_PAUSE : 0;
+        machine.cpu.timer_ff = cases[i].timer;
+        assert(mappy_run(&machine, 1000).reason == MAPPY_STOP_BUDGET);
+        assert(machine.ram[0] == cases[i].expected);
+    }
+}
+
+/* The diagnostic reads only the pause bit, whatever it drives. */
+static void check_port_c_diagnostic(void)
+{
+    static const uint8_t store[] = {
+        0x69, 0xff, 0x4d, 0xc2, /* MVI A,FFh; MOV PC,A */
+        0x4c, 0xc2,             /* MOV A,PC */
+        0x24, 0x80, 0xff, 0x3a, /* (FF80h) = A */
+        0x54, 0x0a, 0x80        /* JMP to itself */
+    };
+    static uint8_t image[MAPPY_IMAGE_SIZE] = {'M', 'H', 'D', 'G', 1, 1, 0, 0};
+    static MappyMachine machine;
+    memcpy(image + MAPPY_HEADER_SIZE, store, sizeof(store));
+    assert(mappy_load(&machine, image, sizeof(image)) == MAPPY_LOAD_OK);
+    assert(mappy_run(&machine, 1000).reason == MAPPY_STOP_BUDGET);
+    assert(machine.ram[0] == 0x01);
+}
+
+static void check_bank_selects(void)
+{
+    static const uint8_t program[] = {
+        0x69, 0x20, 0x4d, 0xc2, /* PC5 high: 1 */
+        0x4d, 0xc2,             /* held: no change */
+        0x64, 0x9a, 0x40,       /* PC6 high: 2 */
+        0x69, 0x00, 0x4d, 0xc2, /* both low */
+        0x69, 0x60, 0x4d, 0xc2, /* both high at once: 3 */
+        0x69, 0x00, 0x4d, 0xc2,
+        0x69, 0x9f, 0x4d, 0xc5, /* PC5 and PC6 in control mode */
+        0x69, 0x60, 0x4d, 0xc2  /* latched but not driven */
+    };
+    static MappyMachine machine;
+    run_program(&machine, program, sizeof(program));
+    assert(machine.counters.bank_selects == 3);
+}
+
+static void check_port_modes(void)
+{
+    static const uint8_t program[] = {
+        0x69, 0xff, 0x4d, 0xc4, /* MB stays FFh */
+        0x4d, 0xc5,             /* MC stays FFh */
+        0x69, 0x00, 0x4d, 0xc4, /* MB leaves FFh: 1 */
+        0x4d, 0xc4,             /* already left */
+        0x69, 0xf7, 0x4d, 0xc5, /* PC3 to control: 2 */
+        0x4d, 0xc5,             /* already there */
+        0x69, 0xdf, 0x4d, 0xc5, /* PC5 to control: 3 */
+        0x69, 0xbf, 0x4d, 0xc5, /* PC6 to control: 4 */
+        0x69, 0xef, 0x4d, 0xc5  /* PC4 does not count */
+    };
+    static MappyMachine machine;
+    run_program(&machine, program, sizeof(program));
+    assert(machine.counters.port_modes == 4);
+}
+
+static void check_per(void)
+{
+    static const uint8_t program[] = {
+        0x48, 0x3c,       /* PER */
+        0x69, 0x01,       /* MVI A,01h */
+        0x77, 0x01,       /* EQI A,01h: skip the next */
+        0x48, 0x3c        /* PER, skipped */
+    };
+    static MappyMachine machine;
+    run_program(&machine, program, sizeof(program));
+    assert(machine.counters.per == 1);
+}
+
+static void check_video_registers(void)
+{
+    static const uint8_t program[] = {
+        0x24, 0xff, 0x33, 0x4a, 0x11, /* (33FFh): video RAM */
+        0x24, 0x00, 0x34, 0x4a, 0x22,
+        0x24, 0x01, 0x34, 0x4a, 0x33,
+        0x24, 0x02, 0x34, 0x4a, 0x44,
+        0x24, 0x03, 0x34, 0x4a, 0x55
+    };
+    static uint8_t image[MAPPY_IMAGE_SIZE] = {'M', 'H', 'D', 'G', 1, 1, 0, 0};
+    static MappyMachine machine;
+    run_program(&machine, program, sizeof(program));
+    assert(machine.counters.video_register_writes == 4);
+    assert(memcmp(machine.video + 0x13ff, "\x11\x22\x33\x44\x55", 5) == 0);
+
+    static const uint8_t store[] = {
+        0x24, 0x00, 0x34, 0x4a, 0x22, /* (3400h) = 22h */
+        0x54, 0x05, 0x80              /* JMP to itself */
+    };
+    memcpy(image + MAPPY_HEADER_SIZE, store, sizeof(store));
+    assert(mappy_load(&machine, image, sizeof(image)) == MAPPY_LOAD_OK);
+    assert(mappy_run(&machine, 1000).reason == MAPPY_STOP_BUDGET);
+    assert(machine.video[0x1400] == 0x22);
+    assert(machine.counters.video_register_writes == 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3)
@@ -280,5 +429,12 @@ int main(int argc, char **argv)
     check_unmapped();
     check_profiles_differ();
     check_cart_instructions();
+    check_port_c_keeps_latches();
+    check_port_c_reads();
+    check_port_c_diagnostic();
+    check_bank_selects();
+    check_port_modes();
+    check_per();
+    check_video_registers();
     return 0;
 }
