@@ -85,8 +85,9 @@ and released between two polls is lost.
 
 ## Evidence
 
-The evidence so far is callback evidence from a test host: there has been no
-frontend launch and no observed play.
+There are two kinds of evidence: callbacks seen by a test host in the gate,
+and one scripted launch in a real RetroArch, recorded under
+[Qualification](#qualification). There has been no observed play.
 
 `tools/check.sh` builds the module and `tests/libretro_smoke.c`, which loads it
 as a frontend would, and runs them once plainly and once under
@@ -96,3 +97,94 @@ the audio, load refusals, guest stops, unsupported video and reset.
 
 It also loads 256 cases of random content and feeds random input from a fixed
 seed. This is a bounded, repeatable run. Coverage-guided fuzzing is deferred.
+
+## Qualification
+
+Dated 2026-12-16. One archive of the unpublished `0.1.0-preview`, built and
+launched in containers. Nothing was pushed, tagged or released.
+
+### Artifact
+
+- Tested revision: `7da8675f5ece75c4efe76c52b66d788e2e3916bc`
+- Archive: `mappyhour-0.1.0-preview-linux-x86_64.tar.gz`
+- Archive SHA-256:
+  `7eb58075094a2c7bf1098ebee899e303fa2cc81dc6fefe6201e2a9336a7b505b`
+- Module SHA-256:
+  `4a109a144f051b32ef5ca66ed0d92d3b632b71f036910af249b3273dac5dbe89`
+- Build image:
+  `ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb`
+  (22.04)
+- Compiler: `gcc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0`
+- glibc-max, the minimum glibc this module needs: `GLIBC_2.14`
+- Smoke test of the module extracted from the archive, in the package build:
+  passed (`libretro ok inputs=25 keypad=12 keyboard=24 lifecycle=checked
+  random=256`)
+
+### Gates on the same revision
+
+- Source-only gate: `tools/check.sh` passed in a fresh clone with Apple clang
+  21.0.0.
+- Linux GCC gate: passed, image
+  `ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a`
+  (24.04), x86-64 (emulated), `gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`,
+  revision `7da8675f5ece75c4efe76c52b66d788e2e3916bc`. This was a container run,
+  not CI.
+- GitHub Actions act: not used. The phase changes nothing under `.github/`, the
+  one CI job only checks out full history and runs `tools/check.sh`, and no
+  difference appeared between the direct runs.
+
+### RetroArch launch
+
+- Frontend image:
+  `ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd`
+  with the Ubuntu snapshot `20261214T000000Z`
+- RetroArch 1.22.2 (`1.22.2+dfsg-2ubuntu1`), binary SHA-256
+  `b74b401106ecac95029737f859ef784ad9ac8f5a57651c39ff9769e370312fe5`
+- `ca-certificates` in that image: `20261130ubuntu0.26.04.1`
+- Environment: amd64 emulated by Docker on an Apple Silicon Mac, Xvfb, `glcore`
+  on llvmpipe, non-root, no network, ALSA capture to a file
+
+| Case | What it did | Outcome |
+| --- | --- | --- |
+| pad | Held B through the remote pad | passed: trigger cell and sound marker lit, audio peak 9387 |
+| idle | No input | passed: cells stayed grey, every sample zero |
+| selector | R, then held X | passed: key 2 and last-key cells lit, frontend logged `Keypad: 2` |
+| keyboard | Held keypad 5 on the X keyboard, remote pad off | passed: key 5 cell lit |
+| bad-content | Truncated image | passed: refused as `content malformed`, exit status 1 |
+| no-sound | Held B on the image without sound writes | passed: trigger cell lit, every sample zero |
+| input-off | Sent the B press with the remote pad off | passed: trigger cell stayed grey |
+
+### Proves
+
+This archive's module and fixture load in this RetroArch build, scripted input
+changes the presented picture, and samples reach the ALSA device.
+
+### Not verified
+
+- ES-DE dispatch not observed.
+- Deck play not observed.
+- Observed or audible play.
+- A physical controller.
+- Native x86-64 hardware.
+- Flatpak or Steam RetroArch.
+- The menu loading path and Core Info display. The frontend log does not show
+  the `.info` being read, so only name and field consistency is claimed.
+- A second controller in the frontend; the test host covers it.
+- Keypad keys other than 2 by pad and 5 by keyboard in the frontend; the test
+  host covers all of them.
+- The selector message as drawn on screen; only its log line was checked.
+- Latency and cadence.
+- Hosted CI; nothing was pushed.
+
+### Rerunning
+
+Both scripts need Docker, and a network for a first image build. They are not
+part of `tools/check.sh`. From a committed revision:
+
+    perl tools/deadline.pl 3300 tools/package-linux.sh
+    perl tools/deadline.pl 5100 tools/retroarch-check.sh
+
+The first writes the archive and its `.sha256` to `dist/`; the second launches
+that archive and leaves logs, screenshots and captures in
+`dist/retroarch-check/`. Both directories are ignored by Git. An archive built
+from another revision has another digest.
