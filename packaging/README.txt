@@ -1,8 +1,9 @@
 MappyHour Linux preview (libretro core, x86-64)
 
 An experimental diagnostic preview of an Epoch Super Cassette Vision emulator.
-It runs only MappyHour .mhd images. It runs no firmware and no retail
-cartridges.
+Its own diagnostic, a MappyHour .mhd image, needs no firmware. It can also
+start an 8 KiB cartridge with your own firmware; see CARTRIDGES. That is
+experimental: silent, with incomplete video, and not verified on real content.
 
 
 REQUIREMENTS
@@ -50,6 +51,25 @@ history.
 
 info/mappyhour_libretro.info is the core's metadata file for a frontend's core
 info directory. The command above does not need it.
+
+
+CARTRIDGES (EXPERIMENTAL)
+
+The package holds no firmware and no cartridge. You supply your own files.
+
+Put these in RetroArch's system directory, under exactly these names:
+
+  upd7801g.s01       the CPU's internal ROM, 4096 bytes. Needed.
+  epochtv.chr.s02    the character ROM, 1024 bytes. Optional; nothing draws
+                     it yet.
+
+Then start a cartridge of exactly 8192 bytes (.bin or .0) in place of
+content/diag.mhd in the command above. Other sizes and bank-switched
+cartridges are not supported.
+
+There is no sound at all: the sound processor is not emulated. Video is
+incomplete: block graphics only, with no sprites or text, so a cartridge may
+show little or nothing, or stop. Nothing has been verified on real content.
 
 
 CONTROLS
@@ -136,11 +156,24 @@ Selector message: each press of L or R shows a RetroArch message naming the
 selected key, such as "Keypad: 5". It changes neither the picture the console
 draws nor its sound. Notification settings can hide it.
 
-Refusal: a file that is not a well-formed image, or names an unsupported format
-or profile, does not start. The core sends the message "content malformed" or
-"content unsupported". When content is given on the command line, RetroArch
-exits, so the message may never be seen; run again with --verbose to read it in
-the log.
+Refusal: a file that cannot be started is refused with one of these messages:
+
+  content malformed          a damaged .mhd image
+  content unsupported        an unsupported image format or profile
+  cartridge wrong size       neither a .mhd image nor 8192 bytes
+  firmware missing           upd7801g.s01 was not found
+  firmware unreadable        upd7801g.s01 cannot be opened or read, or its
+                             path is too long
+  firmware wrong size        upd7801g.s01 is not 4096 bytes
+  character ROM unreadable   epochtv.chr.s02 is there and cannot be opened or
+                             read, or its path is too long
+  character ROM wrong size   epochtv.chr.s02 is there but not 1024 bytes
+
+When content is given on the command line, RetroArch exits, so the message may
+never be seen; run again with --verbose to read it in the log.
+
+A system file of the right size that is not the usual one still loads, with the
+warning "firmware unrecognized" or "character ROM unrecognized".
 
 If the emulated program faults, a message such as
 
@@ -166,8 +199,9 @@ no firmware or game data.
 
 LIMITS AND TESTED STATUS
 
-Diagnostic only and experimental: no firmware, no retail cartridges, no save
-states.
+Experimental: the diagnostic needs no firmware; 8 KiB cartridges with your own
+firmware are silent, have incomplete video and are not verified on real
+content. No save states.
 
 The package build checks the extracted module with a test host, not with a
 frontend. For this archive:

@@ -153,13 +153,17 @@ gcc -std=c11 -O2 -Wall -Wextra -Wpedantic -Wconversion -Werror -Isrc \
 for variant in diag nosound fault badmode latefault latemode; do
     "$work/first/fixture" "$variant" >"$work/test/$variant.mhd"
 done
+"$work/first/fixture" firmware >"$work/test/firmware.bin"
+"$work/first/fixture" cart >"$work/test/cart.bin"
+"$work/first/fixture" firmware-known >"$work/test/firmware-known.bin"
+"$work/first/fixture" chr-known >"$work/test/chr-known.bin"
 cmp "$work/test/diag.mhd" "$installed/content/diag.mhd" ||
     fail 'the packaged diag.mhd differs from a generated one'
 "$work/test/libretro_smoke" "$installed/cores/mappyhour_libretro.so" \
     "$installed/content/diag.mhd" "$work/test/nosound.mhd" \
     "$installed/info/mappyhour_libretro.info" \
     "$work/test/fault.mhd" "$work/test/badmode.mhd" \
-    "$work/test/latefault.mhd" "$work/test/latemode.mhd"
+    "$work/test/latefault.mhd" "$work/test/latemode.mhd" "$work/test"
 
 printf 'glibc-max %s\n' "$(sed -n 's/^glibc-max: //p' "$installed/BUILD-INFO.txt")"
 printf 'compiler %s\n' "$compiler"

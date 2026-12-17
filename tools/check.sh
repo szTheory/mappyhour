@@ -99,6 +99,8 @@ cc_strict tools/diagnostic.c $CORE_SOURCES \
     -o "$task_dir/mappy-diagnostic"
 cc_strict tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-test"
+cc_strict tests/retail.c $CORE_SOURCES \
+    -o "$task_dir/retail-test"
 "$task_dir/machine-test"
 "$task_dir/cpu-test"
 
@@ -111,32 +113,55 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-sanitized"
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    tests/retail.c $CORE_SOURCES \
+    -o "$task_dir/retail-sanitized"
 "$task_dir/machine-sanitized"
 "$task_dir/cpu-sanitized"
+
+# Every tracked C file is analyzed. The one exemption needs libfuturo, which
+# the gate does not have.
+analyzed="$CORE_SOURCES src/libretro.c tools/diagnostic.c tools/boot-run.c
+    tests/cpu.c tests/machine.c tests/fixture.c tests/replay.c tests/retail.c
+    tests/speed.c tests/libretro_smoke.c"
+exempt=tools/native-probe/probe.c
+
+# Fails, showing the difference, unless the files given and the exemption are
+# the tracked C files.
+check_analyzed()
+{
+    printf '%s\n' "$@" "$exempt" | LC_ALL=C sort >"$task_dir/listed"
+    git ls-files '*.c' | LC_ALL=C sort >"$task_dir/tracked"
+    diff "$task_dir/tracked" "$task_dir/listed" >&2
+}
+
+check_analyzed $analyzed
+# Planted control: a list short of one file must fail and name it.
+set -- $analyzed
+dropped=$1
+shift
+status=0
+message=$(check_analyzed "$@" 2>&1) || status=$?
+case "$status $message" in
+    "1 "*"< $dropped"*) ;;
+    *)
+        printf 'analyzed list: status %s without %s\n' "$status" "$dropped" >&2
+        exit 1
+        ;;
+esac
 
 case $("${CC:-cc}" --version) in
     *clang*)
         # Without analyzer-werror, clang reports findings and still exits 0.
         cc_strict --analyze -Xanalyzer -analyzer-werror \
-            -Xanalyzer -analyzer-output=text \
-            $CORE_SOURCES src/libretro.c \
-            tools/diagnostic.c tests/cpu.c tests/machine.c tests/fixture.c \
-            tests/replay.c tests/speed.c \
-            tests/libretro_smoke.c
+            -Xanalyzer -analyzer-output=text $analyzed
         ;;
     *)
-        for source in $CORE_SOURCES; do
-            cc_strict -fanalyzer -c "$source" \
-                -o "$task_dir/$(basename "$source" .c).o"
+        for source in $analyzed; do
+            # Two sources share a base name, so the object keeps the folder.
+            object=$(printf '%s' "${source%.c}" | tr / -)
+            cc_strict -fanalyzer -c "$source" -o "$task_dir/$object.o"
         done
-        cc_strict -fanalyzer -c tools/diagnostic.c -o "$task_dir/diagnostic.o"
-        cc_strict -fanalyzer -c tests/cpu.c -o "$task_dir/cpu-tests.o"
-        cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
-        cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
-        cc_strict -fanalyzer -c tests/replay.c -o "$task_dir/replay.o"
-        cc_strict -fanalyzer -c tests/speed.c -o "$task_dir/speed.o"
-        cc_strict -fanalyzer -c src/libretro.c -o "$task_dir/libretro.o"
-        cc_strict -fanalyzer -c tests/libretro_smoke.c -o "$task_dir/smoke.o"
         ;;
 esac
 
@@ -161,6 +186,12 @@ done
 "$task_dir/replay-test" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
 "$task_dir/replay-sanitized" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
 
+# The retail profile on authored stand-in firmware and cartridge.
+"$task_dir/fixture" firmware > "$task_dir/firmware.bin"
+"$task_dir/fixture" cart > "$task_dir/cart.bin"
+"$task_dir/retail-test" "$task_dir/firmware.bin" "$task_dir/cart.bin"
+"$task_dir/retail-sanitized" "$task_dir/firmware.bin" "$task_dir/cart.bin"
+
 # A tripwire for large slowdowns of frame run plus render, optimized and
 # unsanitized. The impossible floor shows that it can fail.
 cc_strict -O2 tests/speed.c $CORE_SOURCES -o "$task_dir/speed"
@@ -178,10 +209,14 @@ cc_strict -fPIC -shared -fvisibility=hidden \
     src/libretro.c $CORE_SOURCES \
     -o "$task_dir/mappyhour_libretro.so"
 cc_strict tests/libretro_smoke.c -o "$task_dir/libretro-smoke" -ldl
+mkdir "$task_dir/smoke-work"
+cp "$task_dir/firmware.bin" "$task_dir/cart.bin" "$task_dir/smoke-work/"
+"$task_dir/fixture" firmware-known >"$task_dir/smoke-work/firmware-known.bin"
+"$task_dir/fixture" chr-known >"$task_dir/smoke-work/chr-known.bin"
 "$task_dir/libretro-smoke" "$task_dir/mappyhour_libretro.so" \
     "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
     src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd" \
-    "$task_dir/latefault.mhd" "$task_dir/latemode.mhd"
+    "$task_dir/latefault.mhd" "$task_dir/latemode.mhd" "$task_dir/smoke-work"
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     -fPIC -shared -fvisibility=hidden \
     src/libretro.c $CORE_SOURCES \
@@ -192,7 +227,7 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     "$task_dir/mappyhour_libretro-sanitized.so" \
     "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
     src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd" \
-    "$task_dir/latefault.mhd" "$task_dir/latemode.mhd"
+    "$task_dir/latefault.mhd" "$task_dir/latemode.mhd" "$task_dir/smoke-work"
 # The shipped launch and ES-DE commands, run as written on a stand-in package.
 python3 -I tests/package_instructions.py \
     "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
@@ -204,6 +239,8 @@ python3 -I tests/private_content.py
 python3 -I tests/public_tree.py
 # The private trace, on a stand-in emulator and an authored trace.
 python3 -I tests/private_trace.py
+# The private boot, on authored stand-ins in temporary private directories.
+python3 -I tests/private_boot.py
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"

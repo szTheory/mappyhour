@@ -21,8 +21,9 @@ Linux x86-64 libretro diagnostic preview.
 libfuturo has no Super Cassette Vision profile yet; the
 [native contract check](docs/native-contract.md) records the gap.
 
-The Linux x86-64 libretro core is the `0.1.0-preview` of the
-diagnostic only. `tools/package-linux.sh` builds its archive and
+The Linux x86-64 libretro core is `0.1.0-preview`. The published release runs
+the diagnostic only; the source also starts an 8 KiB cartridge with your own
+firmware, experimentally. `tools/package-linux.sh` builds its archive and
 `tools/retroarch-check.sh` launches that archive in a real RetroArch;
 [the adapter notes](docs/libretro.md) record what was and was not verified.
 

@@ -13,6 +13,8 @@ enum {
     MAPPY_STATE_HZ = 2000000,
     MAPPY_CART_BASE = 0x8000,
     MAPPY_CART_SIZE = 8192,
+    MAPPY_FIRMWARE_SIZE = 4096, /* the CPU's internal ROM, at 0000h */
+    MAPPY_CHR_SIZE = 1024,
     MAPPY_HEADER_SIZE = 8,
     MAPPY_IMAGE_SIZE = MAPPY_HEADER_SIZE + MAPPY_CART_SIZE,
     MAPPY_VIDEO_BASE = 0x2000,
@@ -64,7 +66,11 @@ enum {
 typedef enum {
     MAPPY_LOAD_OK,
     MAPPY_LOAD_MALFORMED,
-    MAPPY_LOAD_UNSUPPORTED
+    MAPPY_LOAD_UNSUPPORTED,
+    MAPPY_LOAD_FIRMWARE_MISSING,
+    MAPPY_LOAD_FIRMWARE_SIZE,
+    MAPPY_LOAD_CHR_SIZE,
+    MAPPY_LOAD_CART_SIZE
 } MappyLoad;
 
 typedef enum {
@@ -108,10 +114,44 @@ typedef struct {
     uint32_t phase;
 } MappySound;
 
+/* A latency at which no acknowledge arrives, for a negative control. */
+#define MAPPY_ACK_NEVER UINT64_MAX
+
+/* The retail profile's stand-in for the sound processor's handshake (ack.c). */
+typedef struct {
+    uint64_t due;     /* guest time of the pending acknowledge */
+    uint64_t latency; /* states from a byte to its acknowledge, above 0 */
+    uint8_t left;     /* bytes a command of fixed length still expects */
+    uint8_t pcm;      /* nonzero inside a PCM command */
+    uint8_t pending;  /* an acknowledge is due */
+    uint8_t high;     /* the INT1 level */
+    uint8_t pc3;      /* the last level of the reset line */
+} MappyAck;
+
+/* What the retail profile has seen since its load: guest use that is accepted
+ * and not modelled, and progress. Every load clears them. */
+typedef struct {
+    uint64_t firmware_writes;   /* bytes written to firmware, ignored */
+    uint64_t cart_writes;       /* bytes written to the cartridge, ignored */
+    uint64_t cart_instructions; /* instructions fetched at 8000h and above */
+    uint64_t bank_selects;      /* PC5 or PC6 newly driven high */
+    uint64_t port_modes;        /* MB left FFh, or PC3, 5 or 6 left port mode */
+    uint64_t per;               /* PER executed */
+    uint64_t video_register_writes; /* bytes written to 3400h-3403h */
+    uint64_t vblank_irqs; /* interrupts taken to 0020h */
+    uint64_t sound_bytes;   /* bytes written to 3600h, taken silently */
+    uint64_t sound_unknown; /* of those, unknown first bytes of a command */
+    uint64_t sound_acks;    /* acknowledges delivered on INT1 */
+} MappyCounters;
+
 typedef struct {
     uint8_t cart[MAPPY_CART_SIZE];
     uint8_t video[MAPPY_VIDEO_SIZE];
     uint8_t ram[MAPPY_RAM_SIZE];
+    uint8_t firmware[MAPPY_FIRMWARE_SIZE];
+    uint8_t chr[MAPPY_CHR_SIZE]; /* kept for the renderer; not yet drawn */
+    int retail; /* loaded by mappy_load_retail */
+    int chr_present;
     uint64_t cycles;
     /* State target of the last frame and the fraction carried to the next. */
     uint64_t frame_target;
@@ -119,6 +159,8 @@ typedef struct {
     uint32_t buttons;
     MappyCpu cpu;
     MappySound sound;
+    MappyAck ack;
+    MappyCounters counters;
     int loaded;
     int faulted;
     MappyRun fault;
@@ -131,10 +173,23 @@ typedef struct {
  * A refused load preserves the instance. Image storage must not overlap it. */
 MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size);
 
+/* Load firmware and an unbanked 8 KiB cartridge and reset to the firmware's
+ * first byte. chr may be NULL with chr_size 0. Every input is validated before
+ * the machine changes; a refusal preserves the session. No buffer may overlap
+ * machine. machine must be non-null. */
+MappyLoad mappy_load_retail(MappyMachine *machine,
+                            const uint8_t *firmware, size_t firmware_size,
+                            const uint8_t *chr, size_t chr_size,
+                            const uint8_t *cart, size_t cart_size);
+
+/* Whether the retail board is in vertical blanking at a guest time. */
+int mappy_vblank(uint64_t cycles);
+
 /* Run complete instructions within the supplied CPU cycle budget. Guest
  * faults retain their first PC, cycle counter and access until reload. The
  * inputs of the last frame stay held. Sound writes are accepted, but no samples
- * are produced and the tone phase does not advance. A following
+ * are produced and the tone phase does not advance. The retail profile takes
+ * every sound byte and its samples are all zero. A following
  * mappy_run_frame runs a frame from where this call stopped. */
 MappyRun mappy_run(MappyMachine *machine, uint32_t budget);
 
@@ -151,6 +206,17 @@ MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
  * machine that never loaded yields MAPPY_RENDER_OK with every pixel 0. */
 MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
                          size_t capacity);
+
+/* The handshake stand-in. All pointers must be non-null. Guest times are in
+ * states; completion is when the writing instruction ends. */
+void mappy_ack_reset(MappyAck *ack);
+/* Take a command byte. Returns zero if it starts an unknown command. */
+int mappy_ack_write(MappyAck *ack, uint8_t byte, uint64_t completion);
+/* The level of the sound processor's reset line, port C bit 3. */
+void mappy_ack_pc3(MappyAck *ack, int level, uint64_t completion);
+/* The INT1 level at a guest time, delivering an acknowledge that is due. */
+int mappy_ack_level(MappyAck *ack, uint64_t cycles);
+int mappy_ack_unfinished(const MappyAck *ack);
 
 /* Accept one command byte. Returns zero, changing nothing, if it is refused. */
 int mappy_sound_write(MappySound *sound, uint8_t byte);

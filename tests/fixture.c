@@ -9,15 +9,24 @@
 #include <io.h>
 #endif
 
-/* A minimal assembler for the instructions the diagnostic uses. */
+/* A minimal assembler for the instructions the authored programs use. */
 typedef struct {
     uint8_t *code;
     size_t at;
+    uint16_t base;  /* the guest address of code[0] */
+    size_t limit;   /* bytes that code holds */
 } Program;
+
+/* A program in cartridge space, which starts skip bytes into it. */
+static Program cartridge_program(uint8_t *code, size_t skip)
+{
+    return (Program){.code = code, .at = skip, .base = MAPPY_CART_BASE,
+                     .limit = MAPPY_CART_SIZE};
+}
 
 static void emit(Program *program, uint8_t byte)
 {
-    assert(program->at < MAPPY_CART_SIZE);
+    assert(program->at < program->limit);
     program->code[program->at++] = byte;
 }
 
@@ -29,13 +38,19 @@ static void emit2(Program *program, uint8_t first, uint8_t second)
 
 static uint16_t here(const Program *program)
 {
-    return (uint16_t)(MAPPY_CART_BASE + program->at);
+    return (uint16_t)(program->base + program->at);
 }
 
 static void lxi_d(Program *program, uint16_t word)
 {
     emit(program, 0x24);
     emit2(program, (uint8_t)(word & 0xff), (uint8_t)(word >> 8));
+}
+
+static void jmp(Program *program, uint16_t address)
+{
+    emit(program, 0x54);
+    emit2(program, (uint8_t)(address & 0xff), (uint8_t)(address >> 8));
 }
 
 static void mvix_d(Program *program, uint8_t value)
@@ -211,6 +226,165 @@ static void diagnostic_program(Program *program, int audible, Trap kind)
     emit2(program, (uint8_t)(loop & 0xff), (uint8_t)(loop >> 8));
 }
 
+/* The stand-in's vblank handler, at 0020h: count in RAM, take the other edge
+ * of INT2 and return. */
+static void vblank_handler(Program *program)
+{
+    emit2(program, 0x48, 0x0e);     /* PUSH V */
+    emit2(program, 0x48, 0x2e);     /* PUSH D */
+    lxi_d(program, MAPPY_RAM_BASE + 1);
+    emit(program, 0x2a);            /* LDAX D */
+    emit2(program, 0x46, 0x01);     /* ADI A,01h */
+    emit(program, 0x3a);            /* STAX D */
+    emit2(program, 0x48, 0x2f);     /* POP D */
+    emit2(program, 0x48, 0x0f);     /* POP V */
+    emit(program, 0x64);            /* XRI MK,20h: the ES bit */
+    emit2(program, 0x93, 0x20);
+    emit2(program, 0x48, 0x20);     /* EI */
+    emit(program, 0x62);            /* RETI */
+}
+
+/* Stand-in firmware, authored here: it sets SP and two video registers, leaves
+ * a marker in RAM, raises PC3, takes the falling edge of INT2 and enters a
+ * cartridge whose first byte is 'H'. */
+static void firmware_program(Program *program)
+{
+    static const size_t unused[] = {0x04, 0x08, 0x10, 0x40};
+    enum { HANDLER = 0x20, MAIN = 0x50 };
+
+    jmp(program, MAIN);
+    for (size_t i = 0; i < sizeof(unused) / sizeof(unused[0]); ++i) {
+        program->at = unused[i];
+        emit(program, 0x62);        /* RETI */
+    }
+    program->at = HANDLER;
+    vblank_handler(program);
+    assert(program->at <= 0x40);
+
+    program->at = MAIN;
+    emit(program, 0x04);            /* LXI SP,FFE0h */
+    emit2(program, 0xe0, 0xff);
+    lxi_d(program, 0x3400);
+    mvix_d(program, 0x03);
+    lxi_d(program, 0x3401);
+    mvix_d(program, 0x01);
+    lxi_d(program, MAPPY_RAM_BASE);
+    mvix_d(program, 0xa5);
+    emit2(program, 0x69, 0xff);     /* MVI A,FFh */
+    emit2(program, 0x4d, 0xc5);     /* MOV MC,A */
+    emit(program, 0x64);            /* ORI PC,08h */
+    emit2(program, 0x9a, 0x08);
+    emit2(program, 0x69, 0xd7);     /* MVI A,D7h: INT2 alone, falling edge */
+    emit2(program, 0x4d, 0xc3);     /* MOV MK,A */
+    emit2(program, 0x48, 0x20);     /* EI */
+    lxi_d(program, MAPPY_CART_BASE);
+    emit(program, 0x2a);            /* LDAX D */
+    emit2(program, 0x77, 0x48);     /* EQI A,'H': skip the spin if equal */
+    jmp(program, here(program));    /* spin */
+    jmp(program, MAPPY_CART_BASE + 1);
+}
+
+/* Wait for the next INT1 request and clear it. */
+static void wait_int1(Program *program)
+{
+    uint16_t loop = here(program);
+    emit2(program, 0x48, 0x02);     /* SKIT F1: skip the jump once requested */
+    jmp(program, loop);
+}
+
+/* Stand-in cartridge: 'H', a wait for the acknowledge of the sound reset, a
+ * marker cell, the tone bytes with a wait after each but the last, a second
+ * marker, then a loop whose third cell and whose picture block at (9,4)
+ * follow player 1 trigger 1. */
+static void cartridge_stand_in(Program *program)
+{
+    static const uint8_t tone[] = {0x02, 0x00, 0x17, 0x10};
+
+    emit(program, 'H');
+    wait_int1(program);
+    lxi_d(program, MAPPY_VIDEO_BASE);
+    mvix_d(program, 0x5a);
+    lxi_d(program, MAPPY_SOUND_ADDRESS);
+    for (size_t i = 0; i < sizeof(tone); ++i) {
+        if (i > 0)
+            wait_int1(program);
+        mvix_d(program, tone[i]);
+    }
+    lxi_d(program, MAPPY_VIDEO_BASE + 1);
+    mvix_d(program, 0xa5);
+
+    uint16_t loop = here(program);
+    select_column(program, 0xfe);
+    indicator(program, MAPPY_VIDEO_BASE + 2, 0x04, 0xcc);
+    indicator(program, 0x3089, 0x04, 0xcc); /* the same, in the picture */
+    jmp(program, loop);
+}
+
+/* CRC-32 as in zlib. */
+static uint32_t crc32_of(const uint8_t *bytes, size_t size)
+{
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < size; ++i) {
+        crc ^= bytes[i];
+        for (int bit = 0; bit < 8; ++bit)
+            crc = crc >> 1 ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+/* Set the last four bytes, which the caller leaves zero, so that the CRC-32
+ * of all of them is target. A CRC is affine over GF(2): each of the 32 patch
+ * bits changes it by a fixed value, so the bits are found by elimination. */
+static void patch_crc(uint8_t *bytes, size_t size, uint32_t target)
+{
+    uint8_t *patch = bytes + size - 4;
+    for (int i = 0; i < 4; ++i)
+        assert(patch[i] == 0);
+    uint32_t base = crc32_of(bytes, size);
+    /* effect[b] has b as its highest bit; made_by[b] are its patch bits. */
+    uint32_t effect[32] = {0}, made_by[32] = {0};
+    for (unsigned i = 0; i < 32; ++i) {
+        patch[i / 8] = (uint8_t)(1u << i % 8);
+        uint32_t change = crc32_of(bytes, size) ^ base;
+        patch[i / 8] = 0;
+        uint32_t bits = (uint32_t)1 << i;
+        for (unsigned b = 32; b-- > 0;) {
+            if (!(change >> b & 1u))
+                continue;
+            if (!effect[b]) {
+                effect[b] = change;
+                made_by[b] = bits;
+                break;
+            }
+            change ^= effect[b];
+            bits ^= made_by[b];
+        }
+    }
+    uint32_t wanted = target ^ base, bits = 0;
+    for (unsigned b = 32; b-- > 0;) {
+        if (wanted >> b & 1u) {
+            wanted ^= effect[b];
+            bits ^= made_by[b];
+        }
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        patch[i] = (uint8_t)(bits >> 8 * i & 0xffu);
+    assert(crc32_of(bytes, size) == target);
+}
+
+/* Write one image to standard output. */
+static int put(const uint8_t *bytes, size_t size)
+{
+#ifdef _WIN32
+    /* The image is binary; text mode would rewrite its 0Ah bytes. */
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+        return 1;
+#endif
+    if (fwrite(bytes, 1, size, stdout) != size)
+        return 1;
+    return fclose(stdout) == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     uint8_t image[MAPPY_IMAGE_SIZE] = {
@@ -223,11 +397,28 @@ int main(int argc, char **argv)
 
     if (argc != 2)
         return 2;
-#ifdef _WIN32
-    /* The image is binary; text mode would rewrite its 0Ah bytes. */
-    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
-        return 1;
-#endif
+    /* The -known variants have the CRC-32 the adapter expects of the usual
+     * files and still hold only authored bytes. */
+    if (strcmp(argv[1], "firmware") == 0 ||
+        strcmp(argv[1], "firmware-known") == 0) {
+        uint8_t firmware[MAPPY_FIRMWARE_SIZE] = {0};
+        Program program = {.code = firmware, .limit = sizeof(firmware)};
+        firmware_program(&program);
+        if (strcmp(argv[1], "firmware-known") == 0)
+            patch_crc(firmware, sizeof(firmware), 0x7ac06182u);
+        return put(firmware, sizeof(firmware));
+    }
+    if (strcmp(argv[1], "chr-known") == 0) {
+        uint8_t chr[MAPPY_CHR_SIZE] = {0};
+        patch_crc(chr, sizeof(chr), 0xdb521533u);
+        return put(chr, sizeof(chr));
+    }
+    if (strcmp(argv[1], "cart") == 0) {
+        uint8_t cart[MAPPY_CART_SIZE] = {0};
+        Program program = cartridge_program(cart, 0);
+        cartridge_stand_in(&program);
+        return put(cart, sizeof(cart));
+    }
     if (strcmp(argv[1], "miss") == 0)
         image[MAPPY_HEADER_SIZE + 4] = 0x59;
     else if (strcmp(argv[1], "unsupported") == 0)
@@ -237,18 +428,21 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "diag") == 0 ||
              strcmp(argv[1], "nosound") == 0) {
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
-        Program program = {.code = image + MAPPY_HEADER_SIZE};
+        Program program =
+            cartridge_program(image + MAPPY_HEADER_SIZE, 0);
         diagnostic_program(&program, strcmp(argv[1], "diag") == 0, NO_TRAP);
     } else if (strcmp(argv[1], "latefault") == 0 ||
                strcmp(argv[1], "latemode") == 0) {
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
-        Program program = {.code = image + MAPPY_HEADER_SIZE};
+        Program program =
+            cartridge_program(image + MAPPY_HEADER_SIZE, 0);
         diagnostic_program(&program, 1, strcmp(argv[1], "latefault") == 0 ?
                                             FAULT_TRAP : MODE_TRAP);
     } else if (strcmp(argv[1], "badmode") == 0) {
         /* Selects a video mode that is not rendered, then loops. */
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
-        Program program = {.code = image + MAPPY_HEADER_SIZE};
+        Program program =
+            cartridge_program(image + MAPPY_HEADER_SIZE, 0);
         lxi_d(&program, 0x3400);
         mvix_d(&program, 0x05);
         uint16_t loop = here(&program);
@@ -256,7 +450,5 @@ int main(int argc, char **argv)
         emit2(&program, (uint8_t)(loop & 0xff), (uint8_t)(loop >> 8));
     } else if (strcmp(argv[1], "witness") != 0)
         return 2;
-    if (fwrite(image, 1, sizeof(image), stdout) != sizeof(image))
-        return 1;
-    return fclose(stdout) == 0 ? 0 : 1;
+    return put(image, sizeof(image));
 }

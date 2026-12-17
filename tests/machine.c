@@ -895,6 +895,28 @@ static void check_refused_sound_leaves_tone(void)
     assert(machine.sound.playing && machine.sound.phase == 0);
 }
 
+/* Volume 0 is silent and the level never falls from 0 to 31. */
+static void check_volume_sweep(void)
+{
+    int previous = 0;
+    for (int volume = 0; volume < 32; ++volume) {
+        const uint8_t tone[] = {0x02, 0x00, 0x17, (uint8_t)volume};
+        MappySound sound = {0};
+        int16_t audio[48];
+        send(&sound, tone, sizeof(tone));
+        mappy_sound_render(&sound, audio, 48);
+        int peak = 0;
+        for (size_t i = 0; i < 48; ++i) {
+            int level = audio[i] < 0 ? -audio[i] : audio[i];
+            if (level > peak)
+                peak = level;
+        }
+        assert(volume == 0 ? peak == 0 : peak >= previous);
+        previous = peak;
+    }
+    assert(previous > 0);
+}
+
 /* Sound commands: direct writes and small guest programs. */
 static void check_sound_commands(void)
 {
@@ -1318,6 +1340,7 @@ int main(void)
     check_sound_parser();
     check_refused_sound_leaves_tone();
     check_sound_commands();
+    check_volume_sweep();
     check_sound_write_timing();
     check_volume_change_and_refusal();
     check_sound_address();

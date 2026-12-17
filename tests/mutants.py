@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Negative controls of tests/cpu.c.
+"""Negative controls of tests/cpu.c and tests/retail.c.
 
 Each mutant is one textual substitution in a temporary copy of the sources. It
-must match exactly once and compile, and the test must then die on an
-assertion. The unchanged copy must pass first.
+must match exactly once and compile, and its test must then die on an
+assertion. The unchanged copy of each test must pass first.
 
 usage: python3 -I tests/mutants.py
 """
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -18,7 +19,7 @@ FLAGS = ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Wconversion",
          "-Werror"]
 
 # Name, file, text to replace, replacement, text the failure must print.
-MUTANTS = [
+CPU_MUTANTS = [
     ("duplicate NOP row", "src/cpu_table.h",
      "\n};\n#undef S",
      ",\n    {0x00, 0x00, 0x00, 1, MAPPY_OP_NOP, MAPPY_ARG_NONE, 1, 4, S, D}"
@@ -51,6 +52,32 @@ MUTANTS = [
      "Assertion"),
 ]
 
+RETAIL_MUTANTS = [
+    ("vblank never driven", "src/machine.c",
+     "                       mappy_vblank(machine->cycles));",
+     "                       1);",
+     "Assertion"),
+    ("acknowledge after the last byte too", "src/ack.c",
+     "if (mappy_ack_unfinished(ack))\n        schedule(ack, completion);",
+     "schedule(ack, completion);",
+     "Assertion"),
+    ("ROM write applied", "src/machine.c",
+     "++*ignored;\n",
+     "++*ignored;\n"
+     "        if (address >= MAPPY_CART_BASE)\n"
+     "            bus->machine->cart[address & (MAPPY_CART_SIZE - 1)] = value;\n",
+     "Assertion"),
+    ("retail port C outputs read as 0", "src/machine.c",
+     "(latch & ~inputs & ~control));",
+     "(latch & 0u & ~inputs & ~control));",
+     "Assertion"),
+    ("refused retail load clears the machine", "src/machine.c",
+     "return MAPPY_LOAD_FIRMWARE_MISSING;",
+     "return (memset(machine, 0, sizeof(*machine)),\n"
+     "                MAPPY_LOAD_FIRMWARE_MISSING);",
+     "Assertion"),
+]
+
 
 class Failure(Exception):
     pass
@@ -61,13 +88,44 @@ def require(condition, message):
         raise Failure(message)
 
 
-def build_and_run(root, work, change):
+def compile_in(tree, arguments, what):
+    built = subprocess.run(
+        [os.environ.get("CC", "cc"), *FLAGS, "-Isrc", *arguments],
+        cwd=tree, capture_output=True, text=True, timeout=120)
+    require(built.returncode == 0,
+            "%s: does not compile\n%s" % (what, built.stderr))
+
+
+def core_sources(root):
+    """The core list of tools/sources.sh."""
+    path = os.path.join(root, "tools", "sources.sh")
+    with open(path, encoding="utf-8") as source:
+        found = re.search(r"^CORE_SOURCES='([^']+)'$", source.read(), re.M)
+    require(found, "no core list in tools/sources.sh")
+    return found.group(1).split()
+
+
+def stand_ins(root, work):
+    """Write the retail images of the unmutated fixture; return their paths."""
+    fixture = os.path.join(work, "fixture")
+    compile_in(root, ["tests/fixture.c", "-o", fixture], "fixture")
+    paths = []
+    for variant in ("firmware", "cart"):
+        paths.append(os.path.join(work, variant + ".bin"))
+        with open(paths[-1], "wb") as image:
+            subprocess.run([fixture, variant], stdout=image, check=True,
+                           timeout=60)
+    return paths
+
+
+def build_and_run(root, work, test, files, sources, arguments, change):
     """Return the finished test process of a copy with one change applied."""
     tree = tempfile.mkdtemp(dir=work)
     shutil.copytree(os.path.join(root, "src"), os.path.join(tree, "src"))
     os.mkdir(os.path.join(tree, "tests"))
-    shutil.copy(os.path.join(root, "tests", "cpu.c"),
-                os.path.join(tree, "tests"))
+    for name in files:
+        shutil.copy(os.path.join(root, "tests", name),
+                    os.path.join(tree, "tests"))
     if change:
         name, path, old, new = change
         with open(os.path.join(tree, path), encoding="utf-8") as source:
@@ -77,33 +135,40 @@ def build_and_run(root, work, change):
                 % (name, text.count(old)))
         with open(os.path.join(tree, path), "w", encoding="utf-8") as source:
             source.write(text.replace(old, new))
-    built = subprocess.run(
-        [os.environ.get("CC", "cc"), *FLAGS, "-Isrc", "tests/cpu.c",
-         "src/cpu.c", "-o", "cpu-test"],
-        cwd=tree, capture_output=True, text=True, timeout=120)
-    require(built.returncode == 0,
-            "%s: does not compile\n%s"
-            % (change[0] if change else "unchanged copy", built.stderr))
-    return subprocess.run([os.path.join(tree, "cpu-test")], cwd=tree,
-                          capture_output=True, text=True, timeout=60)
+    compile_in(tree, ["tests/" + test, *sources, "-o", "mutant-test"],
+               change[0] if change else "unchanged " + test)
+    return subprocess.run([os.path.join(tree, "mutant-test"), *arguments],
+                          cwd=tree, capture_output=True, text=True,
+                          timeout=60)
 
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
         with tempfile.TemporaryDirectory(prefix="mappyhour-mutants-") as work:
-            control = build_and_run(root, work, None)
-            require(control.returncode == 0, "the unchanged copy fails")
-            for name, path, old, new, expected in MUTANTS:
-                run = build_and_run(root, work, (name, path, old, new))
-                require(run.returncode == -signal.SIGABRT,
-                        "%s: survived with status %d" % (name, run.returncode))
-                require(expected in run.stderr,
-                        "%s: failed without \"%s\"" % (name, expected))
+            targets = [
+                ("cpu.c", ["cpu.c"], ["src/cpu.c"], [], CPU_MUTANTS),
+                ("retail.c", ["retail.c", "checkpoint.h", "fixture.c"],
+                 core_sources(root), stand_ins(root, work), RETAIL_MUTANTS),
+            ]
+            killed = 0
+            for test, files, sources, arguments, mutants in targets:
+                build = (root, work, test, files, sources, arguments)
+                control = build_and_run(*build, None)
+                require(control.returncode == 0,
+                        "the unchanged copy of %s fails" % test)
+                for name, path, old, new, expected in mutants:
+                    run = build_and_run(*build, (name, path, old, new))
+                    require(run.returncode == -signal.SIGABRT,
+                            "%s: survived with status %d"
+                            % (name, run.returncode))
+                    require(expected in run.stderr,
+                            "%s: failed without \"%s\"" % (name, expected))
+                    killed += 1
     except Failure as failure:
         print("mutants: %s" % failure, file=sys.stderr)
         return 1
-    print("mutants ok killed=%d" % len(MUTANTS))
+    print("mutants ok killed=%d" % killed)
     return 0
 
 

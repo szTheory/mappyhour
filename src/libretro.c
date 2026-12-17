@@ -4,6 +4,7 @@
 #include "libretro.h"
 #include "machine.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -101,7 +102,13 @@ static retro_log_printf_t log_cb;
 
 static struct {
     MappyMachine machine;
+    /* What reset loads again: the image, or for the retail profile
+     * (machine.retail) the cartridge and the system files read at load. */
     uint8_t image[MAPPY_IMAGE_SIZE];
+    uint8_t firmware[MAPPY_FIRMWARE_SIZE];
+    uint8_t chr[MAPPY_CHR_SIZE];
+    size_t chr_size;
+    uint8_t cart[MAPPY_CART_SIZE];
     int loaded;
     int stop_reported;
     int video_reported;
@@ -134,17 +141,17 @@ static void core_log(enum retro_log_level level, const char *format, ...)
 }
 
 /* An on-screen message through whichever message call the frontend has. An
- * error stays long enough to read; a notice is brief. */
+ * error or warning stays long enough to read; a notice is brief. */
 static void show_message(enum retro_log_level level, const char *text)
 {
-    bool error = level == RETRO_LOG_ERROR;
+    bool notice = level == RETRO_LOG_INFO;
     unsigned version = 0;
     if (environment_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
                        &version) && version >= 1) {
         struct retro_message_ext message = {
             .msg = text,
-            .duration = error ? 10000 : 1500,
-            .priority = error ? 3 : 1,
+            .duration = notice ? 1500 : 10000,
+            .priority = level == RETRO_LOG_ERROR ? 3 : notice ? 1 : 2,
             .level = level,
             .target = RETRO_MESSAGE_TARGET_ALL,
             .type = RETRO_MESSAGE_TYPE_NOTIFICATION,
@@ -152,7 +159,7 @@ static void show_message(enum retro_log_level level, const char *text)
         };
         environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message);
     } else {
-        struct retro_message message = {text, error ? 600 : 90};
+        struct retro_message message = {text, notice ? 90 : 600};
         environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
     }
 }
@@ -163,6 +170,12 @@ static void report_error(const char *text)
 {
     core_log(RETRO_LOG_ERROR, "%s", text);
     show_message(RETRO_LOG_ERROR, text);
+}
+
+static void report_warning(const char *text)
+{
+    core_log(RETRO_LOG_WARN, "%s", text);
+    show_message(RETRO_LOG_WARN, text);
 }
 
 static const char *guest_stop(MappyStop reason)
@@ -267,7 +280,7 @@ void retro_get_system_info(struct retro_system_info *info)
     *info = (struct retro_system_info){
         .library_name = "MappyHour",
         .library_version = "0.1.0-preview",
-        .valid_extensions = "mhd",
+        .valid_extensions = "mhd|bin|0",
         .need_fullpath = false,
         .block_extract = false
     };
@@ -298,6 +311,99 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
     (void)device;
 }
 
+typedef enum { FILE_ABSENT, FILE_READ, FILE_UNREADABLE } SystemFile;
+
+/* Read at most capacity bytes of one file of the frontend's system directory.
+ * It is absent only if there is no directory or no such file. A path that does
+ * not fit, or a file that cannot be opened or read, is unreadable. */
+static SystemFile read_system_file(const char *name, uint8_t *bytes,
+                                   size_t capacity, size_t *size)
+{
+    const char *directory = NULL;
+    if (!environment_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &directory) ||
+        !directory || !*directory)
+        return FILE_ABSENT;
+    char path[4096];
+    int length = snprintf(path, sizeof(path), "%s/%s", directory, name);
+    if (length < 0 || (size_t)length >= sizeof(path))
+        return FILE_UNREADABLE;
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return errno == ENOENT ? FILE_ABSENT : FILE_UNREADABLE;
+    *size = fread(bytes, 1, capacity, file);
+    int failed = ferror(file);
+    if (fclose(file) != 0 || failed)
+        return FILE_UNREADABLE;
+    return FILE_READ;
+}
+
+static bool load_image(const void *data, size_t size)
+{
+    MappyLoad load = mappy_load(&game.machine, data, size);
+    if (load != MAPPY_LOAD_OK) {
+        report_error(load == MAPPY_LOAD_MALFORMED ? "content malformed" :
+                                                    "content unsupported");
+        return false;
+    }
+    /* mappy_load accepts only an image of exactly this size. */
+    memcpy(game.image, data, sizeof(game.image));
+    return true;
+}
+
+/* CRC-32 as in zlib. It only tells the user that a system file is not the
+ * usual one, which still loads. The cartridge is never hashed. */
+static uint32_t crc32_of(const uint8_t *bytes, size_t size)
+{
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < size; ++i) {
+        crc ^= bytes[i];
+        for (int bit = 0; bit < 8; ++bit)
+            crc = crc >> 1 ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+/* An 8 KiB cartridge, run with the user's own firmware. The files are read
+ * into temporaries, so a refusal leaves what reset needs as it was. One byte
+ * over each size is read, to see a file that is too long. */
+static bool load_cartridge(const uint8_t *cart)
+{
+    uint8_t firmware[MAPPY_FIRMWARE_SIZE + 1];
+    uint8_t chr[MAPPY_CHR_SIZE + 1];
+    size_t firmware_size = 0, chr_size = 0;
+    SystemFile found = read_system_file("upd7801g.s01", firmware,
+                                        sizeof(firmware), &firmware_size);
+    if (found != FILE_READ) {
+        report_error(found == FILE_ABSENT ? "firmware missing" :
+                                            "firmware unreadable");
+        return false;
+    }
+    found = read_system_file("epochtv.chr.s02", chr, sizeof(chr), &chr_size);
+    if (found == FILE_UNREADABLE) {
+        report_error("character ROM unreadable");
+        return false;
+    }
+    int has_chr = found == FILE_READ;
+    MappyLoad load = mappy_load_retail(
+        &game.machine, firmware, firmware_size, has_chr ? chr : NULL,
+        chr_size, cart, MAPPY_CART_SIZE);
+    if (load != MAPPY_LOAD_OK) {
+        report_error(load == MAPPY_LOAD_FIRMWARE_SIZE ?
+                         "firmware wrong size" : "character ROM wrong size");
+        return false;
+    }
+    memcpy(game.firmware, firmware, sizeof(game.firmware));
+    memcpy(game.chr, chr, chr_size);
+    game.chr_size = chr_size;
+    memcpy(game.cart, cart, sizeof(game.cart));
+    /* The CRC-32 values MAME records for these two files. */
+    if (crc32_of(game.firmware, sizeof(game.firmware)) != 0x7ac06182u)
+        report_warning("firmware unrecognized");
+    if (game.chr_size && crc32_of(game.chr, game.chr_size) != 0xdb521533u)
+        report_warning("character ROM unrecognized");
+    return true;
+}
+
 bool retro_load_game(const struct retro_game_info *info)
 {
     if (!info || !info->data) {
@@ -309,14 +415,19 @@ bool retro_load_game(const struct retro_game_info *info)
         report_error("XRGB8888 unsupported");
         return false;
     }
-    MappyLoad load = mappy_load(&game.machine, info->data, info->size);
-    if (load != MAPPY_LOAD_OK) {
-        report_error(load == MAPPY_LOAD_MALFORMED ? "content malformed" :
-                                                    "content unsupported");
+    /* The extension is not trusted: an image is told by its magic or its size,
+     * and a cartridge by its size. */
+    if (info->size == MAPPY_IMAGE_SIZE ||
+        (info->size >= 4 && memcmp(info->data, "MHDG", 4) == 0)) {
+        if (!load_image(info->data, info->size))
+            return false;
+    } else if (info->size == MAPPY_CART_SIZE) {
+        if (!load_cartridge(info->data))
+            return false;
+    } else {
+        report_error("cartridge wrong size");
         return false;
     }
-    /* mappy_load accepts only an image of exactly this size. */
-    memcpy(game.image, info->data, sizeof(game.image));
     start_session();
     game.loaded = 1;
     /* The frontend only reads the list; the API type is not const. */
@@ -422,12 +533,17 @@ void retro_run(void)
     audio_batch_cb(game.stereo, samples);
 }
 
-/* The machine has no reset; loading the retained image again is one. */
+/* The machine has no reset; loading what was retained again is one. */
 void retro_reset(void)
 {
-    if (game.loaded &&
-        mappy_load(&game.machine, game.image, sizeof(game.image)) ==
-            MAPPY_LOAD_OK)
+    if (!game.loaded)
+        return;
+    MappyLoad load = game.machine.retail ?
+        mappy_load_retail(&game.machine, game.firmware, sizeof(game.firmware),
+                          game.chr_size ? game.chr : NULL, game.chr_size,
+                          game.cart, sizeof(game.cart)) :
+        mappy_load(&game.machine, game.image, sizeof(game.image));
+    if (load == MAPPY_LOAD_OK)
         start_session();
 }
 

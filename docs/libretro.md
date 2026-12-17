@@ -1,9 +1,11 @@
 # libretro adapter
 
 `src/libretro.c` presents the machine to a libretro frontend as the core
-`MappyHour`, version `0.1.0-preview`, for `.mhd` content. It runs the
-[authored diagnostic](diagnostic.md) image format and no firmware or retail
-cartridges.
+`MappyHour`, version `0.1.0-preview`, for `.mhd`, `.bin` and `.0` content. The
+[authored diagnostic](diagnostic.md) image format needs no firmware. An 8 KiB
+cartridge also runs with the user's own firmware in the system directory; that
+is experimental, silent, has incomplete video and is not verified on real
+content.
 
 The adapter only presents pictures and samples and routes input. Guest
 behaviour and timing stay in the machine that the native tools use. It has no
@@ -11,6 +13,14 @@ save states, cheats, memory access, core options or special content loading,
 and it does not act on the controller type a frontend selects.
 
 ## Loading and running
+
+The extension is not trusted. Content that begins `MHDG` or is exactly the size
+of a `.mhd` image loads as an image, and content of 8192 bytes as a cartridge.
+
+A cartridge needs `upd7801g.s01` (4096 bytes) in the frontend's system
+directory, and takes `epochtv.chr.s02` (1024 bytes) if it is there; the
+character ROM is not drawn yet. The core reads both at load only. The
+`.info` file marks both optional because the diagnostic needs neither.
 
 The core logs refusals, guest stops and unsupported video at the libretro error
 level, and `content loaded` and `unloaded` at the info level. The error level
@@ -23,10 +33,20 @@ path and asks for ten seconds (600 frames through the older message call). A
 frontend's notification settings can hide it.
 
 A load is refused, with one path-free log line and message, when the content is not a
-well-formed image (`content malformed`) or names an unsupported format or
-profile (`content unsupported`). A load is also refused if the frontend passes
-no data (`content missing`) or does not accept XRGB8888 pixels
-(`XRGB8888 unsupported`).
+well-formed image (`content malformed`), names an unsupported format or
+profile (`content unsupported`), or is neither an image nor 8192 bytes
+(`cartridge wrong size`). For a cartridge it is refused when `upd7801g.s01`
+cannot be found (`firmware missing`), cannot be read (`firmware unreadable`)
+or has another size (`firmware wrong size`), or when `epochtv.chr.s02` is there
+and cannot be read (`character ROM unreadable`) or has another size
+(`character ROM wrong size`). A file cannot be read when it cannot be opened or
+read, or its path is 4096 characters or more. A load is also refused if the frontend passes no
+data (`content missing`) or does not accept XRGB8888 pixels
+(`XRGB8888 unsupported`). A refused load leaves a running game as it was.
+
+A system file of the right size whose CRC-32 is not the one MAME records still
+loads, with a warning at the warn level and on screen: `firmware unrecognized`
+or `character ROM unrecognized`. The cartridge is not hashed.
 
 Each frame polls input once, runs one machine frame and submits one picture and
 one batch of audio.
@@ -44,7 +64,7 @@ picture is submitted.
 In both cases the picture is all zero (black) if no frame has rendered since
 the content was loaded or reset. A picture from an earlier game is never shown.
 
-**Reset** loads the retained image again. It clears the picture, returns the
+**Reset** loads the retained image, or cartridge and system files, again. It clears the picture, returns the
 keypad selection to 1 and lets a stop or unsupported video be reported again.
 
 ## Picture, sound and timing
@@ -112,6 +132,9 @@ AddressSanitizer and UndefinedBehaviorSanitizer. The host checks each pad and
 keyboard binding against the presented pixels, the selector and its messages,
 the audio and its exact sample total over 600 frames, load refusals, guest
 stops, unsupported video, that both keep a picture already drawn, and reset.
+With authored stand-ins for the firmware and cartridge it also checks a
+cartridge boot, the refusals and the two warnings. No real firmware or
+cartridge has been run.
 
 It also loads 256 cases of random content and feeds random input from a fixed
 seed. This is a bounded, repeatable run. Coverage-guided fuzzing is deferred.
