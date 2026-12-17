@@ -403,7 +403,9 @@ static void same_state(const MappyMachine *a, const MappyMachine *b)
     assert(a->cpu.pc == b->cpu.pc && a->cpu.sp == b->cpu.sp);
     assert(a->cpu.psw == b->cpu.psw && a->cpu.pa == b->cpu.pa);
     assert(a->cpu.pb == b->cpu.pb && a->cpu.pc_latch == b->cpu.pc_latch);
-    assert(a->cpu.mk == b->cpu.mk);
+    assert(a->cpu.mk == b->cpu.mk && a->cpu.mb == b->cpu.mb);
+    assert(a->cpu.mc == b->cpu.mc && a->cpu.tm0 == b->cpu.tm0);
+    assert(a->cpu.tm1 == b->cpu.tm1);
     assert(a->buttons == b->buttons);
     assert(a->frame_target == b->frame_target);
     assert(a->frame_remainder == b->frame_remainder);

@@ -135,13 +135,16 @@ static uint32_t xorshift(uint32_t *random)
  * execution gets further than it does through plain noise. */
 static void random_program(uint8_t *code, uint32_t *random)
 {
-    size_t at = 0;
+    /* JMP over a RET that the calls go to, then LXI SP into internal RAM. */
+    static const uint8_t start[] = {0x54, 0x04, 0x80, 0x08, 0x04, 0xfe, 0xff};
+    memcpy(code, start, sizeof(start));
+    size_t at = sizeof(start);
     while (at + 32 < MAPPY_CART_SIZE / 8) {
         uint32_t pick = xorshift(random);
         uint8_t byte = (uint8_t)(pick >> 8);
         uint8_t low = (uint8_t)(pick >> 16);
         uint8_t high = (uint8_t)(0x30 + (pick >> 24 & 3));
-        switch (pick % 8) {
+        switch (pick % 12) {
         case 0: /* point DE at video memory */
             code[at++] = 0x24;
             code[at++] = low;
@@ -177,6 +180,25 @@ static void random_program(uint8_t *code, uint32_t *random)
             at += sizeof(tone);
             break;
         }
+        case 7: /* PUSH and POP of any two pairs */
+            code[at++] = 0x48;
+            code[at++] = (uint8_t)(0x0e | (pick >> 8 & 3) << 4);
+            code[at++] = 0x48;
+            code[at++] = (uint8_t)(0x0f | (pick >> 10 & 3) << 4);
+            break;
+        case 8: /* CALL the RET */
+            code[at++] = 0x44;
+            code[at++] = 0x03;
+            code[at++] = 0x80;
+            break;
+        case 9: /* op A,r: every second byte from 88h is legal */
+            code[at++] = 0x60;
+            code[at++] = (uint8_t)(0x88 + byte % 0x78);
+            break;
+        case 10: /* ADI or SUI A */
+            code[at++] = (pick & 0x100) != 0 ? 0x46 : 0x66;
+            code[at++] = low;
+            break;
         default:
             code[at++] = 0x00;
             break;
@@ -540,6 +562,83 @@ static void check_external_stops(void)
         check_peripheral_stop(code, sizeof(code), 17,
                               (uint16_t)(prefixes[i] << 8 | 0x07), 0x1207);
     }
+}
+
+/* SIO, MOV A,S, MOV S,A, PEN and PEX, after MVI A,5Ah. */
+static void check_serial_and_port_e_stops(void)
+{
+    static const struct {
+        uint8_t code[2];
+        size_t size;
+        uint16_t opcode;
+    } cases[] = {
+        {{0x09}, 1, 0x09},
+        {{0x4c, 0xc8}, 2, 0x4cc8},
+        {{0x4d, 0xc8}, 2, 0x4dc8},
+        {{0x48, 0x2d}, 2, 0x482d}, /* PEX */
+        {{0x48, 0x2c}, 2, 0x482c}  /* PEN */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint8_t code[4] = {0x69, 0x5a};
+        memcpy(code + 2, cases[i].code, cases[i].size);
+        check_peripheral_stop(code, 2 + cases[i].size, 7, cases[i].opcode,
+                              0x8002);
+    }
+}
+
+/* Run a whole program that ends within the given states, and return A. */
+static uint8_t run_to(MappyMachine *machine, const uint8_t *code, size_t size,
+                      uint32_t buttons, uint32_t states)
+{
+    load_program(machine, code, size);
+    machine->buttons = buttons;
+    MappyRun run = mappy_run(machine, states);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == states);
+    assert(run.pc == MAPPY_CART_BASE + size);
+    return machine->cpu.reg[MAPPY_REG_A];
+}
+
+/* Every latch is stored and PER changes nothing. A port read gives the port A
+ * latch, the keyboard rows, the pause bit or the mask. */
+static void check_port_latches(void)
+{
+    static const uint8_t store[] = {
+        0x69, 0x11, 0x4d, 0xc0, 0x69, 0x22, 0x4d, 0xc1,
+        0x69, 0x33, 0x4d, 0xc2, 0x69, 0x44, 0x4d, 0xc3,
+        0x69, 0x55, 0x4d, 0xc4, 0x69, 0x66, 0x4d, 0xc5,
+        0x69, 0x77, 0x4d, 0xc6, 0x69, 0x88, 0x4d, 0xc7,
+        0x48, 0x3c
+    };
+    static MappyMachine machine;
+    assert(run_to(&machine, store, sizeof(store), 0, 144) == 0x88);
+    const MappyCpu *cpu = &machine.cpu;
+    assert(cpu->pa == 0x11 && cpu->pb == 0x22 && cpu->pc_latch == 0x33);
+    assert(cpu->mk == 0x44 && cpu->mb == 0x55 && cpu->mc == 0x66);
+    assert(cpu->tm0 == 0x77 && cpu->tm1 == 0x88);
+
+    load_program(&machine, store, 0);
+    assert(cpu->pa == 0xff && cpu->pb == 0 && cpu->pc_latch == 0);
+    assert(cpu->mk == 0xff && cpu->mb == 0xff && cpu->mc == 0xff);
+    assert(cpu->tm0 == 0 && cpu->tm1 == 0);
+
+    static const uint8_t port_a[] = {0x69, 0xfb, 0x4d, 0xc0,
+                                     0x69, 0x00, 0x4c, 0xc0};
+    assert(run_to(&machine, port_a, sizeof(port_a), 0, 34) == 0xfb);
+
+    /* The port B latch does not show on the pins: the keys do. */
+    static const uint8_t port_b_rows[] = {0x69, 0xfe, 0x4d, 0xc0,
+                                          0x4d, 0xc1, 0x4c, 0xc1};
+    assert(run_to(&machine, port_b_rows, sizeof(port_b_rows),
+                  MAPPY_INPUT_P1_UP, 37) == 0xfd);
+
+    static const uint8_t port_c[] = {0x69, 0x5a, 0x4d, 0xc2, 0x4c, 0xc2};
+    assert(run_to(&machine, port_c, sizeof(port_c), 0, 27) == 0x01);
+    assert(run_to(&machine, port_c, sizeof(port_c), MAPPY_INPUT_PAUSE, 27) ==
+           0x00);
+
+    static const uint8_t mask[] = {0x69, 0x17, 0x4d, 0xc3,
+                                   0x69, 0x00, 0x4c, 0xc3};
+    assert(run_to(&machine, mask, sizeof(mask), 0, 34) == 0x17);
 }
 
 static void check_prefix_and_read_faults(void)
@@ -969,7 +1068,7 @@ static void check_sound_address(void)
 static void check_prefix_second_bytes(void)
 {
     static const uint8_t wrong[][2] = {
-        {0x4c, 0xc0}, {0x4d, 0xc1}, {0x4d, 0xc2}
+        {0x4c, 0xc4}, {0x4c, 0xc9}, {0x4d, 0xc9}
     };
     MappyMachine machine = {0};
     for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); ++i) {
@@ -1062,6 +1161,8 @@ int main(void)
     check_mvi_a_chain();
     check_prefix_and_read_faults();
     check_external_stops();
+    check_serial_and_port_e_stops();
+    check_port_latches();
     check_key_matrix();
     check_pause_port();
     check_renderer_modes();

@@ -85,7 +85,7 @@ static int flat_peripheral(void *context, MappyCpuPeripheral kind,
     bus->kind = kind;
     bus->external = address;
     bus->value = *value;
-    if (kind == MAPPY_PERIPHERAL_IN)
+    if (kind == MAPPY_PERIPHERAL_IN || kind == MAPPY_PERIPHERAL_SERIAL_IN)
         *value = EXTERNAL_DATA;
     return 1;
 }
@@ -99,7 +99,9 @@ static int same_cpu(const MappyCpu *a, const MappyCpu *b)
     return memcmp(a->reg, b->reg, sizeof(a->reg)) == 0 &&
            memcmp(a->alt, b->alt, sizeof(a->alt)) == 0 && a->pc == b->pc &&
            a->sp == b->sp && a->psw == b->psw && a->pa == b->pa &&
-           a->pb == b->pb && a->pc_latch == b->pc_latch && a->mk == b->mk;
+           a->pb == b->pb && a->pc_latch == b->pc_latch && a->mk == b->mk &&
+           a->mb == b->mb && a->mc == b->mc && a->tm0 == b->tm0 &&
+           a->tm1 == b->tm1;
 }
 
 /* One instruction: the whole state before and after, and at most one byte of
@@ -183,6 +185,50 @@ static const Vector table[] = {
      .before = {.reg = {A = 0xfd}, .pc = 0x0100, .pa = 0xff},
      .after = {.reg = {A = 0xfd}, .pc = 0x0102, .pa = 0xfd},
      .states = 10},
+    /* MOV A,PA */
+    {.code = {0x4c, 0xc0},
+     .before = {.pc = 0x0100, .pa = 0xfe},
+     .after = {.reg = {A = PORT_A_PINS}, .pc = 0x0102, .pa = 0xfe},
+     .states = 10},
+    /* MOV A,MK reads the CPU's own mask. */
+    {.code = {0x4c, 0xc3},
+     .before = {.pc = 0x0100, .mk = 0x17},
+     .after = {.reg = {A = 0x17}, .pc = 0x0102, .mk = 0x17},
+     .states = 10},
+    /* MOV PB,A, PC,A, MK,A, MB,A, MC,A, TM0,A and TM1,A */
+    {.code = {0x4d, 0xc1},
+     .before = {.reg = {A = 0x21}, .pc = 0x0100},
+     .after = {.reg = {A = 0x21}, .pc = 0x0102, .pb = 0x21},
+     .states = 10},
+    {.code = {0x4d, 0xc2},
+     .before = {.reg = {A = 0x32}, .pc = 0x0100},
+     .after = {.reg = {A = 0x32}, .pc = 0x0102, .pc_latch = 0x32},
+     .states = 10},
+    {.code = {0x4d, 0xc3},
+     .before = {.reg = {A = 0x43}, .pc = 0x0100},
+     .after = {.reg = {A = 0x43}, .pc = 0x0102, .mk = 0x43},
+     .states = 10},
+    {.code = {0x4d, 0xc4},
+     .before = {.reg = {A = 0x54}, .pc = 0x0100},
+     .after = {.reg = {A = 0x54}, .pc = 0x0102, .mb = 0x54},
+     .states = 10},
+    {.code = {0x4d, 0xc5},
+     .before = {.reg = {A = 0x65}, .pc = 0x0100},
+     .after = {.reg = {A = 0x65}, .pc = 0x0102, .mc = 0x65},
+     .states = 10},
+    {.code = {0x4d, 0xc6},
+     .before = {.reg = {A = 0x76}, .pc = 0x0100},
+     .after = {.reg = {A = 0x76}, .pc = 0x0102, .tm0 = 0x76},
+     .states = 10},
+    {.code = {0x4d, 0xc7},
+     .before = {.reg = {A = 0x87}, .pc = 0x0100},
+     .after = {.reg = {A = 0x87}, .pc = 0x0102, .tm1 = 0x87},
+     .states = 10},
+    /* PER does nothing. */
+    {.code = {0x48, 0x3c},
+     .before = {.reg = {A = 0x5a}, .pc = 0x0100, .psw = CY},
+     .after = {.reg = {A = 0x5a}, .pc = 0x0102, .psw = CY},
+     .states = 11},
     /* JMP word */
     {.code = {0x54, 0xcd, 0xab},
      .before = {.pc = 0x0100},
@@ -735,6 +781,21 @@ static void check_port_arguments(void)
     assert(flat.port == MAPPY_PORT_B && flat.latch == 0xfb);
     ++vectors;
 
+    /* MOV A,PA and MOV A,PC pass their own latches. */
+    static const struct {
+        uint8_t second;
+        MappyCpuPort port;
+        uint8_t latch;
+    } moves[] = {{0xc0, MAPPY_PORT_A, 0xfb}, {0xc2, MAPPY_PORT_C, 0x3c}};
+    for (size_t i = 0; i < sizeof(moves) / sizeof(moves[0]); ++i) {
+        const uint8_t move[4] = {0x4c, moves[i].second};
+        cpu = (MappyCpu){.pc = 0x0100, .pa = 0xfb, .pc_latch = 0x3c};
+        assert(place(&cpu, move, &step) == MAPPY_CPU_OK);
+        assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
+        assert(flat.port == moves[i].port && flat.latch == moves[i].latch);
+        ++vectors;
+    }
+
     /* opI sr2 passes port A's latch for ports A and B, whose pins port B
      * depends on, and port C's own latch for port C. */
     static const struct {
@@ -801,12 +862,54 @@ static void check_external(void)
     }
 }
 
+/* The serial and port E instructions, which only the bus can serve. The access
+ * is named by the address of the instruction. */
+static void check_serial_and_port_e(void)
+{
+    static const struct {
+        uint8_t code[4];
+        MappyCpuPeripheral kind;
+        uint8_t length, states, a; /* A afterwards, from 5Ah */
+    } cases[] = {
+        {{0x09}, MAPPY_PERIPHERAL_SERIAL_START, 1, 4, 0x5a},
+        {{0x4c, 0xc8}, MAPPY_PERIPHERAL_SERIAL_IN, 2, 10, EXTERNAL_DATA},
+        {{0x4d, 0xc8}, MAPPY_PERIPHERAL_SERIAL_OUT, 2, 10, 0x5a},
+        {{0x48, 0x2c}, MAPPY_PERIPHERAL_PEN, 2, 11, 0x5a},
+        {{0x48, 0x2d}, MAPPY_PERIPHERAL_PEX, 2, 11, 0x5a}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const MappyCpu before = {.reg = {[MAPPY_REG_A] = 0x5a},
+                                 .pc = 0x0100};
+        MappyCpu cpu = before;
+        MappyCpu want = before;
+        MappyCpuStep step;
+        want.pc = (uint16_t)(0x0100 + cases[i].length);
+        want.reg[MAPPY_REG_A] = cases[i].a;
+
+        assert(place(&cpu, cases[i].code, &step) == MAPPY_CPU_OK);
+        assert(step.length == cases[i].length);
+        assert(step.states == cases[i].states);
+        tested[step.row] = 1;
+        assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
+        assert(same_cpu(&cpu, &want));
+        assert(flat.accesses == 1 && flat.kind == cases[i].kind);
+        assert(flat.external == 0x0100 && flat.value == 0x5a);
+
+        cpu = before;
+        assert(place(&cpu, cases[i].code, &step) == MAPPY_CPU_OK);
+        flat.unserved = 1;
+        assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_PERIPHERAL);
+        assert(step.address == 0x0100 && same_cpu(&cpu, &before));
+        ++vectors;
+    }
+}
+
 static void check_reset(void)
 {
     MappyCpu cpu;
     memset(&cpu, 0x5a, sizeof(cpu));
     mappy_cpu_reset(&cpu);
-    const MappyCpu want = {.pa = 0xff, .mk = 0xff};
+    const MappyCpu want = {.pa = 0xff, .mk = 0xff, .mb = 0xff, .mc = 0xff};
     assert(same_cpu(&cpu, &want));
 }
 
@@ -950,7 +1053,8 @@ static MappyCpu distinct(uint8_t psw)
         .reg = {0x20, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
         .alt = {0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88},
         .pc = 0x0100, .sp = 0xff80, .psw = psw, .pa = 0x9a, .pb = 0xab,
-        .pc_latch = 0xbc, .mk = 0xcd
+        .pc_latch = 0xbc, .mk = 0xcd, .mb = 0xde, .mc = 0xef,
+        .tm0 = 0x1e, .tm1 = 0x2f
     };
 }
 
@@ -1789,9 +1893,11 @@ static void check_page_counts(void)
         uint8_t page;
         unsigned legal;
     } pages_done[] = {
-        /* The first byte has 246 instructions; HLT, SIO, STM, RETI and SOFTI
-         * have no row yet. */
-        {0x00, 241}, {0x60, 224}, {0x64, 180}, {0x70, 129}, {0x74, 15}
+        /* The first byte has 246 instructions; HLT, STM, RETI and SOFTI have
+         * no row yet. Page 48 has 39; the five SKIT, five SKNIT, EI and DI
+         * have none. */
+        {0x00, 242}, {0x48, 27}, {0x4c, 197}, {0x4d, 201}, {0x60, 224},
+        {0x64, 180}, {0x70, 129}, {0x74, 15}
     };
     for (size_t i = 0; i < sizeof(pages_done) / sizeof(pages_done[0]); ++i) {
         unsigned legal = 0;
@@ -1835,6 +1941,7 @@ int main(void)
 {
     check_vectors();
     check_external();
+    check_serial_and_port_e();
     check_rows(); /* only the checks above count as tests of a row */
     check_port_arguments();
     check_alu();
