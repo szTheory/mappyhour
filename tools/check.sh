@@ -12,6 +12,10 @@ trap 'exit 1' HUP INT TERM
 # and the time bound they rely on.
 sh -n tools/package-linux.sh
 sh -n tools/package-linux-build.sh
+# The frontend check is opt-in too; its driver is parsed without running it.
+sh -n tools/retroarch-check.sh
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/retroarch-check.py
 perl -c tools/deadline.pl 2>/dev/null
 status=0
 perl tools/deadline.pl 1 sleep 5 || status=$?
