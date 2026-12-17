@@ -114,6 +114,14 @@ typedef struct {
     uint32_t phase;
 } MappySound;
 
+/* What the retail profile has seen since its load: guest use that is accepted
+ * and not modelled, and progress. Every load clears them. */
+typedef struct {
+    uint64_t firmware_writes;   /* bytes written to firmware, ignored */
+    uint64_t cart_writes;       /* bytes written to the cartridge, ignored */
+    uint64_t cart_instructions; /* instructions fetched at 8000h and above */
+} MappyCounters;
+
 typedef struct {
     uint8_t cart[MAPPY_CART_SIZE];
     uint8_t video[MAPPY_VIDEO_SIZE];
@@ -129,6 +137,7 @@ typedef struct {
     uint32_t buttons;
     MappyCpu cpu;
     MappySound sound;
+    MappyCounters counters;
     int loaded;
     int faulted;
     MappyRun fault;
