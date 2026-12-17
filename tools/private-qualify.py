@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: Apache-2.0
+"""usage: private-qualify.py [--root DIR]
+
+Qualifies a build of this source tree on the owner's firmware and cartridge:
+the boot, the reference frames, the scripted play run, a matching replay and a
+run with RAM filled 0xFF. It prints fixed names and integers only and writes
+the same lines to DIR/qualify/log.txt. DIR is the repository's .local directory
+by default. Inputs are read from DIR/owner and DIR/reference.
+
+Exit status: 0 PASS or SKIPPED, 1 FAIL, 2 ERROR or usage.
+"""
+
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+# The tools loaded below must leave no cache beside them.
+sys.dont_write_bytecode = True
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(TOOLS)
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(TOOLS, filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+frames_tool = load("private_frames", "private-frames.py")
+boot = frames_tool.boot
+Stop = boot.Stop
+
+STAGES = ("boot", "frames", "play", "replay", "ramff")
+BOOT_REASONS = ("none", "guest-stop", "not-entered", "no-vblank",
+                "vblank-stopped", "sound-stalled", "sound-wait")
+BOOT_FIGURES = (
+    "cycles", "firmware_writes", "cart_writes", "cart_instructions",
+    "bank_selects", "port_modes", "per", "video_register_writes",
+    "vblank_irqs", "sound_bytes", "sound_unknown", "sound_acks", "acks_last",
+    "polls_last", "distinct_last")
+PLAY_FIGURES = (
+    "play_frames", "still_max", "nonzero_samples", "firmware_writes",
+    "cart_writes", "bank_selects", "port_modes", "per",
+    "video_register_writes", "sound_bytes", "sound_unknown")
+DIRECTIONS = 0x3cf  # both players' left, up, down and right
+STATE_HZ = 2000000  # MAPPY_STATE_HZ of src/machine.h
+
+
+def with_inputs(steps, change):
+    """The step lines with change applied to every input mask."""
+    return re.sub(
+        r"^(H [0-9]+ )([0-9]+)$",
+        lambda found: found[1] + str(change(int(found[2]))), steps,
+        flags=re.M)
+
+
+def revision():
+    """The line that says which source was built."""
+    def git(*arguments):
+        result = subprocess.run(
+            ["git", "-C", ROOT, *arguments], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+        if result.returncode != 0:
+            raise ValueError
+        return result.stdout.decode("utf-8", "replace").rstrip("\n")
+
+    found, dirty = "unknown", 1
+    try:
+        # An unpacked source tree may sit inside another checkout.
+        if os.path.samefile(git("rev-parse", "--show-toplevel"), ROOT):
+            head = git("rev-parse", "HEAD")
+            if re.fullmatch("[0-9a-f]{40}", head):
+                dirty = int(bool(git("status", "--porcelain")))
+                found = head
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return "private-qualify: revision=%s dirty=%d" % (found, dirty)
+
+
+def stage(name, result, reason, figures=()):
+    return "private-qualify: stage=%s result=%s reason=%s%s" % (
+        name, result, reason,
+        "".join(" %s=%d" % figure for figure in figures))
+
+
+def boot_stage(root):
+    try:
+        status, text = boot.report(root)
+        found = re.search(
+            r"^private-boot: latency=170 result=(?:PASS|FAIL) "
+            r"reason=([a-z-]+)((?: [a-z_0-9]+=[0-9]+)+)$", text, re.M)
+        values = dict(field.split("=") for field in found[2].split())
+        reason = BOOT_REASONS[BOOT_REASONS.index(found[1])]
+        if (status == 0) != (reason == "none"):
+            raise Stop("ERROR", "run")
+    except Stop as stop:
+        return ("boot", *stop.args, ())
+    return ("boot", "PASS" if status == 0 else "FAIL", reason,
+            [(name, int(values[name])) for name in BOOT_FIGURES])
+
+
+def run_stops(run):
+    """The first way a run ended badly, or None."""
+    if run["stop"] != "none":
+        return "guest-stop"
+    if run["video"] != "ok" or run["unsupported_frames"]:
+        return "video-unsupported"
+    return None
+
+
+def same_run(first, second):
+    """Whether two runs differ only in the time they took."""
+    return all(first[name] == second[name]
+               for name in first if name != "elapsed_us")
+
+
+def judge(runs, shots):
+    """The result and reason of the frames, play, replay and ramff stages.
+    runs holds the full, replay and ramff runs; shots the comparison reason of
+    each shot of the full and ramff runs."""
+    def verdict(reason):
+        return ("PASS", "none") if reason is None else ("FAIL", reason)
+
+    def compared(name):
+        return next((reason for reason in shots[name].values()
+                     if reason != "none"), None)
+
+    full, ramff = runs["full"], runs["ramff"]
+    return {
+        "frames": verdict(run_stops(full) or compared("full")),
+        "play": verdict(run_stops(full)),
+        "replay": verdict(None if same_run(full, runs["replay"])
+                          else "replay-differs"),
+        "ramff": verdict(run_stops(ramff) or compared("ramff")),
+    }
+
+
+def play_figures(run):
+    figures = [(name, run[name]) for name in PLAY_FIGURES]
+    # Guest time over wall time, in tenths.
+    figures.append(("realtime_x10", run["cycles"] * 10 * 1000000 //
+                    (STATE_HZ * max(run["elapsed_us"], 1))))
+    return figures
+
+
+def compare_shots(frames, references):
+    """A shot the run did not reach is a mismatch."""
+    return {name: frames_tool.compare(frames[name], *references[name])[0]
+            if name in frames else "mismatch"
+            for name in frames_tool.SHOTS}
+
+
+def script_stages(inputs, root):
+    steps = frames_tool.read_script(root)
+    # Every reference is taken and checked before we draw anything.
+    references = frames_tool.read_references(root)
+    plans = {
+        "full": (steps, True, 0),
+        "replay": (steps, False, 0),
+        "idle": (with_inputs(steps, lambda mask: 0), True, 0),
+        "nodir": (with_inputs(steps, lambda mask: mask & ~DIRECTIONS),
+                  False, 0),
+        "ramff": (steps, True, 255),
+    }
+    runs, shots = {}, {}
+    with tempfile.TemporaryDirectory(prefix="mappyhour-qualify-") as work:
+        binary = os.path.join(work, "play-run")
+        boot.build(binary, "tools/play-run.c")
+        for name, (lines, drawn, fill) in plans.items():
+            folder = os.path.join(work, name)
+            os.mkdir(folder)
+            runs[name], frames = frames_tool.run_steps(
+                binary, inputs, lines, folder, drawn, fill)
+            if drawn:
+                shots[name] = compare_shots(frames, references)
+    verdicts = judge(runs, shots)
+    return [(name, *verdicts[name],
+             play_figures(runs["full"]) if name == "play" else ())
+            for name in STAGES[1:]]
+
+
+def qualify(root, emit):
+    """Emit the stage lines and return the overall result."""
+    try:
+        inputs = boot.find_inputs(os.path.join(root, "owner"))
+    except Stop as stop:
+        kind, reason = stop.args
+        emit("private-qualify: %s reason=%s" % (kind, reason))
+        return kind
+    results = [boot_stage(root)]
+    results.extend(script_stages(inputs, root))
+    for result in results:
+        emit(stage(*result))
+    found = {result[1] for result in results}
+    overall = next(kind for kind in ("FAIL", "ERROR", "SKIPPED", "PASS")
+                   if kind in found)
+    emit("private-qualify: %s" % overall)
+    return overall
+
+
+class Parser(boot.Parser):
+    def error(self, message):
+        # The message would repeat an argument, which may be a path.
+        self.exit(2, "usage: private-qualify.py [--root DIR]\n")
+
+
+def main():
+    parser = Parser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", default=os.path.join(ROOT, ".local"))
+    root = os.path.abspath(parser.parse_args().root)
+    log = os.path.join(root, "qualify", "log.txt")
+    lines = []
+
+    def emit(line):
+        print(line)
+        lines.append(line + "\n")
+
+    try:
+        # An earlier run's verdict must not outlive a run that dies.
+        if os.path.lexists(log):
+            os.remove(log)
+        emit(revision())
+        overall = qualify(root, emit)
+    except (Exception, KeyboardInterrupt):
+        # A traceback would show paths.
+        emit("private-qualify: ERROR reason=internal")
+        overall = "ERROR"
+    try:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "w", encoding="ascii") as stream:
+            stream.write("".join(lines))
+    except OSError:
+        print("private-qualify: ERROR reason=log")
+        return 2
+    return {"PASS": 0, "SKIPPED": 0, "FAIL": 1, "ERROR": 2}[overall]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

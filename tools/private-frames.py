@@ -72,9 +72,11 @@ def parse_script(text):
     steps, shots, total = [], [], 0
     for line in text.splitlines():
         words = fields(line)
-        if not words or words[0] == "play":  # play is for qualification
+        if not words:
             continue
-        if words[0] == "hold" and len(words) >= 2 and \
+        if words[0] == "play":  # where qualification starts to measure
+            steps.append("P\n")
+        elif words[0] == "hold" and len(words) >= 2 and \
                 re.fullmatch("[0-9]{1,5}", words[1]) and \
                 set(words[2:]) <= set(BUTTONS):
             frames = int(words[1])
@@ -162,44 +164,64 @@ def compare(frame, reference, tolerated=frozenset()):
     return ("mismatch" if differing else "none"), differing, excused
 
 
+REPORT = re.compile(
+    rb"stop=(?P<stop>[a-z-]+) video=(?P<video>[a-z]+)"
+    rb"(?P<figures>(?: [a-z_]+=[0-9]+)+) digest=(?P<digest>[0-9a-f]{16})\n")
+
+
+def run_steps(binary, inputs, steps, work, shots=True, fill=0):
+    """One run of a built play-run: its report and, with shots, the color
+    numbers of each shot it reached, taken from work."""
+    step_file = os.path.join(work, "steps")
+    with open(step_file, "w", encoding="ascii") as stream:
+        stream.write(steps)
+    try:
+        result = subprocess.run(
+            [binary, *inputs, step_file, work if shots else "-", str(fill)],
+            cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=boot.RUN_BOUND)
+    except subprocess.TimeoutExpired:
+        raise Stop("ERROR", "timeout")
+    found = REPORT.fullmatch(result.stdout)
+    if result.returncode != 0 or not found:
+        raise Stop("ERROR", "run")
+    values = {name.decode(): int(value) for name, value in
+              (field.split(b"=") for field in found["figures"].split())}
+    values.update({name: found[name].decode()
+                   for name in ("stop", "video", "digest")})
+    frames = {}
+    for name in SHOTS:
+        path = os.path.join(work, name)
+        if shots and os.path.isfile(path):
+            with open(path, "rb") as stream:
+                frames[name] = stream.read()
+    return values, frames
+
+
 def play(inputs, steps):
     """The color numbers of each shot."""
     with tempfile.TemporaryDirectory(prefix="mappyhour-frames-") as work:
         binary = os.path.join(work, "play-run")
         boot.build(binary, "tools/play-run.c")
-        step_file = os.path.join(work, "steps")
-        with open(step_file, "w", encoding="ascii") as stream:
-            stream.write(steps)
-        try:
-            result = subprocess.run(
-                [binary, *inputs, step_file, work], cwd=work,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, timeout=boot.RUN_BOUND)
-        except subprocess.TimeoutExpired:
-            raise Stop("ERROR", "timeout")
-        report = re.fullmatch(
-            rb"stop=([a-z-]+) video=([a-z]+) frames=[0-9]+\n", result.stdout)
-        if result.returncode != 0 or not report:
-            raise Stop("ERROR", "run")
-        if report.group(1) != b"none":
+        values, frames = run_steps(binary, inputs, steps, work)
+        if values["stop"] != "none":
             raise Stop("FAIL", "guest-stop")
-        if report.group(2) != b"ok":
+        if values["video"] != "ok":
             raise Stop("FAIL", "video-unsupported")
-        frames = {}
-        for name in SHOTS:
-            with open(os.path.join(work, name), "rb") as stream:
-                frames[name] = stream.read()
     return frames
 
 
-def run(root):
-    inputs = boot.find_inputs(os.path.join(root, "owner"))
-    folder = os.path.join(root, "reference")
-    script = os.path.join(folder, "script.txt")
+def read_script(root):
+    """The step lines of the root's script."""
+    script = os.path.join(root, "reference", "script.txt")
     if not os.path.isfile(script):
         raise Stop("SKIPPED", "no-script")
-    steps = parse_script(read_bounded(script, TEXT_BOUND, "script"))
-    # Every reference is taken and checked before we draw anything.
+    return parse_script(read_bounded(script, TEXT_BOUND, "script"))
+
+
+def read_references(root):
+    """Each shot's reference and tolerated pixels."""
+    folder = os.path.join(root, "reference")
     numbers = colour_numbers()
     references = {}
     for name in SHOTS:
@@ -209,6 +231,14 @@ def run(root):
         if uniform(reference, tolerated):
             raise Stop("FAIL", "reference-uniform")
         references[name] = reference, tolerated
+    return references
+
+
+def run(root):
+    inputs = boot.find_inputs(os.path.join(root, "owner"))
+    steps = read_script(root)
+    # Every reference is taken and checked before we draw anything.
+    references = read_references(root)
     frames = play(inputs, steps)
     failure = None
     for name in SHOTS:

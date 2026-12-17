@@ -90,7 +90,8 @@ def build(binary, source="tools/boot-run.c"):
         raise Stop("ERROR", "build")
 
 
-def run(root):
+def report(root):
+    """The boot's exit status and the lines it prints."""
     inputs = find_inputs(os.path.join(root, "owner"))
     with tempfile.TemporaryDirectory(prefix="mappyhour-boot-") as work:
         binary = os.path.join(work, "boot-run")
@@ -104,8 +105,13 @@ def run(root):
             raise Stop("ERROR", "timeout")
     if result.returncode not in (0, 1):
         raise Stop("ERROR", "run")
-    sys.stdout.write(result.stdout.decode("ascii"))
-    return result.returncode
+    return result.returncode, result.stdout.decode("ascii")
+
+
+def run(root):
+    status, text = report(root)
+    sys.stdout.write(text)
+    return status
 
 
 class Parser(argparse.ArgumentParser):
