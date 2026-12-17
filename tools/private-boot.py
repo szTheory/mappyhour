@@ -108,8 +108,14 @@ def run(root):
     return result.returncode
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # The message would repeat an argument, which may be a path.
+        self.exit(2, "usage: private-boot.py [--root DIR]\n")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = Parser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=os.path.join(ROOT, ".local"))
     root = os.path.abspath(parser.parse_args().root)
     try:

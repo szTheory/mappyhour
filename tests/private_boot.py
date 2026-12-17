@@ -260,6 +260,19 @@ def check_answered_polls(top, firmware, cart):
         assert int(values["polls_last"]) > 256, values
 
 
+def check_usage(top, firmware, cart):
+    """A usage error names no argument."""
+    usage = "usage: private-boot.py [--root DIR]\n"
+    for arguments in (["/planted/title"], ["--root"],
+                      ["--planted=/title"]):
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", TOOL, *arguments], cwd=top,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, timeout=600)
+        assert (result.returncode, result.stdout, result.stderr) == \
+            (2, "", usage), (result.returncode, result.stdout, result.stderr)
+
+
 def check_build_failure(top, firmware, cart):
     """A runner that cannot run is neither a pass nor a fail."""
     plant(top, firmware=firmware, cart=cart)
@@ -273,7 +286,7 @@ def main():
         firmware, cart = stand_ins(work)
     for check in (check_skipped, check_wrong_size, check_pass, check_fail,
                   check_sound_wait, check_answered_polls,
-                  check_build_failure):
+                  check_usage, check_build_failure):
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), firmware, cart)
     print("private boot ok")
