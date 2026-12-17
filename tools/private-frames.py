@@ -38,6 +38,10 @@ Stop = boot.Stop
 
 WIDTH, HEIGHT = 192, 222
 SHOTS = ("title", "gameplay")
+FRAME_BOUND = 36000  # ten minutes of guest time
+TEXT_BOUND = 64 * 1024  # a script or a tolerate list
+REFERENCE_BOUND = 4 * 1024 * 1024
+TOLERATE_BOUND = WIDTH * HEIGHT // 16
 # In the order of the MAPPY_INPUT bits of src/machine.h.
 BUTTONS = (
     "p1-left", "p1-up", "p1-down", "p1-right", "p1-t1", "p1-t2",
@@ -46,21 +50,70 @@ BUTTONS = (
     "key9", "cl", "en", "pause")
 
 
+def read_bounded(path, bound, reason):
+    """The text of a file of at most bound bytes."""
+    with open(path, "rb") as stream:
+        data = stream.read(bound + 1)
+    if len(data) > bound:
+        raise Stop("ERROR", reason)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Stop("ERROR", reason)
+
+
+def fields(line):
+    return line.split("#", 1)[0].split()
+
+
 def parse_script(text):
-    """The runner's step lines for a script."""
-    steps = []
+    """The runner's step lines for a script, which takes both shots once."""
+    refused = Stop("ERROR", "script")
+    steps, shots, total = [], [], 0
     for line in text.splitlines():
-        words = line.split("#", 1)[0].split()
+        words = fields(line)
+        if not words or words[0] == "play":  # play is for qualification
+            continue
+        if words[0] == "hold" and len(words) >= 2 and \
+                re.fullmatch("[0-9]{1,5}", words[1]) and \
+                set(words[2:]) <= set(BUTTONS):
+            frames = int(words[1])
+            total += frames
+            mask = sum(1 << BUTTONS.index(button)
+                       for button in set(words[2:]))
+            steps.append("H %d %d\n" % (frames, mask))
+        elif words[0] == "shot" and len(words) == 2 and words[1] in SHOTS:
+            shots.append(words[1])
+            steps.append("S %s\n" % words[1])
+        else:
+            raise refused
+    if sorted(shots) != sorted(SHOTS) or total > FRAME_BOUND:
+        raise refused
+    return "".join(steps)
+
+
+def read_tolerate(path):
+    """The pixel positions that the rectangles of a tolerate list cover."""
+    covered = set()
+    if not os.path.exists(path):
+        return covered
+    refused = Stop("ERROR", "tolerate")
+    for line in read_bounded(path, TEXT_BOUND, "tolerate").splitlines():
+        words = fields(line)
         if not words:
             continue
-        if words[0] == "hold":
-            mask = 0
-            for button in words[2:]:
-                mask |= 1 << BUTTONS.index(button)
-            steps.append("H %d %d\n" % (int(words[1]), mask))
-        elif words[0] == "shot":
-            steps.append("S %s\n" % words[1])
-    return "".join(steps)
+        if len(words) != 4 or \
+                not all(re.fullmatch("[0-9]{1,3}", word) for word in words):
+            raise refused
+        x, y, width, height = map(int, words)
+        if not width or not height or x + width > WIDTH or \
+                y + height > HEIGHT:
+            raise refused
+        for row in range(y, y + height):
+            covered.update(range(row * WIDTH + x, row * WIDTH + x + width))
+        if len(covered) > TOLERATE_BOUND:
+            raise refused
+    return covered
 
 
 def colour_numbers():
@@ -73,18 +126,40 @@ def colour_numbers():
             enumerate(re.findall(r"0x([0-9a-f]{6})", table))}
 
 
-def read_reference(path):
+def read_reference(path, numbers):
     """A reference image as color numbers, row by row."""
-    _, _, rows = harness.read_png(path, (WIDTH, HEIGHT))
-    numbers = colour_numbers()
-    return bytes(numbers[row[x:x + 3]]
-                 for row in rows for x in range(0, len(row), 3))
+    if not os.path.isfile(path):
+        raise Stop("FAIL", "reference-missing")
+    if os.path.getsize(path) > REFERENCE_BOUND:
+        raise Stop("FAIL", "reference-format")
+    try:
+        _, _, rows = harness.read_png(path, (WIDTH, HEIGHT))
+    except harness.WrongSize:
+        raise Stop("FAIL", "reference-size")
+    except Exception:
+        raise Stop("FAIL", "reference-format")
+    try:
+        return bytes(numbers[row[x:x + 3]]
+                     for row in rows for x in range(0, len(row), 3))
+    except KeyError:
+        raise Stop("FAIL", "reference-colour")
 
 
-def compare(frame, reference):
-    """Reason, differing pixels and tolerated pixels."""
-    differing = sum(a != b for a, b in zip(frame, reference))
-    return ("mismatch" if differing else "none"), differing, 0
+def uniform(reference, tolerated):
+    """Whether the pixels that count hold fewer than two colors."""
+    return len({colour for at, colour in enumerate(reference)
+                if at not in tolerated}) < 2
+
+
+def compare(frame, reference, tolerated=frozenset()):
+    """Reason, differing pixels and differing pixels that were tolerated."""
+    if uniform(reference, tolerated):
+        return "reference-uniform", 0, 0
+    different = [at for at, (a, b) in enumerate(zip(frame, reference))
+                 if a != b]
+    excused = sum(at in tolerated for at in different)
+    differing = len(different) - excused
+    return ("mismatch" if differing else "none"), differing, excused
 
 
 def play(inputs, steps):
@@ -102,8 +177,14 @@ def play(inputs, steps):
                 stderr=subprocess.DEVNULL, timeout=boot.RUN_BOUND)
         except subprocess.TimeoutExpired:
             raise Stop("ERROR", "timeout")
-        if result.returncode != 0:
+        report = re.fullmatch(
+            rb"stop=([a-z-]+) video=([a-z]+) frames=[0-9]+\n", result.stdout)
+        if result.returncode != 0 or not report:
             raise Stop("ERROR", "run")
+        if report.group(1) != b"none":
+            raise Stop("FAIL", "guest-stop")
+        if report.group(2) != b"ok":
+            raise Stop("FAIL", "video-unsupported")
         frames = {}
         for name in SHOTS:
             with open(os.path.join(work, name), "rb") as stream:
@@ -114,14 +195,24 @@ def play(inputs, steps):
 def run(root):
     inputs = boot.find_inputs(os.path.join(root, "owner"))
     folder = os.path.join(root, "reference")
-    with open(os.path.join(folder, "script.txt"), encoding="utf-8") as script:
-        steps = parse_script(script.read())
-    references = {name: read_reference(os.path.join(folder, name + ".png"))
-                  for name in SHOTS}
+    script = os.path.join(folder, "script.txt")
+    if not os.path.isfile(script):
+        raise Stop("SKIPPED", "no-script")
+    steps = parse_script(read_bounded(script, TEXT_BOUND, "script"))
+    # Every reference is taken and checked before we draw anything.
+    numbers = colour_numbers()
+    references = {}
+    for name in SHOTS:
+        stem = os.path.join(folder, name)
+        reference = read_reference(stem + ".png", numbers)
+        tolerated = read_tolerate(stem + ".tolerate")
+        if uniform(reference, tolerated):
+            raise Stop("FAIL", "reference-uniform")
+        references[name] = reference, tolerated
     frames = play(inputs, steps)
     failure = None
     for name in SHOTS:
-        reason, differing, tolerated = compare(frames[name], references[name])
+        reason, differing, tolerated = compare(frames[name], *references[name])
         if reason != "none":
             failure = failure or reason
         print("private-frames: shot=%s result=%s reason=%s differing=%d "
