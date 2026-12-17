@@ -83,9 +83,9 @@ enum { KEYS = sizeof(keypad) / sizeof(keypad[0]) };
 static const struct retro_input_descriptor descriptors[] = {
     CONTROLLER(0),
     DESCRIPTOR(0, START, "Pause"),
-    DESCRIPTOR(0, L, "Previous keypad key"),
-    DESCRIPTOR(0, R, "Next keypad key"),
-    DESCRIPTOR(0, X, "Press keypad key"),
+    DESCRIPTOR(0, L, "Previous Keypad Key"),
+    DESCRIPTOR(0, R, "Next Keypad Key"),
+    DESCRIPTOR(0, X, "Press Selected Key"),
     CONTROLLER(1),
     {0, 0, 0, 0, NULL}
 };

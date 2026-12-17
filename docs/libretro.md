@@ -68,8 +68,9 @@ BSD-3-Clause. Only the colour values are used; no code is copied.
 | D-pad | Player 1 directions | Player 2 directions |
 | B / A | Player 1 trigger 1 / 2 | Player 2 trigger 1 / 2 |
 | Start | Console pause while held | unused |
-| L / R | Previous / next keypad key | unused |
-| X | Hold the selected keypad key | unused |
+| L / R (Xbox LB / RB) | Previous Keypad Key / Next Keypad Key | unused |
+| X (Xbox Y) | Press Selected Key, while held | unused |
+| L2, R2 (Xbox LT, RT) | unused | unused |
 | Select, Y | unused | unused |
 
 A pad reaches the 12 console keys through a selector. L and R step through

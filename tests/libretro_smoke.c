@@ -539,7 +539,8 @@ static void check_unused_buttons(const Image *diag)
         unsigned port, button;
     } unused[] = {
         {0, PAD(SELECT)}, {0, PAD(Y)}, {1, PAD(SELECT)}, {1, PAD(Y)},
-        {1, PAD(START)}, {1, PAD(L)}, {1, PAD(R)}, {1, PAD(X)}
+        {1, PAD(START)}, {1, PAD(L)}, {1, PAD(R)}, {1, PAD(X)},
+        {0, PAD(L2)}, {0, PAD(R2)}, {1, PAD(L2)}, {1, PAD(R2)}
     };
     start_idle(diag);
     unsigned messages = host.messages;
@@ -724,9 +725,9 @@ static void check_descriptors(const Image *diag)
         {0, RETRO_DEVICE_ID_JOYPAD_B, "Trigger 1"},
         {0, RETRO_DEVICE_ID_JOYPAD_A, "Trigger 2"},
         {0, RETRO_DEVICE_ID_JOYPAD_START, "Pause"},
-        {0, RETRO_DEVICE_ID_JOYPAD_L, "Previous keypad key"},
-        {0, RETRO_DEVICE_ID_JOYPAD_R, "Next keypad key"},
-        {0, RETRO_DEVICE_ID_JOYPAD_X, "Press keypad key"},
+        {0, RETRO_DEVICE_ID_JOYPAD_L, "Previous Keypad Key"},
+        {0, RETRO_DEVICE_ID_JOYPAD_R, "Next Keypad Key"},
+        {0, RETRO_DEVICE_ID_JOYPAD_X, "Press Selected Key"},
         {1, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left"},
         {1, RETRO_DEVICE_ID_JOYPAD_UP, "Up"},
         {1, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down"},

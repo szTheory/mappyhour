@@ -24,3 +24,34 @@ ordinary source file or log. Use explicit package inputs.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
+
+## Before pushing or building a release candidate
+
+- Run `tools/check.sh` in a source-only checkout. Run cheap consistency
+  checks first, then the applicable build, bounded tests and local
+  package checks. For a release candidate, exercise the exact extracted
+  package using its intended consumer and check its contents and digests.
+- Use GitHub Actions `act` selectively to reproduce workflow steps that
+  the direct local checks miss. Run only the relevant job with an isolated
+  configuration and public test inputs. Use hosted evidence for behavior
+  that depends on GitHub or its runner environment.
+
+## During and after every CI or release run
+
+- Review available queue, job and step timings and failure logs while the run
+  is active and at completion. Identify the slowest path to useful feedback.
+  Look for duplicate setup and assertions, cheap checks that can fail sooner,
+  and avoidable reruns. Compare timings after a change and preserve unique
+  coverage and actionable diagnostics before removing or narrowing a check.
+- Make low-risk improvements within the approved scope. Record larger
+  opportunities with the measured delay, the proposed change and the
+  coverage it must preserve.
+
+## Clean up task resources
+
+Use a per-task temp directory. Give task-owned containers, images, volumes
+and networks a `mappyhour-<task>-` name prefix or labels where names are
+assigned by tooling. On completion or pause, stop and verify the exit of
+task-owned builds, test servers and fuzzers, close connections, and remove
+obsolete scratch files and task-owned Docker resources by name or label.
+Keep required evidence, shared caches and resources owned by other work.
