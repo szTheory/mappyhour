@@ -95,8 +95,8 @@ def read_png(path, size=None):
             "unsupported PNG layout")
     if size is not None and (width, height) != size:
         raise WrongSize("PNG is not the expected size")
-    size = 3 if colour == 2 else 4
-    stride = width * size
+    channels = 3 if colour == 2 else 4
+    stride = width * channels
     # Never inflate more than one byte past what the header implies.
     wanted = height * (stride + 1)
     stream = zlib.decompressobj()
@@ -109,9 +109,9 @@ def read_png(path, size=None):
         row = bytearray(raw[start + 1:start + 1 + stride])
         require(method <= 4, "unknown PNG filter")
         for i in range(stride):
-            left = row[i - size] if i >= size else 0
+            left = row[i - channels] if i >= channels else 0
             up = above[i]
-            corner = above[i - size] if i >= size else 0
+            corner = above[i - channels] if i >= channels else 0
             if method == 1:
                 add = left
             elif method == 2:
@@ -125,7 +125,7 @@ def read_png(path, size=None):
                 add = 0
             row[i] = (row[i] + add) & 0xFF
         above = bytes(row)
-        rows.append(b"".join(above[x:x + 3] for x in range(0, stride, size)))
+        rows.append(b"".join(above[x:x + 3] for x in range(0, stride, channels)))
     return width, height, rows
 
 
@@ -200,7 +200,9 @@ class Install:
                          stream.read().splitlines()
                          if line.startswith("revision: ")]
         require(len(revisions) == 1, "BUILD-INFO.txt names no one revision")
-        print("archive revision %s" % revisions[0])
+        stale = revisions[0] != os.environ.get("HARNESS_HEAD")
+        print("archive revision %s%s" %
+              (revisions[0], " (stale archive)" if stale else ""))
         require(digest(RETROARCH) == RETROARCH_SHA256,
                 "retroarch binary digest mismatch")
         print("retroarch sha256 %s" % RETROARCH_SHA256)

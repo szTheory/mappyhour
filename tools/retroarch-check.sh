@@ -7,7 +7,8 @@
 # dist/, with its .sha256 beside it) in a real RetroArch inside an x86-64
 # container with a virtual display and no network. Logs, screenshots and audio
 # captures go to dist/retroarch-check/. The output names the revision the
-# archive was built from and the harness revision; the two can differ. Needs
+# archive was built from, marked "(stale archive)" if that is not HEAD, and the
+# harness revision. Needs
 # Docker, and a network for a first image build. It is not part of
 # tools/check.sh. Emulated runs are slow.
 set -eu
@@ -75,7 +76,7 @@ printf 'harness revision %s%s\n' "$(git rev-parse HEAD)" "${dirty:+ (dirty)}"
 name=$(basename "$archive")
 perl tools/deadline.pl 900 docker run --rm --init --pull never \
     --name "$container" --network none --platform linux/amd64 \
-    --user "$(id -u):$(id -g)" \
+    --user "$(id -u):$(id -g)" -e "HARNESS_HEAD=$(git rev-parse HEAD)" \
     -v "$archive:/in/$name:ro" \
     -v "$archive.sha256:/in/$name.sha256:ro" \
     -v "$PWD/tools/retroarch-check.py:/in/driver.py:ro" \
