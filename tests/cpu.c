@@ -20,6 +20,11 @@ typedef struct {
     uint8_t latch;
 } Flat;
 
+#define Z MAPPY_PSW_Z
+#define SK MAPPY_PSW_SK
+#define HC MAPPY_PSW_HC
+#define CY MAPPY_PSW_CY
+
 static Flat flat;
 static uint8_t expected_memory[0x10000];
 static unsigned vectors;
@@ -75,6 +80,12 @@ typedef struct {
 } Vector;
 
 #define A [MAPPY_REG_A]
+/* One immediate A instruction: A and PSW before, operand, A and PSW after. */
+#define IMM(op, a0, p0, byte, a1, p1) \
+    {.code = {op, byte}, \
+     .before = {.reg = {A = a0}, .pc = 0x0100, .psw = p0}, \
+     .after = {.reg = {A = a1}, .pc = 0x0102, .psw = p1}, \
+     .states = 7}
 #define D [MAPPY_REG_D]
 #define E [MAPPY_REG_E]
 
@@ -148,9 +159,44 @@ static const Vector table[] = {
     {.code = {0x77, 0x44},
      .before = {.reg = {A = 0x45}, .pc = 0x0100},
      .after = {.reg = {A = 0x45}, .pc = 0x0102},
-     .states = 7}
+     .states = 7},
+    /* ANI keeps CY and HC. */
+    IMM(0x07, 0x3c, Z | HC | CY, 0x0f, 0x0c, HC | CY),
+    /* XRI to zero */
+    IMM(0x16, 0x3c, CY, 0x3c, 0x00, Z | CY),
+    /* ORI */
+    IMM(0x17, 0x30, 0, 0x0f, 0x3f, 0),
+    /* ADINC with a carry does not skip. */
+    IMM(0x26, 0xf0, 0, 0x20, 0x10, CY),
+    /* ADINC without one skips. */
+    IMM(0x26, 0x01, CY, 0x02, 0x03, SK),
+    /* GTI, A greater by one: the difference less one is zero. */
+    IMM(0x27, 0x45, 0, 0x44, 0x45, Z | SK),
+    /* GTI, equal: a borrow. */
+    IMM(0x27, 0x44, 0, 0x44, 0x44, HC | CY),
+    /* SUINB with a borrow */
+    IMM(0x36, 0x20, 0, 0x31, 0xef, HC | CY),
+    /* LTI, A less */
+    IMM(0x37, 0x05, 0, 0x06, 0x05, SK | HC | CY),
+    /* ADI with a half carry */
+    IMM(0x46, 0x0f, CY, 0x01, 0x10, HC),
+    /* ONI, nothing set: Z and no skip */
+    IMM(0x47, 0x05, 0, 0x02, 0x05, Z),
+    /* ACI takes the carry in. */
+    IMM(0x56, 0x0f, CY, 0x00, 0x10, HC),
+    /* OFFI, nothing set: Z and skip */
+    IMM(0x57, 0x05, 0, 0x02, 0x05, Z | SK),
+    /* SUI with a half borrow */
+    IMM(0x66, 0x10, CY, 0x01, 0x0f, HC),
+    /* NEI, equal: no skip */
+    IMM(0x67, 0x44, 0, 0x44, 0x44, Z),
+    /* SBI takes the borrow in. */
+    IMM(0x76, 0x00, CY, 0x00, 0xff, HC | CY),
+    /* EQI, equal */
+    IMM(0x77, 0x44, 0, 0x44, 0x44, Z | SK)
 };
 
+#undef IMM
 #undef A
 #undef D
 #undef E
@@ -203,26 +249,93 @@ static void check_port_arguments(void)
     ++vectors;
 }
 
-/* The skip conditions that hand vectors leave out, because the data also sets
- * Z there and the core does not yet. Only SK is compared. */
-static void check_skip_conditions(void)
+/* The operations, numbered as the instruction set orders them. */
+enum {
+    ANA = 1, XRA, ORA, ADDNC, GTA, SUBNB, LTA, ADD, ONA, ADC, OFFA, SUB, NEA,
+    SBB, EQA
+};
+
+typedef struct {
+    uint8_t value; /* what a destination holds afterwards */
+    uint8_t psw;
+} Outcome;
+
+/* The NEC PSW table in signed arithmetic, apart from the core's ALU. a is the
+ * destination, b the source; psw is the value before, with SK clear. */
+static Outcome expect(unsigned k, int a, int b, uint8_t psw)
 {
-    static const struct {
-        uint8_t opcode, a, operand;
-        int skips;
-    } cases[] = {
-        {0x47, 0x05, 0x02, 0}, /* ONI, nothing set */
-        {0x57, 0x05, 0x02, 1}, /* OFFI, nothing set */
-        {0x77, 0x44, 0x44, 1}  /* EQI, equal */
+    int carry = psw & CY ? 1 : 0;
+    int result = 0, cy = carry, hc = psw & HC ? 1 : 0;
+    int writes = 1, skip = 0;
+    int add = -1, take = -1; /* carry or borrow taken in, if arithmetic */
+
+    switch (k) {
+    case ANA: result = a & b; break;
+    case XRA: result = a ^ b; break;
+    case ORA: result = a | b; break;
+    case ONA: result = a & b; writes = 0; skip = result != 0; break;
+    case OFFA: result = a & b; writes = 0; skip = result == 0; break;
+    case ADDNC: add = 0; skip = a + b <= 255; break;
+    case ADD: add = 0; break;
+    case ADC: add = carry; break;
+    case GTA: take = 1; writes = 0; skip = a > b; break;
+    case SUBNB: take = 0; skip = a >= b; break;
+    case LTA: take = 0; writes = 0; skip = a < b; break;
+    case SUB: take = 0; break;
+    case NEA: take = 0; writes = 0; skip = a != b; break;
+    case SBB: take = carry; break;
+    case EQA: take = 0; writes = 0; skip = a == b; break;
+    default: assert(0);
+    }
+    if (add >= 0) {
+        result = a + b + add;
+        cy = result >= 256;
+        hc = a % 16 + b % 16 + add >= 16;
+    }
+    if (take >= 0) {
+        result = a - b - take;
+        cy = result < 0;
+        hc = a % 16 - b % 16 - take < 0;
+    }
+    result = (result + 256) % 256;
+    return (Outcome){
+        .value = (uint8_t)(writes ? result : a),
+        .psw = (uint8_t)((result == 0 ? Z : 0) | (hc ? HC : 0) |
+                         (cy ? CY : 0) | (skip ? SK : 0))
     };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        const uint8_t code[4] = {cases[i].opcode, cases[i].operand};
-        MappyCpu cpu = {.reg = {[MAPPY_REG_A] = cases[i].a}, .pc = 0x0100};
-        MappyCpuStep step;
-        assert(place(&cpu, code, &step) == MAPPY_CPU_OK);
-        assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
-        assert(((cpu.psw & MAPPY_PSW_SK) != 0) == cases[i].skips);
-        ++vectors;
+}
+
+/* The immediate A opcodes of operations 1 to 15. */
+static const uint8_t immediate_a[15] = {
+    0x07, 0x16, 0x17, 0x26, 0x27, 0x36, 0x37, 0x46,
+    0x47, 0x56, 0x57, 0x66, 0x67, 0x76, 0x77
+};
+
+/* Every operation on every operand pair, with the flags all clear and all
+ * set, which includes both carries in. */
+static void check_alu(void)
+{
+    memset(&flat, 0, sizeof(flat));
+    for (unsigned k = ANA; k <= EQA; ++k) {
+        for (unsigned set = 0; set < 2; ++set) {
+            const uint8_t psw = set ? Z | HC | CY : 0;
+            for (unsigned a = 0; a < 256; ++a) {
+                for (unsigned b = 0; b < 256; ++b) {
+                    MappyCpu cpu = {.pc = 0x0100, .psw = psw};
+                    MappyCpuStep step;
+                    cpu.reg[MAPPY_REG_A] = (uint8_t)a;
+                    flat.memory[0x0100] = immediate_a[k - 1];
+                    flat.memory[0x0101] = (uint8_t)b;
+                    assert(mappy_cpu_decode(&cpu, &bus, &step) ==
+                           MAPPY_CPU_OK);
+                    assert(mappy_cpu_execute(&cpu, &bus, &step) ==
+                           MAPPY_CPU_OK);
+                    Outcome want = expect(k, (int)a, (int)b, psw);
+                    assert(cpu.reg[MAPPY_REG_A] == want.value);
+                    assert(cpu.psw == want.psw && cpu.pc == 0x0102);
+                }
+            }
+        }
     }
 }
 
@@ -349,7 +462,7 @@ int main(void)
 {
     check_vectors();
     check_port_arguments();
-    check_skip_conditions();
+    check_alu();
     check_refused_write();
     check_sweep();
     check_rows();
