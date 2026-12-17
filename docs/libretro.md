@@ -108,20 +108,21 @@ seed. This is a bounded, repeatable run. Coverage-guided fuzzing is deferred.
 Dated 2026-12-16. One archive of the unpublished `0.1.0-preview`, built and
 launched in containers. Nothing was pushed, tagged or released.
 
-This record replaces the one for revision `7da8675`, after fixes from code
-review. Rerun on the revision below: the fresh-clone gate, the Linux GCC gate,
-the package build with its smoke test, and all seven RetroArch cases, reusing
-the two existing build and frontend images. Not rerun: the manual mutation of
-the RetroArch check's expected cell.
+This record replaces the one for revision `c8dc91a`, after the L and R reset
+fix and an added short-header test. Rerun on the revision below: the gate in the
+working checkout and in a fresh clone, the Linux GCC gate, the package build
+with its smoke test, and all seven RetroArch cases, reusing the two existing
+build and frontend images. Not rerun: the manual mutation of the RetroArch
+check's expected cell.
 
 ### Artifact
 
-- Tested revision: `c8dc91a92f05b68830dd092f0a8eab6b57d33f62`
+- Tested revision: `af600f7b8fd9017ad7a3f236175f26bcbab53791`
 - Archive: `mappyhour-0.1.0-preview-linux-x86_64.tar.gz`
 - Archive SHA-256:
-  `9e15585c453d1d239c9f68b0e8fe209967a0e7e051108fa2527a70d3cecd4916`
+  `d2cbc43823688e1545b722e41accb3448ed7d482599c75cd6426a65d8cbef872`
 - Module SHA-256:
-  `248a4cb8c9f6844a91e6254fbceff6e6cedbe617074126281e03a8d0ad081d55`
+  `e0cfbc4bfde11043504e11bc3e057eb5af5b76e62ec0a3a881e8cadd92bace20`
 - Build image:
   `ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb`
   (22.04)
@@ -133,12 +134,12 @@ the RetroArch check's expected cell.
 
 ### Gates on the same revision
 
-- Source-only gate: `tools/check.sh` passed in a fresh clone with Apple clang
-  21.0.0.
+- Gate: `tools/check.sh` passed in the working checkout and, source only, in a
+  fresh clone, both with Apple clang 21.0.0.
 - Linux GCC gate: passed, image
   `ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a`
   (24.04), x86-64 (emulated), `gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`,
-  revision `c8dc91a92f05b68830dd092f0a8eab6b57d33f62`. This was a container run,
+  revision `af600f7b8fd9017ad7a3f236175f26bcbab53791`. This was a container run,
   not CI.
 - GitHub Actions act: not used. The phase changes nothing under `.github/`, the
   one CI job only checks out full history and runs `tools/check.sh`, and no
@@ -157,7 +158,7 @@ the RetroArch check's expected cell.
 
 | Case | What it did | Outcome |
 | --- | --- | --- |
-| pad | Held B through the remote pad | passed: trigger cell and sound marker lit, audio peak 9400 |
+| pad | Held B through the remote pad | passed: trigger cell and sound marker lit, audio peak 9387 |
 | idle | No input | passed: cells stayed grey, every sample zero |
 | selector | R, then held X | passed: key 2 and last-key cells lit, frontend logged `Keypad: 2` |
 | keyboard | Held keypad 5 on the X keyboard, remote pad off | passed: key 5 cell lit |
@@ -188,6 +189,7 @@ changes the presented picture, and samples reach the ALSA device.
 - Keypad keys other than 2 by pad and 5 by keyboard in the frontend; the test
   host covers all of them.
 - The selector message as drawn on screen; only its log line was checked.
+- L or R held across a load or reset in the frontend; the test host covers it.
 - Latency and cadence.
 - Hosted CI; nothing was pushed.
 
