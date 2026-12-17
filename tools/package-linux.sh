@@ -70,6 +70,8 @@ module=$work/installed/$name/cores/mappyhour_libretro.so
 [ -f "$module" ] || { printf '%s\n' 'package: no extracted module' >&2; exit 1; }
 sed "s|@CORE_PATH@|$module|" "$work/installed/$name/es-de/es_systems.xml.in" \
     >"$work/es_systems.xml"
+grep -qF -- "-L \"$module\"" "$work/es_systems.xml" ||
+    { printf '%s\n' 'package: the ES-DE template does not name the module' >&2; exit 1; }
 xmllint --noout "$work/es_systems.xml"
 mv -f "$work/out/$archive" "$work/out/$archive.sha256" dist/
 
