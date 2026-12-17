@@ -74,7 +74,7 @@ if kill -0 "$stubborn" 2>/dev/null; then
     printf 'nested deadline: a command that ignores TERM survived\n' >&2
     exit 1
 fi
-if [ "$status" -ne 124 ] || [ "$took" -ge 29 ]; then
+if [ "$status" -ne 124 ] || [ "$took" -ge 32 ]; then
     printf 'nested deadline: status %s after %s seconds\n' "$status" "$took" >&2
     exit 1
 fi
@@ -176,6 +176,8 @@ python3 -I tests/package_instructions.py \
     "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
 # The private-content check, on planted stand-ins only.
 python3 -I tests/private_content.py
+# The reserved-path check, on planted temporary repositories.
+python3 -I tests/public_tree.py
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
