@@ -79,7 +79,9 @@ pressing both in the same frame changes nothing.
 There are no keyboard keys for directions, triggers or pause in the core; the
 frontend's own keyboard-to-pad binds provide them. The keypad keys avoid
 RetroArch's default hotkeys and pad binds: for example `p` pauses the frontend,
-Escape quits it, and Return, `x` and `z` act as pad buttons.
+Escape quits it, and Return, `x` and `z` act as pad buttons. These binds, and
+the pad binds listed in the package's `README.txt`, are taken from RetroArch's
+defaults and have not been run with this core.
 
 The keyboard is polled once per frame, with no keyboard callback. A key pressed
 and released between two polls is lost.
@@ -168,6 +170,10 @@ changes the presented picture, and samples reach the ALSA device.
 - A physical controller.
 - Native x86-64 hardware.
 - Flatpak or Steam RetroArch.
+- The launch command and `--appendconfig` isolation in the package's
+  `README.txt`, as written.
+- RetroArch's default keyboard binds (arrows, `z`, `x`, `s`, `q`, `w`, Return,
+  `p`, Escape). The only keyboard case drove keypad 5, a core binding.
 - The menu loading path and Core Info display. The frontend log does not show
   the `.info` being read, so only name and field consistency is claimed.
 - A second controller in the frontend; the test host covers it.

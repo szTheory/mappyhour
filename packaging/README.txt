@@ -34,6 +34,9 @@ of the same name elsewhere on your system is not used.
 
      retroarch -L "$(pwd)/cores/mappyhour_libretro.so" "$(pwd)/content/diag.mhd"
 
+Neither this command nor the --appendconfig isolation below has been run as
+written. The frontend check used its own configuration file.
+
 Optional: to keep the preview out of your own save and state directories, make
 two empty directories and a file, for example preview.cfg, holding
 
@@ -75,7 +78,9 @@ Keyboard keys for the 12 console keys:
   EN            keypad Enter, =
 
 The other controls come from RetroArch's default keyboard binds, which act as
-the port 1 pad. If you have changed your binds, use your own.
+the port 1 pad. If you have changed your binds, use your own. The binds below,
+and p and Escape, are taken from RetroArch's defaults and have not been tried
+with this core.
 
   Key           Pad button     Action
   arrows        D-pad          player 1 directions
