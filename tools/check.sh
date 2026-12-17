@@ -121,7 +121,7 @@ case $("${CC:-cc}" --version) in
             -Xanalyzer -analyzer-output=text \
             $CORE_SOURCES src/libretro.c \
             tools/diagnostic.c tests/cpu.c tests/machine.c tests/fixture.c \
-            tests/replay.c \
+            tests/replay.c tests/speed.c \
             tests/libretro_smoke.c
         ;;
     *)
@@ -134,6 +134,7 @@ case $("${CC:-cc}" --version) in
         cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
         cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
         cc_strict -fanalyzer -c tests/replay.c -o "$task_dir/replay.o"
+        cc_strict -fanalyzer -c tests/speed.c -o "$task_dir/speed.o"
         cc_strict -fanalyzer -c src/libretro.c -o "$task_dir/libretro.o"
         cc_strict -fanalyzer -c tests/libretro_smoke.c -o "$task_dir/smoke.o"
         ;;
@@ -159,6 +160,18 @@ for variant in witness miss unsupported fault diag nosound badmode \
 done
 "$task_dir/replay-test" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
 "$task_dir/replay-sanitized" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
+
+# A tripwire for large slowdowns of frame run plus render, optimized and
+# unsanitized. The impossible floor shows that it can fail.
+cc_strict -O2 tests/speed.c $CORE_SOURCES -o "$task_dir/speed"
+"$task_dir/speed" "$task_dir/diag.mhd"
+status=0
+"$task_dir/speed" "$task_dir/diag.mhd" 1000000000 || status=$?
+if [ "$status" -ne 1 ]; then
+    printf 'speed: expected status 1 from an impossible floor, got %s\n' \
+        "$status" >&2
+    exit 1
+fi
 
 # The libretro module, loaded by a host as a frontend would load it.
 cc_strict -fPIC -shared -fvisibility=hidden \
