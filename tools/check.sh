@@ -16,7 +16,9 @@ sh -n tools/package-linux-build.sh
 sh -n tools/retroarch-check.sh
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/retroarch-check.py
-perl -c tools/deadline.pl 2>/dev/null
+# perl -c reports success on stderr too, so its output is shown only on failure.
+perl_check=$(perl -c tools/deadline.pl 2>&1) ||
+    { printf '%s\n' "$perl_check" >&2; exit 1; }
 status=0
 perl tools/deadline.pl 1 sleep 5 || status=$?
 if [ "$status" -ne 124 ]; then
