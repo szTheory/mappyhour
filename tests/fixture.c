@@ -294,7 +294,8 @@ static void wait_int1(Program *program)
 
 /* Stand-in cartridge: 'H', a wait for the acknowledge of the sound reset, a
  * marker cell, the tone bytes with a wait after each but the last, a second
- * marker, then a loop whose third cell follows player 1 trigger 1. */
+ * marker, then a loop whose third cell and whose picture block at (9,4)
+ * follow player 1 trigger 1. */
 static void cartridge_stand_in(Program *program)
 {
     static const uint8_t tone[] = {0x02, 0x00, 0x17, 0x10};
@@ -315,6 +316,7 @@ static void cartridge_stand_in(Program *program)
     uint16_t loop = here(program);
     select_column(program, 0xfe);
     indicator(program, MAPPY_VIDEO_BASE + 2, 0x04, 0xcc);
+    indicator(program, 0x3089, 0x04, 0xcc); /* the same, in the picture */
     jmp(program, loop);
 }
 

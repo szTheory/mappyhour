@@ -84,6 +84,9 @@ static struct {
     unsigned descriptor_count;
     int refuse_format;
     int refuse_log;
+    /* Whether GET_SYSTEM_DIRECTORY is answered, and with what. */
+    int answer_directory;
+    const char *system_directory;
     /* Held RetroPad buttons of each port, one bit per button id. */
     unsigned pad[PADS];
     bool keyboard[RETROK_LAST];
@@ -174,6 +177,11 @@ static bool host_environment(unsigned command, void *data)
     }
     case RETRO_ENVIRONMENT_SHUTDOWN:
         ++host.shutdowns;
+        return true;
+    case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+        if (!host.answer_directory)
+            return false;
+        *(const char **)data = host.system_directory;
         return true;
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
         if (host.refuse_log)
@@ -1072,6 +1080,89 @@ static void check_reset_and_reload(const Image *diag)
     assert(strcmp(host.line, unloaded) == 0);
 }
 
+/* The work directory: it holds the stand-ins and serves as the system
+ * directory. */
+static const char *work_directory;
+static uint8_t stand_in_firmware[MAPPY_FIRMWARE_SIZE];
+static uint8_t stand_in_cart[MAPPY_CART_SIZE];
+
+static void work_path(const char *name, char *path, size_t capacity)
+{
+    int length = snprintf(path, capacity, "%s/%s", work_directory, name);
+    assert(length > 0 && (size_t)length < capacity);
+}
+
+static void read_work(const char *name, uint8_t *bytes, size_t size)
+{
+    char path[1024];
+    work_path(name, path, sizeof(path));
+    FILE *file = fopen(path, "rb");
+    assert(file);
+    size_t got = fread(bytes, 1, size, file);
+    assert(got == size);
+    assert(fclose(file) == 0);
+}
+
+/* Put a system file of this size in place, or take it away when bytes is
+ * NULL. */
+static void system_file(const char *name, const uint8_t *bytes, size_t size)
+{
+    char path[1024];
+    work_path(name, path, sizeof(path));
+    if (!bytes) {
+        remove(path);
+        return;
+    }
+    FILE *file = fopen(path, "wb");
+    assert(file);
+    size_t put = fwrite(bytes, 1, size, file);
+    assert(put == size);
+    assert(fclose(file) == 0);
+}
+
+#define FIRMWARE_NAME "upd7801g.s01"
+#define CHR_NAME "epochtv.chr.s02"
+
+/* The stand-in firmware and nothing else, in an answered system directory. */
+static void offer_firmware(void)
+{
+    system_file(FIRMWARE_NAME, stand_in_firmware, sizeof(stand_in_firmware));
+    system_file(CHR_NAME, NULL, 0);
+    host.system_directory = work_directory;
+    host.answer_directory = 1;
+}
+
+static void withdraw_firmware(void)
+{
+    system_file(FIRMWARE_NAME, NULL, 0);
+    system_file(CHR_NAME, NULL, 0);
+    host.system_directory = NULL;
+    host.answer_directory = 0;
+}
+
+/* The stand-in cartridge boots, shows player 1 trigger 1 and stays silent, and
+ * reset gives the same frames again. */
+static void check_retail_boot(void)
+{
+    static Recording fresh, again;
+    offer_firmware();
+    host.pad[0] = 0;
+    assert(load(stand_in_cart, sizeof(stand_in_cart)));
+    assert(strcmp(host.line, "content loaded") == 0);
+    record(&fresh);
+    for (int i = 0; i < RECORDED; ++i) {
+        memcpy(host.pixels, fresh.pixels[i], sizeof(host.pixels));
+        assert(cell_is(9, 4, i > 0 ? YELLOW : GREY));
+        for (size_t n = 0; n < 2 * fresh.frames[i]; ++n)
+            assert(fresh.stereo[i][n] == 0);
+    }
+    core.retro_reset();
+    record(&again);
+    assert(memcmp(&fresh, &again, sizeof(fresh)) == 0);
+    core.retro_unload_game();
+    withdraw_firmware();
+}
+
 /* Random content and input through the loaded module, from a fixed seed. This
  * is a bounded deterministic check; coverage-guided fuzzing (a fuzzer, corpus
  * and CI budget) is deferred. The sanitized run finds reads past each image,
@@ -1127,9 +1218,9 @@ static unsigned check_random(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 9) {
+    if (argc != 10) {
         fputs("usage: libretro-smoke module diag nosound info fault badmode "
-              "latefault latemode\n", stderr);
+              "latefault latemode work\n", stderr);
         return 2;
     }
     static Image diag, nosound, fault, badmode, latefault, latemode;
@@ -1139,6 +1230,9 @@ int main(int argc, char **argv)
     read_image(argv[6], &badmode);
     read_image(argv[7], &latefault);
     read_image(argv[8], &latemode);
+    work_directory = argv[9];
+    read_work("firmware.bin", stand_in_firmware, sizeof(stand_in_firmware));
+    read_work("cart.bin", stand_in_cart, sizeof(stand_in_cart));
 
     void *module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) {
@@ -1184,6 +1278,7 @@ int main(int argc, char **argv)
     check_picture_is_kept(&latefault, "guest write ");
     check_picture_is_kept(&latemode, "video unsupported");
     check_reset_and_reload(&diag);
+    check_retail_boot();
     unsigned random = check_random();
 
     core.retro_deinit();

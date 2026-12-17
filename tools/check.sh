@@ -190,10 +190,12 @@ cc_strict -fPIC -shared -fvisibility=hidden \
     src/libretro.c $CORE_SOURCES \
     -o "$task_dir/mappyhour_libretro.so"
 cc_strict tests/libretro_smoke.c -o "$task_dir/libretro-smoke" -ldl
+mkdir "$task_dir/smoke-work"
+cp "$task_dir/firmware.bin" "$task_dir/cart.bin" "$task_dir/smoke-work/"
 "$task_dir/libretro-smoke" "$task_dir/mappyhour_libretro.so" \
     "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
     src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd" \
-    "$task_dir/latefault.mhd" "$task_dir/latemode.mhd"
+    "$task_dir/latefault.mhd" "$task_dir/latemode.mhd" "$task_dir/smoke-work"
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     -fPIC -shared -fvisibility=hidden \
     src/libretro.c $CORE_SOURCES \
@@ -204,7 +206,7 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     "$task_dir/mappyhour_libretro-sanitized.so" \
     "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
     src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd" \
-    "$task_dir/latefault.mhd" "$task_dir/latemode.mhd"
+    "$task_dir/latefault.mhd" "$task_dir/latemode.mhd" "$task_dir/smoke-work"
 # The shipped launch and ES-DE commands, run as written on a stand-in package.
 python3 -I tests/package_instructions.py \
     "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
