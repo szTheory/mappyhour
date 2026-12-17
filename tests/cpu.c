@@ -23,6 +23,7 @@ typedef struct {
 static Flat flat;
 static uint8_t expected_memory[0x10000];
 static unsigned vectors;
+static unsigned char tested[MAPPY_CPU_ROW_COUNT]; /* rows a vector decoded to */
 
 static int flat_read(void *context, uint16_t address, uint8_t *value)
 {
@@ -175,6 +176,7 @@ static void check_vectors(void)
         assert(status == MAPPY_CPU_OK);
         assert(step.kind == MAPPY_CPU_STEP_INSTRUCTION);
         assert(step.row < MAPPY_CPU_ROW_COUNT);
+        tested[step.row] = 1;
         assert(step.states == v->states);
         assert(same_cpu(&cpu, &v->before));
         flat.memory[v->address] = v->preset;
@@ -250,12 +252,105 @@ static void check_refused_write(void)
     }
 }
 
+/* The prefix bytes of the instruction set, each opening a second page. */
+static const uint8_t pages[] = {0x48, 0x4c, 0x4d, 0x60, 0x64, 0x70, 0x74};
+
+static int is_page(uint8_t byte)
+{
+    return memchr(pages, byte, sizeof(pages)) != NULL;
+}
+
+static unsigned rows_covering(uint8_t page, uint8_t opcode)
+{
+    unsigned count = 0;
+    for (unsigned i = 0; i < MAPPY_CPU_ROW_COUNT; ++i) {
+        const MappyCpuRow *row = &mappy_cpu_rows[i];
+        assert(row->step != 0);
+        for (unsigned at = row->first; at <= row->last; at += row->step)
+            count += row->page == page && at == opcode;
+    }
+    return count;
+}
+
+/* One encoding: legal exactly when a row covers it. Run, it moves PC by the
+ * row's length. With a skip pending, only PC and the skip and string flags
+ * change. Nothing here counts as a test of a row. */
+static void sweep_encoding(uint8_t page, uint8_t opcode)
+{
+    enum { AT = 0x0100 };
+    uint8_t code[4] = {page != 0 ? page : opcode, page != 0 ? opcode : 0};
+    MappyCpu before = {
+        .reg = {0x11, 0x22, 0x33, 0x44, 0x20, 0x10, 0x55, 0x66},
+        .pc = AT, .sp = 0xff80, .pa = 0x5a
+    };
+    MappyCpu cpu = before;
+    MappyCpuStep step;
+    MappyCpuStatus status = place(&cpu, code, &step);
+    if (rows_covering(page, opcode) == 0) {
+        assert(status == MAPPY_CPU_ILLEGAL && step.address == AT);
+        return;
+    }
+    assert(status == MAPPY_CPU_OK);
+    uint8_t length = step.length;
+    assert(length == mappy_cpu_rows[step.row].length);
+    assert(length >= 1 && length <= MAPPY_CPU_MAX_LENGTH);
+    /* A three-byte base instruction gets the address after itself as its word,
+     * so that a jump also ends there. */
+    if (page == 0 && length == 3) {
+        code[1] = (uint8_t)(AT + 3);
+        code[2] = (uint8_t)((AT + 3) >> 8);
+        assert(place(&cpu, code, &step) == MAPPY_CPU_OK);
+    }
+    assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
+    assert(cpu.pc == AT + length);
+
+    before.psw = MAPPY_PSW_Z | MAPPY_PSW_SK | MAPPY_PSW_HC | MAPPY_PSW_L1 |
+                 MAPPY_PSW_L0 | MAPPY_PSW_CY;
+    cpu = before;
+    assert(place(&cpu, code, &step) == MAPPY_CPU_OK);
+    assert(step.states == mappy_cpu_rows[step.row].states);
+    memcpy(expected_memory, flat.memory, sizeof(expected_memory));
+    assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
+    before.pc = (uint16_t)(AT + length);
+    before.psw = MAPPY_PSW_Z | MAPPY_PSW_HC | MAPPY_PSW_CY;
+    assert(same_cpu(&cpu, &before));
+    assert(memcmp(flat.memory, expected_memory, sizeof(expected_memory)) == 0);
+}
+
+/* All 8 pages by 256 opcode bytes. */
+static void check_sweep(void)
+{
+    for (unsigned opcode = 0; opcode < 256; ++opcode) {
+        if (!is_page((uint8_t)opcode))
+            sweep_encoding(0, (uint8_t)opcode);
+        for (size_t i = 0; i < sizeof(pages); ++i)
+            sweep_encoding(pages[i], (uint8_t)opcode);
+    }
+}
+
+/* Every row names a known page, is graded, and was run by a vector. */
+static void check_rows(void)
+{
+    for (unsigned i = 0; i < MAPPY_CPU_ROW_COUNT; ++i) {
+        const MappyCpuRow *row = &mappy_cpu_rows[i];
+        assert(row->page == 0 || is_page(row->page));
+        assert(row->encoding != MAPPY_GRADE_UNSET);
+        assert(row->timing != MAPPY_GRADE_UNSET);
+        if (!tested[i]) {
+            fprintf(stderr, "untested row %u\n", i);
+            abort();
+        }
+    }
+}
+
 int main(void)
 {
     check_vectors();
     check_port_arguments();
     check_skip_conditions();
     check_refused_write();
+    check_sweep();
+    check_rows();
     printf("cpu ok rows=%u vectors=%u\n", (unsigned)MAPPY_CPU_ROW_COUNT,
            vectors);
     return 0;

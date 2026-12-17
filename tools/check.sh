@@ -183,6 +183,8 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 # The shipped launch and ES-DE commands, run as written on a stand-in package.
 python3 -I tests/package_instructions.py \
     "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
+# The CPU test must reject each planted defect.
+python3 -I tests/mutants.py
 # The private-content check, on planted stand-ins only.
 python3 -I tests/private_content.py
 # The reserved-path check, on planted temporary repositories.
