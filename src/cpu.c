@@ -129,6 +129,7 @@ void mappy_cpu_reset(MappyCpu *cpu)
 {
     memset(cpu, 0, sizeof(*cpu));
     cpu->pa = 0xff;
+    cpu->mk = 0xff;
 }
 
 static int is_prefix(uint8_t byte)
@@ -216,14 +217,178 @@ static uint16_t pair(const MappyCpu *cpu, unsigned high)
     return (uint16_t)((uint32_t)cpu->reg[high] << 8 | cpu->reg[high + 1]);
 }
 
+/* The address rpa 1 to 7 names: (BC) (DE) (HL) (DE)+ (HL)+ (DE)- (HL)-. The
+ * pair is stepped in the working copy, so only a committed instruction moves
+ * it. */
+static uint16_t rpa_address(MappyCpu *cpu, unsigned mode)
+{
+    static const struct {
+        uint8_t high;
+        uint16_t step;
+    } modes[] = {
+        {MAPPY_REG_B, 0},      {MAPPY_REG_D, 0},      {MAPPY_REG_H, 0},
+        {MAPPY_REG_D, 1},      {MAPPY_REG_H, 1},      {MAPPY_REG_D, 0xffff},
+        {MAPPY_REG_H, 0xffff}
+    };
+    unsigned high = modes[mode - 1].high;
+    uint16_t address = pair(cpu, high);
+    uint16_t next = (uint16_t)(address + modes[mode - 1].step);
+    cpu->reg[high] = (uint8_t)(next >> 8);
+    cpu->reg[high + 1] = (uint8_t)next;
+    return address;
+}
+
+/* The working register wa is in the page that V names. */
+static uint16_t working(const MappyCpu *cpu, uint8_t wa)
+{
+    return (uint16_t)((uint32_t)cpu->reg[MAPPY_REG_V] << 8 | wa);
+}
+
+static MappyCpuStatus load(const MappyBus *bus, MappyCpuStep *step,
+                           uint16_t address, uint8_t *value)
+{
+    step->address = address;
+    return bus->read(bus->context, address, value) ? MAPPY_CPU_OK
+                                                   : MAPPY_CPU_READ;
+}
+
+/* Operation k with a destination that is a register or latch. */
+static void alu_into(MappyCpu *cpu, unsigned k, uint8_t *destination,
+                     uint8_t source)
+{
+    uint8_t result = alu(k, *destination, source, &cpu->psw);
+    if (alu_stores(k))
+        *destination = result;
+}
+
+/* opI sr2,byte: the ports are read at their pins, MK from the CPU. */
+static void alu_special(MappyCpu *cpu, const MappyBus *bus, unsigned k,
+                        unsigned sr, uint8_t source)
+{
+    static const MappyCpuPort ports[] = {MAPPY_PORT_A, MAPPY_PORT_B,
+                                         MAPPY_PORT_C};
+    uint8_t *latches[] = {&cpu->pa, &cpu->pb, &cpu->pc_latch, &cpu->mk};
+    uint8_t value = cpu->mk;
+    if (sr < 3)
+        value = bus->port_in(bus->context, ports[sr],
+                             sr == 2 ? cpu->pc_latch : cpu->pa);
+    uint8_t result = alu(k, value, source, &cpu->psw);
+    if (alu_stores(k))
+        *latches[sr] = result;
+}
+
+/* Every arithmetic, logic and compare form. */
+static MappyCpuStatus run_alu(MappyCpu *cpu, const MappyBus *bus,
+                              MappyCpuStep *step, Writes *writes)
+{
+    const MappyCpuRow *row = &mappy_cpu_rows[step->row];
+    /* A prefixed instruction has k and its register in the second byte. */
+    uint8_t opcode = row->page != 0 ? step->bytes[1] : step->bytes[0];
+    unsigned k = row->page != 0 ? opcode >> 3 & 15u : immediate_k(opcode);
+    unsigned r = opcode & 7u;
+    uint8_t *a = &cpu->reg[MAPPY_REG_A];
+    uint8_t value = 0;
+    uint16_t address;
+    MappyCpuStatus status;
+
+    switch (row->operand) {
+    case MAPPY_ARG_A_BYTE:
+        alu_into(cpu, k, a, step->bytes[1]);
+        break;
+    case MAPPY_ARG_R_A:
+        alu_into(cpu, k, &cpu->reg[r], *a);
+        break;
+    case MAPPY_ARG_A_R:
+        alu_into(cpu, k, a, cpu->reg[r]);
+        break;
+    case MAPPY_ARG_R_BYTE:
+        alu_into(cpu, k, &cpu->reg[r], step->bytes[2]);
+        break;
+    case MAPPY_ARG_SR2_BYTE:
+        alu_special(cpu, bus, k, opcode & 3u, step->bytes[2]);
+        break;
+    case MAPPY_ARG_A_RPA:
+    case MAPPY_ARG_A_WA:
+        address = row->operand == MAPPY_ARG_A_RPA ?
+            rpa_address(cpu, r) : working(cpu, step->bytes[2]);
+        status = load(bus, step, address, &value);
+        if (status != MAPPY_CPU_OK)
+            return status;
+        alu_into(cpu, k, a, value);
+        break;
+    case MAPPY_ARG_WA_BYTE:
+        address = working(cpu, step->bytes[1]);
+        status = load(bus, step, address, &value);
+        if (status != MAPPY_CPU_OK)
+            return status;
+        value = alu(k, value, step->bytes[2], &cpu->psw);
+        if (alu_stores(k))
+            queue(writes, address, value);
+        break;
+    default: /* no ALU row has another operand */
+        break;
+    }
+    return MAPPY_CPU_OK;
+}
+
+/* INR and DCR: an add or subtract of one that keeps CY and skips on the carry
+ * or borrow it would have set. */
+static uint8_t count(uint8_t value, int down, uint8_t *psw)
+{
+    uint8_t carry = *psw & MAPPY_PSW_CY;
+    uint8_t result = down ? subtract(value, 1, 0, psw) : add(value, 1, 0, psw);
+    if ((*psw & MAPPY_PSW_CY) != 0)
+        *psw |= MAPPY_PSW_SK;
+    set_flag(psw, MAPPY_PSW_CY, carry != 0);
+    return result;
+}
+
+/* Decimal adjust after a BCD addition. The conditions are MAME's, except that a
+ * half carry adjusts a low digit of 3 too: 9 + 9 + 1 leaves 13h. */
+static void decimal_adjust(uint8_t *a, uint8_t *psw)
+{
+    unsigned low = *a & 15u;
+    unsigned high = *a >> 4;
+    int carry = (*psw & MAPPY_PSW_CY) != 0;
+    unsigned adjust = 0;
+
+    if ((*psw & MAPPY_PSW_HC) == 0) {
+        if (low < 10)
+            adjust = high < 10 && !carry ? 0x00 : 0x60;
+        else
+            adjust = high < 9 && !carry ? 0x06 : 0x66;
+    } else if (low < 4) {
+        adjust = high < 10 && !carry ? 0x06 : 0x66;
+    }
+    *a = add(*a, (uint8_t)adjust, 0, psw);
+    if (carry)
+        *psw |= MAPPY_PSW_CY;
+}
+
+/* 48 30 to 37. Bit 0 of the second byte goes right, bit 1 takes C for A, and
+ * bit 2 shifts in a zero where a rotate takes CY. */
+static void shift(MappyCpu *cpu, uint8_t opcode)
+{
+    uint8_t *reg = &cpu->reg[opcode & 2u ? MAPPY_REG_C : MAPPY_REG_A];
+    unsigned in = opcode & 4u ? 0u : cpu->psw & MAPPY_PSW_CY;
+    unsigned value = *reg;
+    unsigned out = opcode & 1u ? value & 1u : value >> 7;
+
+    *reg = (uint8_t)(opcode & 1u ? value >> 1 | in << 7 : value << 1 | in);
+    set_flag(&cpu->psw, MAPPY_PSW_CY, out != 0);
+}
+
 /* The effects on a working copy of the state. Writes are only queued. */
-static MappyCpuStatus run_base(MappyCpu *cpu, const MappyBus *bus,
-                               MappyCpuStep *step, Writes *writes, uint8_t psw)
+static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
+                          MappyCpuStep *step, Writes *writes, uint8_t psw)
 {
     uint8_t *a = &cpu->reg[MAPPY_REG_A];
     uint8_t byte = step->bytes[1];
     uint16_t word = (uint16_t)((uint32_t)step->bytes[1] |
                                (uint32_t)step->bytes[2] << 8);
+    uint8_t value = 0;
+    uint16_t address;
+    MappyCpuStatus status;
 
     switch (mappy_cpu_rows[step->row].mnemonic) {
     case MAPPY_OP_NOP:
@@ -233,10 +398,7 @@ static MappyCpuStatus run_base(MappyCpu *cpu, const MappyBus *bus,
         cpu->reg[MAPPY_REG_E] = step->bytes[1];
         break;
     case MAPPY_OP_LDAX:
-        step->address = pair(cpu, MAPPY_REG_D);
-        if (!bus->read(bus->context, step->address, a))
-            return MAPPY_CPU_READ;
-        break;
+        return load(bus, step, pair(cpu, MAPPY_REG_D), a);
     case MAPPY_OP_STAX:
         queue(writes, pair(cpu, MAPPY_REG_D), *a);
         break;
@@ -246,21 +408,47 @@ static MappyCpuStatus run_base(MappyCpu *cpu, const MappyBus *bus,
     case MAPPY_OP_JMP:
         cpu->pc = word;
         break;
-    case MAPPY_OP_ALU: { /* A and an immediate byte */
-        unsigned k = immediate_k(step->bytes[0]);
-        uint8_t result = alu(k, *a, byte, &cpu->psw);
-        if (alu_stores(k))
-            *a = result;
+    case MAPPY_OP_ALU:
+        return run_alu(cpu, bus, step, writes);
+    case MAPPY_OP_INR:
+    case MAPPY_OP_DCR: { /* the low bits name A, B or C */
+        uint8_t *reg = &cpu->reg[step->bytes[0] & 3u];
+        *reg = count(*reg,
+                     mappy_cpu_rows[step->row].mnemonic == MAPPY_OP_DCR,
+                     &cpu->psw);
         break;
     }
+    case MAPPY_OP_INRW:
+    case MAPPY_OP_DCRW:
+        address = working(cpu, byte);
+        status = load(bus, step, address, &value);
+        if (status != MAPPY_CPU_OK)
+            return status;
+        queue(writes, address,
+              count(value,
+                    mappy_cpu_rows[step->row].mnemonic == MAPPY_OP_DCRW,
+                    &cpu->psw));
+        break;
+    case MAPPY_OP_DAA:
+        decimal_adjust(a, &cpu->psw);
+        break;
+    case MAPPY_OP_SHIFT:
+        shift(cpu, byte);
+        break;
     case MAPPY_OP_MVI: /* A is the only register with a row */
         /* Only the first of consecutive MVI A instructions loads. */
         if ((psw & MAPPY_PSW_L1) == 0)
             *a = byte;
         cpu->psw |= MAPPY_PSW_L1;
         break;
-    case MAPPY_OP_MOV_A_PORT: /* on the prefix pages */
+    case MAPPY_OP_MOV_A_PORT:
+        /* The second byte is C1h for port B, C2h for port C. */
+        *a = byte == 0xc1 ?
+            bus->port_in(bus->context, MAPPY_PORT_B, cpu->pa) :
+            bus->port_in(bus->context, MAPPY_PORT_C, cpu->pc_latch);
+        break;
     case MAPPY_OP_MOV_PORT_A:
+        cpu->pa = *a;
         break;
     }
     return MAPPY_CPU_OK;
@@ -278,24 +466,9 @@ MappyCpuStatus mappy_cpu_execute(MappyCpu *cpu, const MappyBus *bus,
 
     /* A skipped instruction is consumed whole and has no other effect. */
     if (!skipped) {
-        switch (mappy_cpu_rows[step->row].page) {
-        case 0x4c:
-            /* The second byte is C1h for port B, C2h for port C. */
-            next.reg[MAPPY_REG_A] = step->bytes[1] == 0xc1 ?
-                bus->port_in(bus->context, MAPPY_PORT_B, cpu->pa) :
-                bus->port_in(bus->context, MAPPY_PORT_C, 0);
-            break;
-        case 0x4d:
-            next.pa = cpu->reg[MAPPY_REG_A];
-            break;
-        default: {
-            MappyCpuStatus status =
-                run_base(&next, bus, step, &writes, cpu->psw);
-            if (status != MAPPY_CPU_OK)
-                return status;
-            break;
-        }
-        }
+        MappyCpuStatus status = run(&next, bus, step, &writes, cpu->psw);
+        if (status != MAPPY_CPU_OK)
+            return status;
     }
 
     for (unsigned i = 0; i < writes.count; ++i) {

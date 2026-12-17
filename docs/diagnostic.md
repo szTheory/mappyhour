@@ -84,9 +84,9 @@ pad buttons and keyboard keys to them.
 ## Instructions
 
 These are the instructions the diagnostic is built from. The core also runs the
-other immediate forms of the arithmetic, logic and compare operations on A. Any
-opcode the core does not implement, including any other second byte after `4C`
-or `4D`, is a guest fault.
+arithmetic, logic, compare, test, 8-bit increment and decrement, decimal
+adjust, rotate and shift instructions. Any opcode the core does not implement, including any
+other second byte after `4C` or `4D`, is a guest fault.
 
 | Bytes | Instruction | States | Effect |
 | --- | --- | --- | --- |

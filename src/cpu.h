@@ -36,7 +36,10 @@ typedef struct {
     uint16_t pc;
     uint16_t sp;
     uint8_t psw;
-    uint8_t pa; /* port A output latch */
+    uint8_t pa; /* port A, B and C output latches */
+    uint8_t pb;
+    uint8_t pc_latch;
+    uint8_t mk; /* interrupt mask register */
 } MappyCpu;
 
 typedef enum {
@@ -65,8 +68,8 @@ typedef struct {
     MappyCpuStatus (*accepts)(void *context, uint16_t address, uint8_t value);
     /* Commits a write that accepts took. */
     void (*write)(void *context, uint16_t address, uint8_t value);
-    /* Returns the pin value of a port. latch is the port's output latch, or
-     * zero for a port without one. */
+    /* Returns the pin value of a port. latch is port C's output latch for
+     * port C, and port A's for ports A and B: what B reads depends on it. */
     uint8_t (*port_in)(void *context, MappyCpuPort port, uint8_t latch);
 } MappyBus;
 
@@ -87,8 +90,9 @@ typedef struct {
     uint16_t address; /* where a failed step failed */
 } MappyCpuStep;
 
-/* cpu must be non-null. Registers, flags, PC and SP become zero and the port A
- * latch FFh, which is a MappyHour choice: no key column selected. */
+/* cpu must be non-null. Registers, flags, PC, SP and the port B and C latches
+ * become zero. MK becomes FFh, every interrupt masked, which is assumed. The
+ * port A latch becomes FFh, a MappyHour choice: no key column selected. */
 void mappy_cpu_reset(MappyCpu *cpu);
 
 /* Fetch and identify the instruction at PC. cpu, bus, bus->read and step must

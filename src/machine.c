@@ -154,6 +154,8 @@ static void bus_write(void *context, uint16_t address, uint8_t value)
 static uint8_t bus_port_in(void *context, MappyCpuPort port, uint8_t latch)
 {
     const MappyMachine *machine = ((const Bus *)context)->machine;
+    if (port == MAPPY_PORT_A)
+        return latch; /* an output port reads back what it drives */
     return port == MAPPY_PORT_B ? read_port_b(machine, latch)
                                 : read_port_c(machine);
 }
