@@ -4,6 +4,7 @@
 #include "checkpoint.h"
 
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -415,6 +416,102 @@ static void check_video_registers(void)
     assert(machine.counters.video_register_writes == 0);
 }
 
+static void check_vblank_timing(void)
+{
+    assert(mappy_vblank(0) && mappy_vblank(2802));
+    assert(!mappy_vblank(2803) && !mappy_vblank(33376));
+    assert(mappy_vblank(33377));
+    /* Every frame target falls just before the next vblank. */
+    const uint64_t period =
+        (uint64_t)MAPPY_STATE_HZ * MAPPY_FRAME_RATE_DENOMINATOR;
+    for (uint64_t k = 1; k < 1000; ++k) {
+        uint64_t target = k * period / MAPPY_FRAME_RATE_NUMERATOR;
+        assert(!mappy_vblank(target) && mappy_vblank(target + 1));
+    }
+    for (uint64_t i = 0; i < 100000; ++i) {
+        uint64_t late = UINT64_MAX - i;
+        assert(mappy_vblank(late) == mappy_vblank(late % period));
+    }
+}
+
+static void run_frames(MappyMachine *machine, uint32_t buttons, int count)
+{
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    for (int i = 0; i < count; ++i) {
+        size_t samples = 0;
+        MappyRun run = mappy_run_frame(machine, buttons, audio,
+                                       MAPPY_AUDIO_MAX_SAMPLES, &samples);
+        assert(run.reason == MAPPY_STOP_BUDGET);
+    }
+}
+
+/* Both edges interrupt: the one that starts the first frame's picture and then
+ * two for every later frame. */
+static void check_vblank_interrupts(void)
+{
+    static MappyMachine machine;
+    load(&machine, stand_in_firmware, stand_in_cart);
+    assert(machine.cpu.lines & MAPPY_LINE_INT2);
+    assert(!(machine.cpu.requests & MAPPY_IRQ_INT2));
+    for (int frame = 1; frame <= 120; ++frame) {
+        run_frames(&machine, 0, 1);
+        assert(machine.counters.vblank_irqs == (uint64_t)frame * 2 - 1);
+    }
+    assert(machine.ram[1] == 239);
+}
+
+/* Run to a guest time in calls of at most chunk states. */
+static void run_to(MappyMachine *machine, uint64_t target, uint32_t chunk)
+{
+    uint64_t before;
+    do {
+        before = machine->cycles;
+        uint64_t left = target - before;
+        MappyRun run =
+            mappy_run(machine, left < chunk ? (uint32_t)left : chunk);
+        assert(run.reason == MAPPY_STOP_BUDGET);
+    } while (machine->cycles != before);
+}
+
+static void assert_same_guest(const MappyMachine *a, const MappyMachine *b)
+{
+    /* MappyCpu has no padding up to its last member. */
+    assert(memcmp(&a->cpu, &b->cpu, offsetof(MappyCpu, halted) + 1) == 0);
+    assert(memcmp(a->ram, b->ram, sizeof(a->ram)) == 0);
+    assert(memcmp(a->video, b->video, sizeof(a->video)) == 0);
+    assert(a->cycles == b->cycles);
+    assert(memcmp(&a->counters, &b->counters, sizeof(a->counters)) == 0);
+}
+
+/* Splitting a run changes nothing, and a replay is equal. */
+static void check_split_runs(void)
+{
+    static const uint32_t chunks[] = {UINT32_MAX, 64, 97, 2803, 33377};
+    static MappyMachine whole, split;
+    load(&whole, stand_in_firmware, stand_in_cart);
+    run_to(&whole, 200000, UINT32_MAX);
+    assert(whole.counters.vblank_irqs == 11);
+    for (size_t i = 0; i < sizeof(chunks) / sizeof(chunks[0]); ++i) {
+        load(&split, stand_in_firmware, stand_in_cart);
+        run_to(&split, 200000, chunks[i]);
+        assert_same_guest(&whole, &split);
+    }
+}
+
+static void check_diagnostic_has_no_vblank(void)
+{
+    static uint8_t image[MAPPY_IMAGE_SIZE] = {
+        'M', 'H', 'D', 'G', 1, 1, 0, 0,
+        0x54, 0x00, 0x80 /* JMP to itself */
+    };
+    static MappyMachine machine;
+    assert(mappy_load(&machine, image, sizeof(image)) == MAPPY_LOAD_OK);
+    run_frames(&machine, 0, 3);
+    assert(!(machine.cpu.lines & MAPPY_LINE_INT2));
+    assert(!(machine.cpu.requests & MAPPY_IRQ_INT2));
+    assert(machine.counters.vblank_irqs == 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3)
@@ -436,5 +533,9 @@ int main(int argc, char **argv)
     check_port_modes();
     check_per();
     check_video_registers();
+    check_vblank_timing();
+    check_vblank_interrupts();
+    check_split_runs();
+    check_diagnostic_has_no_vblank();
     return 0;
 }

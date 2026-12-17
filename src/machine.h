@@ -124,6 +124,7 @@ typedef struct {
     uint64_t port_modes;        /* MB left FFh, or PC3, 5 or 6 left port mode */
     uint64_t per;               /* PER executed */
     uint64_t video_register_writes; /* bytes written to 3400h-3403h */
+    uint64_t vblank_irqs; /* interrupts taken to 0020h */
 } MappyCounters;
 
 typedef struct {
@@ -162,6 +163,9 @@ MappyLoad mappy_load_retail(MappyMachine *machine,
                             const uint8_t *firmware, size_t firmware_size,
                             const uint8_t *chr, size_t chr_size,
                             const uint8_t *cart, size_t cart_size);
+
+/* Whether the retail board is in vertical blanking at a guest time. */
+int mappy_vblank(uint64_t cycles);
 
 /* Run complete instructions within the supplied CPU cycle budget. Guest
  * faults retain their first PC, cycle counter and access until reload. The

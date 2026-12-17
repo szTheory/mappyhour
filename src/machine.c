@@ -83,6 +83,12 @@ MappyLoad mappy_load_retail(MappyMachine *machine,
     return MAPPY_LOAD_OK;
 }
 
+int mappy_vblank(uint64_t cycles)
+{
+    (void)cycles;
+    return 0;
+}
+
 static MappyRun guest_fault(MappyMachine *machine, MappyStop reason,
                             uint16_t opcode, uint16_t address)
 {

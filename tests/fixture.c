@@ -226,11 +226,42 @@ static void diagnostic_program(Program *program, int audible, Trap kind)
     emit2(program, (uint8_t)(loop & 0xff), (uint8_t)(loop >> 8));
 }
 
+/* The stand-in's vblank handler, at 0020h: count in RAM, take the other edge
+ * of INT2 and return. */
+static void vblank_handler(Program *program)
+{
+    emit2(program, 0x48, 0x0e);     /* PUSH V */
+    emit2(program, 0x48, 0x2e);     /* PUSH D */
+    lxi_d(program, MAPPY_RAM_BASE + 1);
+    emit(program, 0x2a);            /* LDAX D */
+    emit2(program, 0x46, 0x01);     /* ADI A,01h */
+    emit(program, 0x3a);            /* STAX D */
+    emit2(program, 0x48, 0x2f);     /* POP D */
+    emit2(program, 0x48, 0x0f);     /* POP V */
+    emit(program, 0x64);            /* XRI MK,20h: the ES bit */
+    emit2(program, 0x93, 0x20);
+    emit2(program, 0x48, 0x20);     /* EI */
+    emit(program, 0x62);            /* RETI */
+}
+
 /* Stand-in firmware, authored here: it sets SP and two video registers, leaves
- * a marker in RAM, raises PC3 and enters a cartridge whose first byte is
- * 'H'. */
+ * a marker in RAM, raises PC3, takes the falling edge of INT2 and enters a
+ * cartridge whose first byte is 'H'. */
 static void firmware_program(Program *program)
 {
+    static const size_t unused[] = {0x04, 0x08, 0x10, 0x40};
+    enum { HANDLER = 0x20, MAIN = 0x50 };
+
+    jmp(program, MAIN);
+    for (size_t i = 0; i < sizeof(unused) / sizeof(unused[0]); ++i) {
+        program->at = unused[i];
+        emit(program, 0x62);        /* RETI */
+    }
+    program->at = HANDLER;
+    vblank_handler(program);
+    assert(program->at <= 0x40);
+
+    program->at = MAIN;
     emit(program, 0x04);            /* LXI SP,FFE0h */
     emit2(program, 0xe0, 0xff);
     lxi_d(program, 0x3400);
@@ -243,6 +274,9 @@ static void firmware_program(Program *program)
     emit2(program, 0x4d, 0xc5);     /* MOV MC,A */
     emit(program, 0x64);            /* ORI PC,08h */
     emit2(program, 0x9a, 0x08);
+    emit2(program, 0x69, 0xd7);     /* MVI A,D7h: INT2 alone, falling edge */
+    emit2(program, 0x4d, 0xc3);     /* MOV MK,A */
+    emit2(program, 0x48, 0x20);     /* EI */
     lxi_d(program, MAPPY_CART_BASE);
     emit(program, 0x2a);            /* LDAX D */
     emit2(program, 0x77, 0x48);     /* EQI A,'H': skip the spin if equal */
