@@ -150,7 +150,7 @@ done
 cc_strict -fPIC -shared -fvisibility=hidden \
     src/libretro.c src/machine.c src/sound.c src/video.c \
     -o "$task_dir/mappyhour_libretro.so"
-cc_strict tests/libretro_smoke.c -o "$task_dir/libretro-smoke"
+cc_strict tests/libretro_smoke.c -o "$task_dir/libretro-smoke" -ldl
 "$task_dir/libretro-smoke" "$task_dir/mappyhour_libretro.so" \
     "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
     src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd" \
@@ -160,7 +160,7 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     src/libretro.c src/machine.c src/sound.c src/video.c \
     -o "$task_dir/mappyhour_libretro-sanitized.so"
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
-    tests/libretro_smoke.c -o "$task_dir/libretro-smoke-sanitized"
+    tests/libretro_smoke.c -o "$task_dir/libretro-smoke-sanitized" -ldl
 "$task_dir/libretro-smoke-sanitized" \
     "$task_dir/mappyhour_libretro-sanitized.so" \
     "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \

@@ -5,8 +5,15 @@ A new emulator project for Epoch's Super Cassette Vision.
 See the [maintainer workflow](docs/maintainer-workflow.md) for the source gate.
 
 The [authored Epoch diagnostic](docs/diagnostic.md) exercises a bounded,
-firmware-independent guest path. Run `tools/check.sh` with Clang or GCC
-and the AddressSanitizer and UndefinedBehaviorSanitizer runtimes.
+firmware-independent guest path. It is interactive: its picture follows the
+controllers and keypad, and holding player 1 trigger 1 plays a tone.
+
+Run the source gate with `tools/check.sh`. It needs:
+
+- Clang or GCC with the AddressSanitizer and UndefinedBehaviorSanitizer
+  runtimes; GCC must also support `-fanalyzer`
+- Python 3.9 or newer, Perl and `shasum`
+- a full Git checkout, not a shallow clone
 
 libfuturo has no Super Cassette Vision profile yet; the
 [native contract check](docs/native-contract.md) records the gap.
