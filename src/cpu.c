@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* uPD7801 decode and execute over the rows of cpu_table.h.
  *
- * Modelled: the listed instructions, the skip flag, the MVI A string effect and
+ * Modelled: the listed instructions, the skip flag, the two string effects and
  * each instruction's state count. A skipped instruction is read whole and costs
  * its fetch only.
  *
@@ -379,6 +379,11 @@ static void shift(MappyCpu *cpu, uint8_t opcode)
 }
 
 /* The pair the rp field names: SP, BC, DE or HL. */
+static uint16_t register_pair(const MappyCpu *cpu, unsigned rp)
+{
+    return rp == 0 ? cpu->sp : pair(cpu, 2 * rp);
+}
+
 static void set_register_pair(MappyCpu *cpu, unsigned rp, uint16_t value)
 {
     if (rp == 0) {
@@ -419,38 +424,251 @@ static MappyCpuStatus pop(MappyCpu *cpu, const MappyBus *bus,
     return status;
 }
 
+/* The string flag an instruction leaves alone: L1 for MVI A, L0 for MVI L and
+ * LXI H. Fetching anything else clears both, skipped or not. */
+static uint8_t string_flags_kept(uint16_t opcode)
+{
+    if (opcode == 0x69)
+        return MAPPY_PSW_L1;
+    if (opcode == 0x6f || opcode == 0x34)
+        return MAPPY_PSW_L0;
+    return 0; /* every other instruction ends both strings */
+}
+
+/* One BLOCK step: a byte from (HL) to (DE). The instruction runs again until
+ * C borrows. No flag changes. */
+static MappyCpuStatus block(MappyCpu *cpu, const MappyBus *bus,
+                            MappyCpuStep *step, Writes *writes)
+{
+    uint8_t value = 0;
+    MappyCpuStatus status = load(bus, step, pair(cpu, MAPPY_REG_H), &value);
+    if (status != MAPPY_CPU_OK)
+        return status;
+    uint16_t to = pair(cpu, MAPPY_REG_D);
+    queue(writes, to, value);
+    set_register_pair(cpu, 2, (uint16_t)(to + 1));
+    set_register_pair(cpu, 3, (uint16_t)(pair(cpu, MAPPY_REG_H) + 1));
+    if (cpu->reg[MAPPY_REG_C]-- != 0)
+        cpu->pc = (uint16_t)(cpu->pc - step->length);
+    return MAPPY_CPU_OK;
+}
+
+/* RLD and RRD turn the three nibbles of A's low half and (HL). */
+static MappyCpuStatus digit(MappyCpu *cpu, const MappyBus *bus,
+                            MappyCpuStep *step, Writes *writes)
+{
+    uint16_t address = pair(cpu, MAPPY_REG_H);
+    uint8_t memory = 0;
+    MappyCpuStatus status = load(bus, step, address, &memory);
+    if (status != MAPPY_CPU_OK)
+        return status;
+    unsigned a = cpu->reg[MAPPY_REG_A];
+    unsigned m = memory;
+    unsigned right = step->bytes[1] & 1u;
+    queue(writes, address,
+          (uint8_t)(right ? a << 4 | m >> 4 : m << 4 | (a & 15u)));
+    cpu->reg[MAPPY_REG_A] =
+        (uint8_t)((a & 0xf0u) | (right ? m & 15u : m >> 4));
+    return MAPPY_CPU_OK;
+}
+
+/* Calls and returns. PC already points after the instruction. */
+static MappyCpuStatus transfer(MappyCpu *cpu, const MappyBus *bus,
+                               MappyCpuStep *step, Writes *writes,
+                               uint16_t word)
+{
+    uint8_t opcode = step->bytes[0];
+    uint16_t target = 0;
+    MappyCpuStatus status = MAPPY_CPU_OK;
+
+    switch (mappy_cpu_rows[step->row].mnemonic) {
+    case MAPPY_OP_CALL:
+        target = word;
+        break;
+    case MAPPY_OP_CALB:
+        target = pair(cpu, MAPPY_REG_B);
+        break;
+    case MAPPY_OP_CALF: /* 0800h to 0FFFh */
+        target = (uint16_t)(0x0800u | (opcode & 7u) << 8 | step->bytes[1]);
+        break;
+    case MAPPY_OP_CALT: /* the table of words at 0080h */
+        status = load_word(bus, step,
+                           (uint16_t)(0x0080u + 2u * (opcode & 0x3fu)),
+                           &target);
+        break;
+    default: /* RET and RETS */
+        status = pop(cpu, bus, step, &cpu->pc);
+        if (mappy_cpu_rows[step->row].mnemonic == MAPPY_OP_RETS)
+            cpu->psw |= MAPPY_PSW_SK;
+        return status;
+    }
+    if (status != MAPPY_CPU_OK)
+        return status;
+    push(cpu, writes, cpu->pc);
+    cpu->pc = target;
+    return MAPPY_CPU_OK;
+}
+
+/* Moves to and from the address in bytes 2 and 3. */
+static MappyCpuStatus move_direct(MappyCpu *cpu, const MappyBus *bus,
+                                  MappyCpuStep *step, Writes *writes)
+{
+    uint16_t address = (uint16_t)((uint32_t)step->bytes[2] |
+                                  (uint32_t)step->bytes[3] << 8);
+    unsigned r = step->bytes[1] & 7u;
+    unsigned rp = step->bytes[1] >> 4;
+    uint16_t value = 0;
+    MappyCpuStatus status;
+
+    switch (mappy_cpu_rows[step->row].mnemonic) {
+    case MAPPY_OP_MOV_R_WORD:
+        return load(bus, step, address, &cpu->reg[r]);
+    case MAPPY_OP_MOV_WORD_R:
+        queue(writes, address, cpu->reg[r]);
+        break;
+    case MAPPY_OP_LOAD_PAIR:
+        status = load_word(bus, step, address, &value);
+        if (status != MAPPY_CPU_OK)
+            return status;
+        set_register_pair(cpu, rp, value);
+        break;
+    default: /* STORE_PAIR, low byte first */
+        value = register_pair(cpu, rp);
+        queue(writes, address, (uint8_t)value);
+        queue(writes, (uint16_t)(address + 1), (uint8_t)(value >> 8));
+        break;
+    }
+    return MAPPY_CPU_OK;
+}
+
+static void exchange(MappyCpu *cpu, unsigned first, unsigned last)
+{
+    for (unsigned i = first; i <= last; ++i) {
+        uint8_t held = cpu->reg[i];
+        cpu->reg[i] = cpu->alt[i];
+        cpu->alt[i] = held;
+    }
+}
+
 /* The effects on a working copy of the state. Writes are only queued. */
 static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
-                          MappyCpuStep *step, Writes *writes, uint8_t psw)
+                          MappyCpuStep *step, Writes *writes)
 {
     uint8_t *a = &cpu->reg[MAPPY_REG_A];
     uint8_t byte = step->bytes[1];
     uint16_t word = (uint16_t)((uint32_t)step->bytes[1] |
                                (uint32_t)step->bytes[2] << 8);
     uint8_t value = 0;
+    uint16_t held = 0;
     uint16_t address;
     MappyCpuStatus status;
+    /* The byte that selects a register, pair, mode or bit. */
+    uint8_t opcode = step->bytes[mappy_cpu_rows[step->row].page != 0];
 
     switch (mappy_cpu_rows[step->row].mnemonic) {
     case MAPPY_OP_NOP:
         break;
-    case MAPPY_OP_LXI:
-        set_register_pair(cpu, step->bytes[0] >> 4, word);
+    case MAPPY_OP_LXI: /* LXI H is in the string of MVI L */
+        if (opcode == 0x34) {
+            if ((cpu->psw & MAPPY_PSW_L0) == 0)
+                set_register_pair(cpu, 3, word);
+            cpu->psw |= MAPPY_PSW_L0;
+        } else {
+            set_register_pair(cpu, opcode >> 4, word);
+        }
         break;
-    case MAPPY_OP_CALL:
-        push(cpu, writes, cpu->pc);
-        cpu->pc = word;
+    case MAPPY_OP_INX:
+    case MAPPY_OP_DCX:
+        held = register_pair(cpu, opcode >> 4);
+        held = (uint16_t)(mappy_cpu_rows[step->row].mnemonic == MAPPY_OP_DCX ?
+                          held - 1 : held + 1);
+        set_register_pair(cpu, opcode >> 4, held);
         break;
-    case MAPPY_OP_RET:
-        return pop(cpu, bus, step, &cpu->pc);
+    case MAPPY_OP_EX: /* V and A */
+        exchange(cpu, MAPPY_REG_V, MAPPY_REG_A);
+        break;
+    case MAPPY_OP_EXX: /* BC, DE and HL */
+        exchange(cpu, MAPPY_REG_B, MAPPY_REG_L);
+        break;
+    case MAPPY_OP_MOV_A_R:
+        *a = cpu->reg[opcode & 7u];
+        break;
+    case MAPPY_OP_MOV_R_A:
+        cpu->reg[opcode & 7u] = *a;
+        break;
+    case MAPPY_OP_MOV_R_WORD:
+    case MAPPY_OP_MOV_WORD_R:
+    case MAPPY_OP_LOAD_PAIR:
+    case MAPPY_OP_STORE_PAIR:
+        return move_direct(cpu, bus, step, writes);
+    case MAPPY_OP_MVIW:
+        queue(writes, working(cpu, byte), step->bytes[2]);
+        break;
+    case MAPPY_OP_LDAW:
+        return load(bus, step, working(cpu, byte), a);
+    case MAPPY_OP_STAW:
+        queue(writes, working(cpu, byte), *a);
+        break;
     case MAPPY_OP_LDAX:
-        return load(bus, step, pair(cpu, MAPPY_REG_D), a);
+        return load(bus, step, rpa_address(cpu, opcode & 7u), a);
     case MAPPY_OP_STAX:
-        queue(writes, pair(cpu, MAPPY_REG_D), *a);
+        queue(writes, rpa_address(cpu, opcode & 7u), *a);
         break;
     case MAPPY_OP_MVIX:
-        queue(writes, pair(cpu, MAPPY_REG_D), byte);
+        queue(writes, rpa_address(cpu, opcode & 7u), byte);
         break;
+    case MAPPY_OP_BLOCK:
+        return block(cpu, bus, step, writes);
+    case MAPPY_OP_TABLE: /* C and B from the words A bytes past PC+2 */
+        status = load_word(bus, step, (uint16_t)(cpu->pc + 1 + *a), &held);
+        if (status != MAPPY_CPU_OK)
+            return status;
+        set_register_pair(cpu, 1, held);
+        break;
+    case MAPPY_OP_CALL:
+    case MAPPY_OP_CALB:
+    case MAPPY_OP_CALF:
+    case MAPPY_OP_CALT:
+    case MAPPY_OP_RET:
+    case MAPPY_OP_RETS:
+        return transfer(cpu, bus, step, writes, word);
+    case MAPPY_OP_JB:
+        cpu->pc = pair(cpu, MAPPY_REG_B);
+        break;
+    case MAPPY_OP_JR: /* a signed 6-bit distance in the opcode */
+        cpu->pc = (uint16_t)(cpu->pc + (opcode & 0x1fu) - (opcode & 0x20u));
+        break;
+    case MAPPY_OP_JRE: /* 4Fh goes back 256 bytes less the operand */
+        cpu->pc = (uint16_t)(cpu->pc + byte - (opcode & 1u ? 256 : 0));
+        break;
+    case MAPPY_OP_PUSH:
+        push(cpu, writes, pair(cpu, 2u * (opcode >> 4)));
+        break;
+    case MAPPY_OP_POP:
+        status = pop(cpu, bus, step, &held);
+        if (status != MAPPY_CPU_OK)
+            return status;
+        cpu->reg[2u * (opcode >> 4)] = (uint8_t)(held >> 8);
+        cpu->reg[2u * (opcode >> 4) + 1] = (uint8_t)held;
+        break;
+    case MAPPY_OP_CARRY:
+        set_flag(&cpu->psw, MAPPY_PSW_CY, opcode & 1);
+        break;
+    case MAPPY_OP_SKIP_FLAG: { /* 0Ah CY, 0Ch Z; bit 4 wants it clear */
+        uint8_t flag = opcode & 2u ? MAPPY_PSW_CY : MAPPY_PSW_Z;
+        if (((cpu->psw & flag) != 0) == ((opcode & 0x10u) == 0))
+            cpu->psw |= MAPPY_PSW_SK;
+        break;
+    }
+    case MAPPY_OP_BIT:
+        status = load(bus, step, working(cpu, byte), &value);
+        if (status != MAPPY_CPU_OK)
+            return status;
+        if (value >> (opcode & 7u) & 1u)
+            cpu->psw |= MAPPY_PSW_SK;
+        break;
+    case MAPPY_OP_DIGIT:
+        return digit(cpu, bus, step, writes);
     case MAPPY_OP_JMP:
         cpu->pc = word;
         break;
@@ -481,12 +699,14 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
     case MAPPY_OP_SHIFT:
         shift(cpu, byte);
         break;
-    case MAPPY_OP_MVI: /* A is the only register with a row */
-        /* Only the first of consecutive MVI A instructions loads. */
-        if ((psw & MAPPY_PSW_L1) == 0)
-            *a = byte;
-        cpu->psw |= MAPPY_PSW_L1;
+    case MAPPY_OP_MVI: {
+        /* Only the first of a string loads: MVI A under L1, MVI L under L0. */
+        uint8_t string = string_flags_kept(step->opcode);
+        if ((cpu->psw & string) == 0)
+            cpu->reg[opcode & 7u] = byte;
+        cpu->psw |= string;
         break;
+    }
     case MAPPY_OP_MOV_A_PORT:
         /* The second byte is C1h for port B, C2h for port C. */
         *a = byte == 0xc1 ?
@@ -508,11 +728,13 @@ MappyCpuStatus mappy_cpu_execute(MappyCpu *cpu, const MappyBus *bus,
     int skipped = (cpu->psw & MAPPY_PSW_SK) != 0;
 
     next.pc = (uint16_t)(cpu->pc + step->length);
-    next.psw &= (uint8_t)~(MAPPY_PSW_SK | MAPPY_PSW_L1 | MAPPY_PSW_L0);
+    unsigned ended = (MAPPY_PSW_L1 | MAPPY_PSW_L0) &
+                     ~(unsigned)string_flags_kept(step->opcode);
+    next.psw &= (uint8_t)~(MAPPY_PSW_SK | ended);
 
     /* A skipped instruction is consumed whole and has no other effect. */
     if (!skipped) {
-        MappyCpuStatus status = run(&next, bus, step, &writes, cpu->psw);
+        MappyCpuStatus status = run(&next, bus, step, &writes);
         if (status != MAPPY_CPU_OK)
             return status;
     }

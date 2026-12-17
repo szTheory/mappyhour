@@ -1767,6 +1767,7 @@ static void check_rows(void)
 int main(void)
 {
     check_vectors();
+    check_rows(); /* only the vectors count as tests of a row */
     check_port_arguments();
     check_alu();
     check_forms();
@@ -1785,7 +1786,6 @@ int main(void)
     check_refused_write();
     check_refused_stack();
     check_sweep();
-    check_rows();
     printf("cpu ok rows=%u vectors=%u\n", (unsigned)MAPPY_CPU_ROW_COUNT,
            vectors);
     return 0;

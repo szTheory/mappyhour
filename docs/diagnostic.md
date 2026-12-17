@@ -5,10 +5,11 @@ cartridge at `0x8000`. The machine has a 4 MHz crystal and counts instruction
 costs in states of two crystal periods: 2,000,000 states per second
 ([NEC catalog](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/nec/_dataBooks/1984_NEC_Microcomputer_Catalog.pdf),
 pp. 4-11 and 4-13). Every cycle count here is a state count. A successful load
-copies the 8 KiB cartridge payload, clears video RAM and the implemented CPU
+copies the 8 KiB cartridge payload, clears video RAM, internal RAM and the CPU
 registers, and resets the cycle counter. The preview runs a small uPD7801G
 instruction subset. Stock firmware startup, interrupts, and addresses outside
-the implemented cartridge, video, sound and port accesses remain outside this mode.
+the implemented cartridge, video, internal RAM, sound and port accesses remain
+outside this mode.
 
 The guest loads DE with `0x2000`, loads A with `0x5a`, and stores A to the first
 mapped video RAM byte. The store completes at cycle 24 and the guest then loops.

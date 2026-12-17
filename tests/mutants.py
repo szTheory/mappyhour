@@ -32,6 +32,10 @@ MUTANTS = [
      "next.pc = (uint16_t)(cpu->pc + step->length);",
      "next.pc = (uint16_t)(cpu->pc + step->length - skipped);",
      "Assertion"),
+    ("string chain not cleared by another instruction", "src/cpu.c",
+     "return 0; /* every other instruction ends both strings */",
+     "return MAPPY_PSW_L1 | MAPPY_PSW_L0;",
+     "Assertion"),
 ]
 
 

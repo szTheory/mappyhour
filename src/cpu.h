@@ -33,6 +33,8 @@ enum {
 /* The whole CPU state. It holds no pointers, so a copy is independent. */
 typedef struct {
     uint8_t reg[MAPPY_REG_COUNT];
+    /* The alternate set that EX and EXX swap with, indexed like reg. */
+    uint8_t alt[MAPPY_REG_COUNT];
     uint16_t pc;
     uint16_t sp;
     uint8_t psw;
@@ -90,8 +92,8 @@ typedef struct {
     uint16_t address; /* where a failed step failed */
 } MappyCpuStep;
 
-/* cpu must be non-null. Registers, flags, PC, SP and the port B and C latches
- * become zero. MK becomes FFh, every interrupt masked, which is assumed. The
+/* cpu must be non-null. Both register sets, flags, PC, SP and the port B and C
+ * latches become zero. MK becomes FFh, every interrupt masked, which is assumed. The
  * port A latch becomes FFh, a MappyHour choice: no key column selected. */
 void mappy_cpu_reset(MappyCpu *cpu);
 
