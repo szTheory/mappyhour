@@ -77,7 +77,8 @@ Each of the two controllers has four directions and two triggers. The console
 has the keypad digits 0 to 9, CL, EN and pause. The library takes them as one
 bit mask per frame (`MAPPY_INPUT_*` in `src/machine.h`), 25 bits in total,
 held for the whole frame. Unknown bits are refused without
-advancing the machine. No host keys are assigned yet.
+advancing the machine. The [libretro adapter](libretro.md#controls) assigns
+pad buttons and keyboard keys to them.
 
 ## Instructions
 
@@ -156,9 +157,10 @@ and output filtering.
 
 ## Evidence
 
-All evidence is replay evidence: `tools/check.sh` feeds input masks to the
-machine and inspects guest state, pixels and samples. No observed play, host
-frontend or physical hardware is claimed.
+The evidence for the machine is replay evidence: `tools/check.sh` feeds input
+masks to it and inspects guest state, pixels and samples. The
+[libretro adapter](libretro.md#evidence) is checked by a test host in the same
+gate. No observed play, frontend launch or physical hardware is claimed.
 
 The gate replays the cue against the `nosound` fixture variant, in which the
 five writes to `3600h` are replaced by NOPs: the screen still responds and every
