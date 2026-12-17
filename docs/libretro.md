@@ -96,7 +96,8 @@ and one scripted launch in a real RetroArch, recorded under
 as a frontend would, and runs them once plainly and once under
 AddressSanitizer and UndefinedBehaviorSanitizer. The host checks each pad and
 keyboard binding against the presented pixels, the selector and its messages,
-the audio, load refusals, guest stops, unsupported video and reset.
+the audio and its exact sample total over 600 frames, load refusals, guest
+stops, unsupported video, that both keep a picture already drawn, and reset.
 
 It also loads 256 cases of random content and feeds random input from a fixed
 seed. This is a bounded, repeatable run. Coverage-guided fuzzing is deferred.
@@ -106,14 +107,20 @@ seed. This is a bounded, repeatable run. Coverage-guided fuzzing is deferred.
 Dated 2026-12-16. One archive of the unpublished `0.1.0-preview`, built and
 launched in containers. Nothing was pushed, tagged or released.
 
+This record replaces the one for revision `7da8675`, after fixes from code
+review. Rerun on the revision below: the fresh-clone gate, the Linux GCC gate,
+the package build with its smoke test, and all seven RetroArch cases, reusing
+the two existing build and frontend images. Not rerun: the manual mutation of
+the RetroArch check's expected cell.
+
 ### Artifact
 
-- Tested revision: `7da8675f5ece75c4efe76c52b66d788e2e3916bc`
+- Tested revision: `c8dc91a92f05b68830dd092f0a8eab6b57d33f62`
 - Archive: `mappyhour-0.1.0-preview-linux-x86_64.tar.gz`
 - Archive SHA-256:
-  `7eb58075094a2c7bf1098ebee899e303fa2cc81dc6fefe6201e2a9336a7b505b`
+  `9e15585c453d1d239c9f68b0e8fe209967a0e7e051108fa2527a70d3cecd4916`
 - Module SHA-256:
-  `4a109a144f051b32ef5ca66ed0d92d3b632b71f036910af249b3273dac5dbe89`
+  `248a4cb8c9f6844a91e6254fbceff6e6cedbe617074126281e03a8d0ad081d55`
 - Build image:
   `ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb`
   (22.04)
@@ -130,7 +137,7 @@ launched in containers. Nothing was pushed, tagged or released.
 - Linux GCC gate: passed, image
   `ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a`
   (24.04), x86-64 (emulated), `gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`,
-  revision `7da8675f5ece75c4efe76c52b66d788e2e3916bc`. This was a container run,
+  revision `c8dc91a92f05b68830dd092f0a8eab6b57d33f62`. This was a container run,
   not CI.
 - GitHub Actions act: not used. The phase changes nothing under `.github/`, the
   one CI job only checks out full history and runs `tools/check.sh`, and no
@@ -149,7 +156,7 @@ launched in containers. Nothing was pushed, tagged or released.
 
 | Case | What it did | Outcome |
 | --- | --- | --- |
-| pad | Held B through the remote pad | passed: trigger cell and sound marker lit, audio peak 9387 |
+| pad | Held B through the remote pad | passed: trigger cell and sound marker lit, audio peak 9400 |
 | idle | No input | passed: cells stayed grey, every sample zero |
 | selector | R, then held X | passed: key 2 and last-key cells lit, frontend logged `Keypad: 2` |
 | keyboard | Held keypad 5 on the X keyboard, remote pad off | passed: key 5 cell lit |
