@@ -174,7 +174,9 @@ def play_fails(run):
         return "play-too-short"
     if run["still_max"] >= FREEZE_FRAMES:
         return "freeze"
-    # The machine takes every sound byte silently.
+    # The machine takes every sound byte silently, so this holds by
+    # construction today and is no evidence about the guest. It is a guard for
+    # when sound is modelled.
     return "not-silent" if run["nonzero_samples"] else None
 
 
