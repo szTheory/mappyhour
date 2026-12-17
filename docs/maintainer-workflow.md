@@ -81,6 +81,41 @@ Its limits:
   the repository needs this rule revisited.
 - Hooks can be bypassed.
 
+## Private boot
+
+`python3 -I tools/private-boot.py` builds a headless host and boots the files in
+`.local/owner/` for 600 frames: `roms/scv/upd7801g.s01`, optionally
+`roms/scv/epochtv.chr.s02`, and exactly one file in `cart/`. `--root` names
+another directory than `.local`. It prints fixed names and integers only and
+writes nothing under the root. What it assumes is in
+[the retail profile](retail.md).
+
+| Last line | Meaning | Exit |
+| --- | --- | --- |
+| `PASS` | the cartridge was entered, vblank interrupts kept arriving and no sound command stalled | 0 |
+| `SKIPPED reason=` | `no-files` or `cartridge-count`: nothing was run | 0 |
+| `FAIL reason=` | `wrong-size`, `guest-stop`, `not-entered`, `no-vblank`, `vblank-stopped` or `sound-stalled` | 1 |
+| `ERROR reason=` | `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
+
+SKIPPED is not a pass. A PASS says that the guest kept running, not that the
+picture or the sound is right.
+
+## GCC gate
+
+CI builds with GCC, which finds things Apple clang accepts. On a Mac, run the
+gate under GCC before opening a pull request, on a fresh clone so that no
+private file enters the container:
+
+    dir=$(mktemp -d) && git clone -q --no-hardlinks . "$dir/w"
+    perl tools/deadline.pl 1800 docker run --rm --pull never --network none \
+        --name mappyhour-gcc-check -v "$dir/w:/w" -w /w \
+        catthehacker/ubuntu:act-24.04 sh -c \
+        'git config --global --add safe.directory /w && cc --version && tools/check.sh'
+    rm -rf -- "$dir"
+
+`cc --version` must name GCC, or the run proves nothing. `--pull never` needs
+the image to be present already.
+
 ## During and after every CI or release run
 
 - Review available queue, job and step timings and failure logs while the run

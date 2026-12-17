@@ -100,15 +100,15 @@ The diagnostic profile enters the cartridge at `8000`. No firmware is mapped.
 Everything else is unmapped, the interrupt vectors, the CALT table at `0080` and
 the CALF area at `0800` included.
 
-## Interrupts not driven
+## Interrupts driven
 
 The core takes all five sources, and the timer (INTT) and SOFTI work within it.
-The machine drives none of the pins INT0, INT1, INT2 and INTS. Vertical blanking
-and the sound handshake are not wired; vertical blanking is planned for the
-first private boot.
+The MHDG profile drives none of the pins INT0, INT1, INT2 and INTS. The retail
+profile drives INT2 from vertical blanking and INT1 from the sound handshake;
+[the retail profile](retail.md) records both, its memory map and port C.
 
 ## Omissions
 
 Port E and the serial interface are not implemented. MB is stored and has no
-effect, and of MC only bit 4 (the timer output) has one. The WAIT and HOLD
-signals and bus timing within an instruction are not modelled.
+effect. On the MHDG profile only bit 4 of MC (the timer output) has one. The
+WAIT and HOLD signals and bus timing within an instruction are not modelled.
