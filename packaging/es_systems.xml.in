@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<systemList>
+  <system>
+    <name>mappyhour-preview</name>
+    <fullname>MappyHour Preview</fullname>
+    <path>%ROMPATH%/mappyhour-preview</path>
+    <extension>.mhd</extension>
+    <command>%EMULATOR_RETROARCH% -L "@CORE_PATH@" %ROM%</command>
+  </system>
+</systemList>

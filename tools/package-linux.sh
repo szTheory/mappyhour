@@ -10,6 +10,8 @@ set -eu
 
 [ "$#" -le 1 ] || { printf '%s\n' "usage: $0 [revision]" >&2; exit 2; }
 cd "$(git rev-parse --show-toplevel)"
+command -v xmllint >/dev/null 2>&1 ||
+    { printf '%s\n' 'package: xmllint is needed to check the ES-DE template' >&2; exit 1; }
 revision=$(git rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
 version=$(git show "$revision:src/mappyhour_libretro.info" |
     sed -n 's/^display_version = "\([0-9A-Za-z._-]*\)"$/\1/p')
@@ -60,6 +62,15 @@ perl tools/deadline.pl 900 docker run --rm -i --init --pull never \
 (cd "$work/out" && shasum -a 256 -c "$archive.sha256" >/dev/null)
 module_digest=$(tar -xzf "$work/out/$archive" -O "$name/cores/mappyhour_libretro.so" |
     shasum -a 256 | cut -d ' ' -f 1)
+# The ES-DE template from the new archive must still be XML once it names the
+# extracted module.
+mkdir "$work/installed"
+tar -xzf "$work/out/$archive" -C "$work/installed"
+module=$work/installed/$name/cores/mappyhour_libretro.so
+[ -f "$module" ] || { printf '%s\n' 'package: no extracted module' >&2; exit 1; }
+sed "s|@CORE_PATH@|$module|" "$work/installed/$name/es-de/es_systems.xml.in" \
+    >"$work/es_systems.xml"
+xmllint --noout "$work/es_systems.xml"
 mv -f "$work/out/$archive" "$work/out/$archive.sha256" dist/
 
 printf 'revision %s\n' "$revision"
