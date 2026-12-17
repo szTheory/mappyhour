@@ -43,7 +43,8 @@ The source-only clone contains everything needed to run the source gate.
 ## Private files
 
 Put firmware and cartridge files in `.local/owner/`. Traces and screenshots go
-in `.local/trace/`, outside the scanned media.
+in `.local/trace/`, outside the scanned media. `tools/private-trace.py` refuses
+a `--root` inside a Git work tree unless Git ignores its `trace/`.
 
 `tools/check-private-content.py` compares 32-byte stretches of those files
 (a whole file of 16 to 31 bytes) with everything a push would send and with a
@@ -54,17 +55,30 @@ pushed object, and `tools/package-linux.sh` runs it before the archive reaches
 It prints one line. PASS, or SKIPPED when there is nothing to compare, exits 0;
 a match (FAIL) exits 1; a check that could not run (ERROR) exits 2. A match
 names the object or member by number; `git log --find-object=<id>` locates an
-object.
+object. A linked worktree with no private files of its own is compared against
+the main worktree's `.local/owner`.
+
+Hex text is read as it is, without the offset columns of common dumps, and
+without quote markers, `//`, `;` and one-line `/* */` comments, byte
+directives, `$` prefixes, `h` suffixes and colons.
 
 Its limits:
 
 - It does not catch disassembly listings, re-encoded screenshots, base64,
   copies shorter than 32 bytes, altered bytes, or compression formats other
   than gzip, zip, bz2, xz and tar (7z, rar and zstd are refused, not read).
+- It does not decode byte-swapped word dumps (the default output of `od -x`,
+  `xxd -e` and `hexdump` on a little-endian host) or decimal byte lists.
+- Other markup around hex is not removed: comments spanning lines or started by
+  `#` or `--`, labels and other directives before bytes, `-` or other
+  separators, and a text column that no `|` or double space sets off.
+- Text in UTF-16 or other wide encodings is not decoded.
+- An archive or compressed stream is recognized only when it starts the object,
+  file or member, so one with leading bytes is neither expanded nor refused. Raw
+  zlib and deflate streams are not recognized.
 - Fills and ramps in private files are not compared.
 - Compressed and archive objects in history are refused by type. Adding one to
   the repository needs this rule revisited.
-- A linked worktree has no `.local/owner` and prints SKIPPED.
 - Hooks can be bypassed.
 
 ## During and after every CI or release run
