@@ -463,12 +463,20 @@ def check_package(contents, members, private):
 
 def private_directory(package):
     """.local/owner of the checkout being pushed, or, for a package, of the
-    checkout that holds this script."""
+    checkout that holds this script. A linked worktree without private files
+    of its own uses the main worktree's."""
     if package:
         top = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     else:
         top = os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))
-    return os.path.join(top, ".local", "owner")
+    own = os.path.join(top, ".local", "owner")
+    # Without .git here, git would answer for some enclosing repository.
+    if private_paths(own) or not os.path.exists(os.path.join(top, ".git")):
+        return own
+    common = os.fsdecode(
+        git("-C", top, "rev-parse", "--git-common-dir").rstrip(b"\n"))
+    main = os.path.dirname(os.path.realpath(os.path.join(top, common)))
+    return os.path.join(main, ".local", "owner")
 
 
 def check(argv):

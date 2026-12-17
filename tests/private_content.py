@@ -465,6 +465,42 @@ def check_pasted(stand):
         {"standin-cartridge.bin": printable}))
 
 
+def check_linked_worktree(stand):
+    """A linked worktree has no .local of its own; the main one's counts."""
+    planted = stand.cartridge[:64]
+    repo = stand.repository({"a.bin": planted})
+    for name in HOOK_FILES:
+        target = os.path.join(repo, name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy(os.path.join(ROOT, name), target)
+    linked = os.path.join(stand.directory("linked"), "tree")
+    git(repo, "worktree", "add", "-q", "--detach", linked)
+    script = os.path.join(linked, "tools", "check-private-content.py")
+    os.makedirs(os.path.dirname(script))
+    shutil.copy(SCANNER, script)
+    archive = os.path.join(stand.directory("package"), "p.tar.gz")
+    write(archive, tarred({"a": planted}, "w:gz"))
+    commands = (("--history", "HEAD"), ("--package", archive))
+
+    def expect(status, start):
+        for arguments in commands:
+            done = run([sys.executable, "-I", script, *arguments], linked)
+            line = done.stdout.decode()
+            check_quiet(line, repo)
+            assert done.returncode == status and done.stderr == b"", line
+            assert line.startswith(PREFIX + start), (arguments, line)
+            assert FORMS.fullmatch(done.stdout), line
+            stand.cases += 1
+
+    expect(0, "SKIPPED (no private files)")
+    write(os.path.join(repo, ".local", "owner", "standin-cartridge.bin"),
+          stand.cartridge)
+    expect(1, "FAIL ")
+    # An empty directory in the linked worktree does not hide them.
+    os.makedirs(os.path.join(linked, ".local", "owner"))
+    expect(1, "FAIL ")
+
+
 def check_private_containers(stand):
     """Content that exists only compressed in the private directory."""
     content = compressible(8, 2048)
@@ -634,6 +670,7 @@ def main():
         check_private_input(stand)
         check_git_errors(stand)
         check_pasted(stand)
+        check_linked_worktree(stand)
         check_private_containers(stand)
         check_archive_objects(stand)
         check_package(stand)
