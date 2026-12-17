@@ -6,8 +6,10 @@
 # Launches the module and fixture of a preview archive (default: the one in
 # dist/, with its .sha256 beside it) in a real RetroArch inside an x86-64
 # container with a virtual display and no network. Logs, screenshots and audio
-# captures go to dist/retroarch-check/. Needs Docker, and a network for a first
-# image build. It is not part of tools/check.sh. Emulated runs are slow.
+# captures go to dist/retroarch-check/. The output names the revision the
+# archive was built from and the harness revision; the two can differ. Needs
+# Docker, and a network for a first image build. It is not part of
+# tools/check.sh. Emulated runs are slow.
 set -eu
 
 [ "$#" -le 1 ] || { printf '%s\n' "usage: $0 [archive]" >&2; exit 2; }
@@ -52,7 +54,9 @@ dd if="$work/witness.mhd" of="$work/controls/truncated.mhd" bs=1 count=10 2>/dev
 rm -rf -- dist/retroarch-check
 mkdir dist/retroarch-check
 
-printf 'harness revision %s\n' "$(git rev-parse HEAD)"
+# The harness runs from the working tree, so say when that differs from HEAD.
+dirty=$(git status --porcelain -- tools tests/fixture.c src)
+printf 'harness revision %s%s\n' "$(git rev-parse HEAD)" "${dirty:+ (dirty)}"
 name=$(basename "$archive")
 perl tools/deadline.pl 900 docker run --rm --init --pull never \
     --name "$container" --network none --platform linux/amd64 \

@@ -169,6 +169,12 @@ class Install:
                 or module == sums.get("./cores/mappyhour_libretro.so"),
                 "installed module digest mismatch")
         print("module sha256 %s" % module)
+        with open(os.path.join(top, "BUILD-INFO.txt")) as stream:
+            revisions = [line.split(": ", 1)[1] for line in
+                         stream.read().splitlines()
+                         if line.startswith("revision: ")]
+        require(len(revisions) == 1, "BUILD-INFO.txt names no one revision")
+        print("archive revision %s" % revisions[0])
         require(digest(RETROARCH) == RETROARCH_SHA256,
                 "retroarch binary digest mismatch")
         print("retroarch sha256 %s" % RETROARCH_SHA256)
