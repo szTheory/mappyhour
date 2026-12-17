@@ -184,6 +184,7 @@ class Install:
         self.diag = os.path.join(top, "content", "diag.mhd")
         self.nosound = os.path.join(controls, "nosound.mhd")
         self.truncated = os.path.join(controls, "truncated.mhd")
+        self.fault = os.path.join(controls, "fault.mhd")
         self.output = output
         self.work = work
 
@@ -191,7 +192,7 @@ class Install:
 class Run:
     """One RetroArch process with its own home, configuration and capture."""
 
-    def __init__(self, install, name, content, settings=None):
+    def __init__(self, install, name, content, settings=None, verbose=True):
         self.name = name
         self.output = install.output
         self.core = install.core
@@ -255,7 +256,8 @@ class Run:
             ["xvfb-run", "-a", "-s", "-screen 0 1024x768x24 -nolisten tcp",
              "sh", "-c",
              'printf "%s\\n%s\\n" "$DISPLAY" "$XAUTHORITY" >"$0"; exec "$@"',
-             self.display_path, RETROARCH, "--verbose", "--config", config_path,
+             self.display_path, RETROARCH,
+             *(["--verbose"] if verbose else []), "--config", config_path,
              "-L", self.core, content],
             env=dict(os.environ, HOME=directories["home"]),
             stdin=subprocess.DEVNULL, stdout=self.log_file,
@@ -456,8 +458,29 @@ def case_bad_content(install):
             time.sleep(0.1)
         require(run.process.returncode == 1,
                 "exit status %d" % run.process.returncode)
-        run.expect_log("[libretro INFO] content malformed",
+        run.expect_log("[libretro ERROR] content malformed",
                        "[ERROR] [Content] Failed to load content.")
+
+
+def case_quiet_refusal(install):
+    """Without --verbose the log still says why the load was refused."""
+    with Run(install, "quiet-refusal", install.truncated, verbose=False) as run:
+        status = run.process.wait(timeout=run.remaining())
+        require(status == 1, "exit status %d" % status)
+        run.expect_log("[libretro ERROR] content malformed")
+        require("[INFO]" not in run.log(), "the frontend was verbose")
+
+
+def case_quiet_stop(install):
+    """Without --verbose the log the on-screen notice points to has the stop."""
+    with Run(install, "quiet-stop", install.fault, verbose=False) as run:
+        run.ready()
+        run.command("QUIT")
+        status = run.process.wait(timeout=run.remaining())
+        require(status == 0, "exit status %d" % status)
+        run.expect_log("[libretro ERROR] guest opcode pc=8005 opcode=01 "
+                       "address=8005 cycles=17")
+        require("[INFO]" not in run.log(), "the frontend was verbose")
 
 
 def case_no_sound(install):
@@ -494,6 +517,8 @@ CASES = (
     ("selector", case_selector),
     ("keyboard", case_keyboard),
     ("bad-content", case_bad_content),
+    ("quiet-refusal", case_quiet_refusal),
+    ("quiet-stop", case_quiet_stop),
     ("no-sound", case_no_sound),
     ("input-off", case_input_off),
 )

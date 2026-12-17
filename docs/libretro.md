@@ -12,6 +12,9 @@ and it does not act on the controller type a frontend selects.
 
 ## Loading and running
 
+The core logs refusals, guest stops and unsupported video at the libretro error
+level, and `content loaded` and `unloaded` at the info level.
+
 A load is refused, with one path-free log line, when the content is not a
 well-formed image (`content malformed`) or names an unsupported format or
 profile (`content unsupported`). A load is also refused if the frontend passes

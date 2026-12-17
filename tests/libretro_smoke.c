@@ -102,7 +102,6 @@ static uint32_t next_random(uint32_t *state)
 
 static void host_log(enum retro_log_level level, const char *format, ...)
 {
-    assert(level == RETRO_LOG_INFO);
     va_list arguments;
     va_start(arguments, format);
     int length = vsnprintf(host.line, sizeof(host.line), format, arguments);
@@ -110,6 +109,11 @@ static void host_log(enum retro_log_level level, const char *format, ...)
     assert(length > 0 && (size_t)length < sizeof(host.line));
     assert(host.line[length - 1] == '\n');
     host.line[length - 1] = '\0';
+    /* A frontend that is not verbose may drop INFO, so every refusal and
+     * guest stop must be an error. Only the two lifecycle lines are INFO. */
+    int routine = strcmp(host.line, "content loaded") == 0 ||
+                  strncmp(host.line, "unloaded ", 9) == 0;
+    assert(level == (routine ? RETRO_LOG_INFO : RETRO_LOG_ERROR));
     ++host.lines;
 }
 

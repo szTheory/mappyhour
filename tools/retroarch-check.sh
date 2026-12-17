@@ -48,6 +48,7 @@ fi
 mkdir "$work/controls"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Isrc tests/fixture.c -o "$work/fixture"
 "$work/fixture" nosound >"$work/controls/nosound.mhd"
+"$work/fixture" fault >"$work/controls/fault.mhd"
 "$work/fixture" witness >"$work/witness.mhd"
 dd if="$work/witness.mhd" of="$work/controls/truncated.mhd" bs=1 count=10 2>/dev/null
 

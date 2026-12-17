@@ -118,8 +118,9 @@ static struct {
     int16_t stereo[2 * MAPPY_AUDIO_MAX_SAMPLES];
 } game;
 
-/* Every line is path-free. */
-static void core_log(const char *format, ...)
+/* Every line is path-free. Refusals and guest stops are errors, so that a
+ * frontend that is not verbose still records them. */
+static void core_log(enum retro_log_level level, const char *format, ...)
 {
     char line[160];
     va_list arguments;
@@ -127,7 +128,7 @@ static void core_log(const char *format, ...)
     vsnprintf(line, sizeof(line), format, arguments);
     va_end(arguments);
     if (log_cb)
-        log_cb(RETRO_LOG_INFO, "%s\n", line);
+        log_cb(level, "%s\n", line);
     else
         fprintf(stderr, "%s\n", line);
 }
@@ -176,7 +177,8 @@ static void report_stop(const MappyRun *run)
     if (game.stop_reported)
         return;
     game.stop_reported = 1;
-    core_log("guest %s pc=%04x opcode=%02x address=%04x cycles=%" PRIu64,
+    core_log(RETRO_LOG_ERROR,
+             "guest %s pc=%04x opcode=%02x address=%04x cycles=%" PRIu64,
              guest_stop(run->reason), (unsigned)run->pc,
              (unsigned)run->opcode, (unsigned)run->address, run->cycles);
     show_message("guest stopped (see log)");
@@ -282,18 +284,19 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
 bool retro_load_game(const struct retro_game_info *info)
 {
     if (!info || !info->data) {
-        core_log("content missing");
+        core_log(RETRO_LOG_ERROR, "content missing");
         return false;
     }
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
     if (!environment_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
-        core_log("XRGB8888 unsupported");
+        core_log(RETRO_LOG_ERROR, "XRGB8888 unsupported");
         return false;
     }
     MappyLoad load = mappy_load(&game.machine, info->data, info->size);
     if (load != MAPPY_LOAD_OK) {
-        core_log("%s", load == MAPPY_LOAD_MALFORMED ? "content malformed" :
-                                                      "content unsupported");
+        core_log(RETRO_LOG_ERROR, "%s",
+                 load == MAPPY_LOAD_MALFORMED ? "content malformed" :
+                                                "content unsupported");
         return false;
     }
     /* mappy_load accepts only an image of exactly this size. */
@@ -303,7 +306,7 @@ bool retro_load_game(const struct retro_game_info *info)
     /* The frontend only reads the list; the API type is not const. */
     environment_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
                    (void *)descriptors);
-    core_log("content loaded");
+    core_log(RETRO_LOG_INFO, "content loaded");
     return true;
 }
 
@@ -369,7 +372,7 @@ static void draw_frame(void)
             game.xrgb[i] = palette[game.indices[i] & 0x0f];
     } else if (!game.video_reported) {
         game.video_reported = 1;
-        core_log("video unsupported");
+        core_log(RETRO_LOG_ERROR, "video unsupported");
     }
 }
 
@@ -415,7 +418,7 @@ void retro_reset(void)
 void retro_unload_game(void)
 {
     if (game.loaded)
-        core_log("unloaded frames=%" PRIu64, game.frames);
+        core_log(RETRO_LOG_INFO, "unloaded frames=%" PRIu64, game.frames);
     memset(&game, 0, sizeof(game));
 }
 

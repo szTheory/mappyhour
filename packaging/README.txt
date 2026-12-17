@@ -132,12 +132,13 @@ selected key, such as "Keypad: 5". It changes neither the picture the console
 draws nor its sound. Notification settings can hide it.
 
 Refusal: a file that is not a well-formed image, or names an unsupported format
-or profile, does not start. With --verbose the log says "content malformed" or
-"content unsupported".
+or profile, does not start. The log says "content malformed" or "content
+unsupported", as a core error.
 
 If the emulated program faults, the message "guest stopped (see log)" appears,
-the last picture stays and the sound is silent. The packaged diag.mhd is not
-expected to do this.
+the last picture stays and the sound is silent. The log has a core error that
+starts with "guest" and names the reason. The packaged diag.mhd is not expected
+to do this.
 
 
 FIXTURE
