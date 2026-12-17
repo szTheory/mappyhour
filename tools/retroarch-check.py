@@ -122,6 +122,11 @@ class Picture:
     def __init__(self, path):
         self.width, self.height, self.rows = read_png(path)
 
+    def bright(self):
+        """How many pixels are far from black."""
+        return sum(max(row[x:x + 3]) > 128 for row in self.rows
+                   for x in range(0, len(row), 3))
+
     def colour(self, pixel):
         x = int((pixel[0] + 0.5) * self.width / 192)
         y = int((pixel[1] + 0.5) * self.height / 222)
@@ -459,6 +464,7 @@ def case_bad_content(install):
         require(run.process.returncode == 1,
                 "exit status %d" % run.process.returncode)
         run.expect_log("[libretro ERROR] content malformed",
+                       "SET_MESSAGE_EXT: content malformed",
                        "[ERROR] [Content] Failed to load content.")
 
 
@@ -471,6 +477,7 @@ def stopped(run):
 
 
 STOP = "guest opcode pc=8005 opcode=01 address=8005 cycles=17"
+SHOWN = "guest stopped: opcode pc=8005 opcode=01 address=8005"
 
 
 def case_guest_stop(install):
@@ -479,16 +486,32 @@ def case_guest_stop(install):
     with Run(install, "guest-stop", install.fault, settings) as run:
         stopped(run)
         run.expect_log("[libretro ERROR] " + STOP,
-                       "SET_MESSAGE_EXT: guest stopped (see log)")
+                       "SET_MESSAGE_EXT: " + SHOWN)
         require("[libretro INFO]" not in run.log(),
                 "the core log level was not applied")
 
 
 def case_quiet_stop(install):
-    """Without --verbose this frontend logs no core line, errors included."""
+    """Without --verbose this frontend logs no core line, errors included, but
+    still draws the message. The faulting image draws nothing, so anything
+    bright is the frontend's. The text itself is left to a reader of the saved
+    screenshot."""
     with Run(install, "quiet-stop", install.fault, verbose=False) as run:
-        stopped(run)
-        require(STOP not in run.log(), "the stop was logged without --verbose")
+        run.ready()
+        # Well past the 1.5 seconds a brief notice would last.
+        run.pause(3)
+        drawn = run.screenshot("shown").bright()
+        require(drawn > 200, "no message on screen: %d bright pixels" % drawn)
+        # Past the message's ten seconds: the picture alone is black.
+        run.pause(12)
+        left = run.screenshot("after").bright()
+        require(left == 0, "%d bright pixels after the message" % left)
+        run.command("QUIT")
+        status = run.process.wait(timeout=run.remaining())
+        require(status == 0, "exit status %d" % status)
+        require(STOP not in run.log() and SHOWN not in run.log(),
+                "the stop was logged without --verbose")
+        print("quiet-stop message bright pixels %d" % drawn)
 
 
 def case_no_sound(install):
