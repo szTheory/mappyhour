@@ -29,6 +29,11 @@ cc_strict tests/fixture.c -o "$task_dir/fixture"
 # shellcheck disable=SC2086
 cc_strict tests/replay.c $CORE_SOURCES -o "$task_dir/replay-test"
 "$task_dir/replay-test" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
+"$task_dir/fixture" firmware >"$task_dir/firmware.bin"
+"$task_dir/fixture" cart >"$task_dir/cart.bin"
+# shellcheck disable=SC2086
+cc_strict tests/retail.c $CORE_SOURCES -o "$task_dir/retail-test"
+"$task_dir/retail-test" "$task_dir/firmware.bin" "$task_dir/cart.bin"
 # shellcheck disable=SC2086
 cc_strict -shared src/libretro.c $CORE_SOURCES -o "$task_dir/core.module"
 printf '%s\n' 'portable check ok'

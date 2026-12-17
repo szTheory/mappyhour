@@ -3,6 +3,10 @@
 
 #include <string.h>
 
+/* The four bytes at the end of video memory are the video chip's registers.
+ * PER is 48 3C. */
+enum { VIDEO_REGISTERS = 0x3400, PER_OPCODE = 0x483c };
+
 /* Port A selects columns and port B reads rows, both active low. Indexed by
  * input bit; pause is not part of the matrix. */
 static const struct {
@@ -119,6 +123,24 @@ static uint8_t read_port_c(const MappyMachine *machine)
     return (machine->buttons & (uint32_t)MAPPY_INPUT_PAUSE) != 0 ? 0x00 : 0x01;
 }
 
+/* Retail port C. MC bits 0 and 1 make PC0 and PC1 inputs; PC2 and PC7 are
+ * always inputs; a clear MC bit gives one of PC3 to PC6 to its control signal
+ * (datasheet). An input reads the board, an output its latch. The board bits
+ * that read 0, and their grades as in docs/cpu.md:
+ * PC1  assumed   not connected, per the hobby analysis TKD
+ * PC2  assumed   ground, per TKD
+ * PC7  emulator  the cartridge line, unused
+ * A control signal reads 0: emulator, and assumed for SAK on PC3. The CPU
+ * puts the timer output on PC4 itself. */
+static uint8_t read_retail_port_c(const MappyMachine *machine, uint8_t latch)
+{
+    unsigned mc = machine->cpu.mc;
+    unsigned inputs = 0x84u | (mc & 0x03u);
+    unsigned control = ~mc & 0x78u;
+    return (uint8_t)((read_port_c(machine) & inputs) |
+                     (latch & ~inputs & ~control));
+}
+
 /* 48,000 samples to 2,000,000 states is 3 to 125. */
 static uint64_t sample_index(uint64_t cycles)
 {
@@ -208,6 +230,9 @@ static void bus_write(void *context, uint16_t address, uint8_t value)
     const Bus *bus = context;
     if (in_video(address)) {
         bus->machine->video[address - MAPPY_VIDEO_BASE] = value;
+        /* Stored, but retail video is not modelled. */
+        if (bus->machine->retail && address >= VIDEO_REGISTERS)
+            ++bus->machine->counters.video_register_writes;
         return;
     }
     if (in_ram(address)) {
@@ -229,8 +254,10 @@ static uint8_t bus_port_in(void *context, MappyCpuPort port, uint8_t latch)
     const MappyMachine *machine = ((const Bus *)context)->machine;
     if (port == MAPPY_PORT_A)
         return latch; /* an output port reads back what it drives */
-    return port == MAPPY_PORT_B ? read_port_b(machine, latch)
-                                : read_port_c(machine);
+    if (port == MAPPY_PORT_B)
+        return read_port_b(machine, latch);
+    return machine->retail ? read_retail_port_c(machine, latch)
+                           : read_port_c(machine);
 }
 
 /* No peripheral outside the ports is implemented, so none reaches the host. */
@@ -256,6 +283,30 @@ static MappyStop stop_of(MappyCpuStatus status)
     case MAPPY_CPU_PERIPHERAL: return MAPPY_STOP_PERIPHERAL;
     }
     return MAPPY_STOP_OPCODE;
+}
+
+/* Count what one successful retail step did. before is the CPU as it was. */
+static void observe(MappyMachine *machine, const MappyCpu *before,
+                    const MappyCpuStep *step, uint16_t pc)
+{
+    const MappyCpu *now = &machine->cpu;
+    MappyCounters *counters = &machine->counters;
+    /* PC5 and PC6 are driven high when latched high in port mode. */
+    unsigned driven = (unsigned)now->pc_latch & now->mc & 0x60u;
+    unsigned drove = (unsigned)before->pc_latch & before->mc & 0x60u;
+    if (driven & ~drove)
+        ++counters->bank_selects;
+    /* PC3, PC5 or PC6 that was in port mode and no longer is. */
+    unsigned taken = (unsigned)before->mc & ~(unsigned)now->mc & 0x68u;
+    if ((before->mb == 0xff && now->mb != 0xff) || taken != 0)
+        ++counters->port_modes;
+
+    if (step->kind != MAPPY_CPU_STEP_INSTRUCTION)
+        return;
+    if (pc >= MAPPY_CART_BASE)
+        ++counters->cart_instructions;
+    if (step->opcode == PER_OPCODE && (before->psw & MAPPY_PSW_SK) == 0)
+        ++counters->per;
 }
 
 /* Run whole instructions within budget. sink is NULL when no audio is taken. */
@@ -286,13 +337,13 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
             return guest_fault(machine, stop_of(status), opcode, step.address);
 
         context.completion = machine->cycles + step.states;
+        MappyCpu before = machine->cpu;
         status = mappy_cpu_execute(&machine->cpu, &bus, &step);
         if (status != MAPPY_CPU_OK)
             return guest_fault(machine, stop_of(status), opcode, step.address);
 
-        if (machine->retail && step.kind == MAPPY_CPU_STEP_INSTRUCTION &&
-            pc >= MAPPY_CART_BASE)
-            ++machine->counters.cart_instructions;
+        if (machine->retail)
+            observe(machine, &before, &step, pc);
         machine->cycles = context.completion;
         budget -= step.states;
     }
