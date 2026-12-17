@@ -92,20 +92,27 @@ printf '%s  %s\n' \
 
 cc_strict tests/machine.c $CORE_SOURCES \
     -o "$task_dir/machine-test"
+cc_strict tests/cpu.c $CORE_SOURCES \
+    -o "$task_dir/cpu-test"
 cc_strict tests/fixture.c -o "$task_dir/fixture"
 cc_strict tools/diagnostic.c $CORE_SOURCES \
     -o "$task_dir/mappy-diagnostic"
 cc_strict tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-test"
 "$task_dir/machine-test"
+"$task_dir/cpu-test"
 
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/machine.c $CORE_SOURCES \
     -o "$task_dir/machine-sanitized"
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    tests/cpu.c $CORE_SOURCES \
+    -o "$task_dir/cpu-sanitized"
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-sanitized"
 "$task_dir/machine-sanitized"
+"$task_dir/cpu-sanitized"
 
 case $("${CC:-cc}" --version) in
     *clang*)
@@ -113,7 +120,8 @@ case $("${CC:-cc}" --version) in
         cc_strict --analyze -Xanalyzer -analyzer-werror \
             -Xanalyzer -analyzer-output=text \
             $CORE_SOURCES src/libretro.c \
-            tools/diagnostic.c tests/machine.c tests/fixture.c tests/replay.c \
+            tools/diagnostic.c tests/cpu.c tests/machine.c tests/fixture.c \
+            tests/replay.c \
             tests/libretro_smoke.c
         ;;
     *)
@@ -122,6 +130,7 @@ case $("${CC:-cc}" --version) in
                 -o "$task_dir/$(basename "$source" .c).o"
         done
         cc_strict -fanalyzer -c tools/diagnostic.c -o "$task_dir/diagnostic.o"
+        cc_strict -fanalyzer -c tests/cpu.c -o "$task_dir/cpu-tests.o"
         cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
         cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
         cc_strict -fanalyzer -c tests/replay.c -o "$task_dir/replay.o"

@@ -250,6 +250,12 @@ static void load_program(MappyMachine *machine, const uint8_t *code,
     assert(mappy_load(machine, image, sizeof(image)) == MAPPY_LOAD_OK);
 }
 
+static uint16_t de(const MappyMachine *machine)
+{
+    return (uint16_t)((uint32_t)machine->cpu.reg[MAPPY_REG_D] << 8 |
+                      machine->cpu.reg[MAPPY_REG_E]);
+}
+
 static void check_skip_compares(void)
 {
     static const struct {
@@ -271,15 +277,15 @@ static void check_skip_compares(void)
         MappyRun run = mappy_run(&machine, 24);
         assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 24);
         assert(run.pc == 0x8007);
-        assert(machine.de == (cases[i].skips ? 0 : 0x1234));
+        assert(de(&machine) == (cases[i].skips ? 0 : 0x1234));
         /* Exactly one instruction was skipped. */
-        assert(mappy_run(&machine, 10).cycles == 34 && machine.de == 0x5678);
+        assert(mappy_run(&machine, 10).cycles == 34 && de(&machine) == 0x5678);
 
         /* The pending skip survives a budget boundary. */
         load_program(&machine, code, sizeof(code));
         assert(mappy_run(&machine, 14).pc == 0x8004);
         assert(mappy_run(&machine, 10).pc == 0x8007);
-        assert(machine.de == (cases[i].skips ? 0 : 0x1234));
+        assert(de(&machine) == (cases[i].skips ? 0 : 0x1234));
     }
 
     /* A skipped store does not write; a skipped prefixed instruction consumes
@@ -291,7 +297,7 @@ static void check_skip_compares(void)
     load_program(&machine, store, sizeof(store));
     MappyRun run = mappy_run(&machine, 65);
     assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 65);
-    assert(run.pc == 0x8010 && machine.video[0] == 0 && machine.pa == 0xff);
+    assert(run.pc == 0x8010 && machine.video[0] == 0 && machine.cpu.pa == 0xff);
 
     static const uint8_t unimplemented[] = {0x69, 0x01, 0x47, 0x01, 0x01};
     load_program(&machine, unimplemented, sizeof(unimplemented));
@@ -304,7 +310,7 @@ static void check_skip_compares(void)
     };
     load_program(&machine, immediate, sizeof(immediate));
     assert(mappy_run(&machine, 27).cycles == 27);
-    assert(machine.video[0] == 0x11 && machine.a == 0x5a);
+    assert(machine.video[0] == 0x11 && machine.cpu.reg[MAPPY_REG_A] == 0x5a);
 }
 
 static void check_mvi_a_chain(void)
@@ -317,10 +323,10 @@ static void check_mvi_a_chain(void)
     };
     MappyMachine machine = {0};
     load_program(&machine, code, sizeof(code));
-    assert(mappy_run(&machine, 7).cycles == 7 && machine.a == 0x01);
-    assert(mappy_run(&machine, 14).cycles == 21 && machine.a == 0x01);
-    assert(mappy_run(&machine, 11).cycles == 32 && machine.a == 0x04);
-    assert(mappy_run(&machine, 21).cycles == 53 && machine.a == 0x05);
+    assert(mappy_run(&machine, 7).cycles == 7 && machine.cpu.reg[MAPPY_REG_A] == 0x01);
+    assert(mappy_run(&machine, 14).cycles == 21 && machine.cpu.reg[MAPPY_REG_A] == 0x01);
+    assert(mappy_run(&machine, 11).cycles == 32 && machine.cpu.reg[MAPPY_REG_A] == 0x04);
+    assert(mappy_run(&machine, 21).cycles == 53 && machine.cpu.reg[MAPPY_REG_A] == 0x05);
 }
 
 static void check_prefix_and_read_faults(void)
@@ -343,7 +349,7 @@ static void check_prefix_and_read_faults(void)
         assert(run.pc == 0x9fff && run.address == 0xa000);
     }
 
-    static const uint16_t unreadable[] = {0x1fff, 0x3404, 0x3600, 0x8000};
+    static const uint16_t unreadable[] = {0x1fff, 0x3404, 0x3600, 0xa000};
     for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); ++i) {
         const uint8_t code[] = {0x24, (uint8_t)(unreadable[i] & 0xff),
                                 (uint8_t)(unreadable[i] >> 8), 0x2a};
@@ -353,11 +359,25 @@ static void check_prefix_and_read_faults(void)
         assert(run.address == unreadable[i] && run.pc == 0x8003);
     }
 
+    /* The cartridge reads as data. */
+    static const uint8_t read_cart[] = {0x24, 0x00, 0x80, 0x2a};
+    load_program(&machine, read_cart, sizeof(read_cart));
+    assert(mappy_run(&machine, 17).cycles == 17);
+    assert(machine.cpu.reg[MAPPY_REG_A] == 0x24);
+
+    /* Video memory is fetched like any mapped memory: here its cleared bytes
+     * run as NOPs. */
+    static const uint8_t into_video[] = {0x54, 0x00, 0x20};
+    load_program(&machine, into_video, sizeof(into_video));
+    MappyRun ran = mappy_run(&machine, 18);
+    assert(ran.reason == MAPPY_STOP_BUDGET && ran.cycles == 18);
+    assert(ran.pc == 0x2002);
+
     static const uint8_t read_back[] = {
         0x24, 0x03, 0x34, 0x4a, 0x6b, 0x2a
     };
     load_program(&machine, read_back, sizeof(read_back));
-    assert(mappy_run(&machine, 27).cycles == 27 && machine.a == 0x6b);
+    assert(mappy_run(&machine, 27).cycles == 27 && machine.cpu.reg[MAPPY_REG_A] == 0x6b);
 
     static const uint8_t unmapped[] = {0x24, 0x04, 0x34, 0x4a, 0x01};
     load_program(&machine, unmapped, sizeof(unmapped));
@@ -373,8 +393,8 @@ static uint8_t port_b(uint32_t buttons, uint8_t select)
     load_program(&machine, code, sizeof(code));
     machine.buttons = buttons;
     assert(mappy_run(&machine, 27).cycles == 27);
-    assert(machine.pa == select);
-    return machine.a;
+    assert(machine.cpu.pa == select);
+    return machine.cpu.reg[MAPPY_REG_A];
 }
 
 static void check_key_matrix(void)
@@ -406,7 +426,7 @@ static void check_key_matrix(void)
     MappyMachine machine = {0};
     load_program(&machine, unselected, sizeof(unselected));
     machine.buttons = MAPPY_INPUT_ALL;
-    assert(mappy_run(&machine, 10).cycles == 10 && machine.a == 0xff);
+    assert(mappy_run(&machine, 10).cycles == 10 && machine.cpu.reg[MAPPY_REG_A] == 0xff);
 }
 
 /* Port C bit 0 is the pause key, active low; the other bits read 0. */
@@ -427,7 +447,7 @@ static void check_pause_port(void)
         machine.buttons = cases[i].buttons;
         MappyRun run = mappy_run(&machine, 10);
         assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 10);
-        assert(run.pc == 0x8002 && machine.a == cases[i].port);
+        assert(run.pc == 0x8002 && machine.cpu.reg[MAPPY_REG_A] == cases[i].port);
     }
 }
 
@@ -525,6 +545,28 @@ static void check_sound_parser(void)
     run = mappy_run_frame(&machine, 0, frame_audio, MAPPY_AUDIO_MAX_SAMPLES,
                           &samples);
     assert(run.reason == MAPPY_STOP_SOUND && samples == 0 && run.cycles == 10);
+}
+
+/* A refused sound byte takes no samples up to itself and leaves the tone where
+ * it was. */
+static void check_refused_sound_leaves_tone(void)
+{
+    static uint8_t code[128]; /* NOP unless written below */
+    static const uint8_t start[] = {
+        0x24, 0x00, 0x36, 0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10
+    };
+    memcpy(code, start, sizeof(start));
+    code[sizeof(start) + 100] = 0x4a; /* 400 states later */
+    code[sizeof(start) + 101] = 0x01;
+
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    MappyMachine machine = {0};
+    load_program(&machine, code, sizeof(code));
+    size_t samples = 1;
+    MappyRun run = mappy_run_frame(&machine, 0, audio,
+                                   MAPPY_AUDIO_MAX_SAMPLES, &samples);
+    assert(run.reason == MAPPY_STOP_SOUND && run.cycles == 450);
+    assert(machine.sound.playing && machine.sound.phase == 0);
 }
 
 /* Sound commands: direct writes and small guest programs. */
@@ -761,12 +803,11 @@ static void check_frame_limits(void)
     assert(run.reason == MAPPY_STOP_CLOCK_LIMIT && samples == 0);
     assert(mappy_run(&machine, 100).reason == MAPPY_STOP_CLOCK_LIMIT);
 
-    machine.pa = 0;
-    machine.skip = 1;
-    machine.mvi_a_chain = 1;
+    machine.cpu.pa = 0;
+    machine.cpu.psw = MAPPY_PSW_SK | MAPPY_PSW_L1;
     machine.sound.playing = 1;
     load_program(&machine, spin, sizeof(spin));
-    assert(machine.pa == 0xff && !machine.skip && !machine.mvi_a_chain);
+    assert(machine.cpu.pa == 0xff && !machine.cpu.psw);
     assert(!machine.sound.playing && !machine.sound.length);
     assert(!machine.frame_target && !machine.frame_remainder);
     assert(!machine.buttons && !machine.faulted);
@@ -786,6 +827,7 @@ int main(void)
     check_pause_port();
     check_renderer_modes();
     check_sound_parser();
+    check_refused_sound_leaves_tone();
     check_sound_commands();
     check_sound_write_timing();
     check_volume_change_and_refusal();

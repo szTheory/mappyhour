@@ -89,7 +89,7 @@ second byte after `4C` or `4D`, is a guest fault.
 | --- | --- | --- | --- |
 | `00` | NOP | 4 | none |
 | `24 lo hi` | LXI D,word | 10 | DE takes the word |
-| `2A` | LDAX D | 7 | A takes the byte at DE, video RAM only |
+| `2A` | LDAX D | 7 | A takes the byte at DE, cartridge or video RAM |
 | `3A` | STAX D | 7 | store A at DE |
 | `47 nn` | ONI A,nn | 7 | skip the next instruction if `A & nn` is nonzero |
 | `4A nn` | MVIX D,nn | 10 | store `nn` at DE; A is unchanged |
@@ -105,7 +105,9 @@ A skipped instruction is read whole, has no effect and costs the same states as
 an executed one. The hex encodings and that skipped-instruction cost rest on the
 pinned MAME table alone, so treat them as medium confidence: no hardware or
 second source was checked. Stores go to video RAM (`2000h` to `3403h`) or the
-sound address `3600h`; anything else is a guest fault.
+sound address `3600h`; anything else is a guest fault. Instruction fetches and
+data reads take the cartridge (`8000h` to `9FFFh`) or video RAM; the sound
+address is write-only.
 
 ## Frame timing
 

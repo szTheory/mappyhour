@@ -2,6 +2,8 @@
 #ifndef MAPPY_MACHINE_H
 #define MAPPY_MACHINE_H
 
+#include "cpu.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -107,12 +109,7 @@ typedef struct {
     uint64_t frame_target;
     uint64_t frame_remainder;
     uint32_t buttons;
-    uint16_t pc;
-    uint16_t de;
-    uint8_t a;
-    uint8_t pa;
-    uint8_t skip;
-    uint8_t mvi_a_chain;
+    MappyCpu cpu;
     MappySound sound;
     int loaded;
     int faulted;

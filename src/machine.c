@@ -3,45 +3,6 @@
 
 #include <string.h>
 
-enum {
-    OP_NOP = 0x00,
-    OP_LXI_D = 0x24,
-    OP_LDAX_D = 0x2a,
-    OP_STAX_D = 0x3a,
-    OP_ONI_A = 0x47,
-    OP_MVIX_D = 0x4a,
-    OP_PREFIX_4C = 0x4c,
-    OP_PREFIX_4D = 0x4d,
-    OP_JMP = 0x54,
-    OP_OFFI_A = 0x57,
-    OP_MVI_A = 0x69,
-    OP_EQI_A = 0x77,
-    /* Second bytes of the prefixed instructions. */
-    OP2_MOV_PA_A = 0xc0, /* after 4Dh */
-    OP2_MOV_A_PB = 0xc1, /* after 4Ch */
-    OP2_MOV_A_PC = 0xc2  /* after 4Ch */
-};
-
-typedef struct {
-    uint8_t bytes;
-    uint8_t cycles;
-} Instruction;
-
-static const Instruction instructions[256] = {
-    [OP_NOP] = {1, 4},
-    [OP_LXI_D] = {3, 10},
-    [OP_LDAX_D] = {1, 7},
-    [OP_STAX_D] = {1, 7},
-    [OP_ONI_A] = {2, 7},
-    [OP_MVIX_D] = {2, 10},
-    [OP_PREFIX_4C] = {2, 10},
-    [OP_PREFIX_4D] = {2, 10},
-    [OP_JMP] = {3, 10},
-    [OP_OFFI_A] = {2, 7},
-    [OP_MVI_A] = {2, 7},
-    [OP_EQI_A] = {2, 7}
-};
-
 /* Port A selects columns and port B reads rows, both active low. Indexed by
  * input bit; pause is not part of the matrix. */
 static const struct {
@@ -62,6 +23,13 @@ typedef struct {
     size_t done;
 } AudioSink;
 
+/* What the CPU's bus callbacks need for one instruction. */
+typedef struct {
+    MappyMachine *machine;
+    AudioSink *sink; /* NULL when no audio is taken */
+    uint64_t completion; /* guest time at which the instruction ends */
+} Bus;
+
 MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size)
 {
     static const uint8_t magic[] = {'M', 'H', 'D', 'G'};
@@ -78,9 +46,8 @@ MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size)
 
     memset(machine, 0, sizeof(*machine));
     memcpy(machine->cart, image + MAPPY_HEADER_SIZE, sizeof(machine->cart));
-    machine->pc = MAPPY_CART_BASE;
-    /* A MappyHour choice: no key column is selected until the guest does it. */
-    machine->pa = 0xff;
+    mappy_cpu_reset(&machine->cpu);
+    machine->cpu.pc = MAPPY_CART_BASE;
     machine->loaded = 1;
     return MAPPY_LOAD_OK;
 }
@@ -89,16 +56,11 @@ static MappyRun guest_fault(MappyMachine *machine, MappyStop reason,
                             uint8_t opcode, uint16_t address)
 {
     machine->fault = (MappyRun){
-        .reason = reason, .cycles = machine->cycles, .pc = machine->pc,
+        .reason = reason, .cycles = machine->cycles, .pc = machine->cpu.pc,
         .opcode = opcode, .address = address
     };
     machine->faulted = 1;
     return machine->fault;
-}
-
-static uint16_t read_word(const uint8_t *bytes)
-{
-    return (uint16_t)((uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8));
 }
 
 static int in_video(uint16_t address)
@@ -107,12 +69,12 @@ static int in_video(uint16_t address)
            address < MAPPY_VIDEO_BASE + MAPPY_VIDEO_SIZE;
 }
 
-static uint8_t read_port_b(const MappyMachine *machine)
+static uint8_t read_port_b(const MappyMachine *machine, uint8_t select)
 {
     uint32_t rows = 0xff;
     for (size_t bit = 0; bit < sizeof(matrix) / sizeof(matrix[0]); ++bit) {
         if ((machine->buttons >> bit & 1u) &&
-            !((uint32_t)machine->pa >> matrix[bit].column & 1u))
+            !((uint32_t)select >> matrix[bit].column & 1u))
             rows &= ~(1u << matrix[bit].row);
     }
     return (uint8_t)rows;
@@ -146,117 +108,108 @@ static void render_until(MappyMachine *machine, AudioSink *sink,
     sink->done = end;
 }
 
-/* Returns MAPPY_STOP_BUDGET when the write was accepted. completion is the
- * guest time at which the writing instruction ends. */
-static MappyStop bus_write(MappyMachine *machine, AudioSink *sink,
-                           uint16_t address, uint8_t value,
-                           uint64_t completion)
+/* The one decode of mapped memory, for fetch and data. The sound address is
+ * write-only. */
+static int bus_read(void *context, uint16_t address, uint8_t *value)
 {
+    const MappyMachine *machine = ((const Bus *)context)->machine;
     if (in_video(address)) {
-        machine->video[address - MAPPY_VIDEO_BASE] = value;
-        return MAPPY_STOP_BUDGET;
+        *value = machine->video[address - MAPPY_VIDEO_BASE];
+        return 1;
     }
+    if (address >= MAPPY_CART_BASE &&
+        address < MAPPY_CART_BASE + MAPPY_CART_SIZE) {
+        *value = machine->cart[address - MAPPY_CART_BASE];
+        return 1;
+    }
+    return 0;
+}
+
+static MappyCpuStatus bus_accepts(void *context, uint16_t address,
+                                  uint8_t value)
+{
+    const MappyMachine *machine = ((const Bus *)context)->machine;
+    if (in_video(address))
+        return MAPPY_CPU_OK;
     if (address != MAPPY_SOUND_ADDRESS)
-        return MAPPY_STOP_WRITE;
-    if (sink)
-        render_until(machine, sink, completion);
-    return mappy_sound_write(&machine->sound, value) ? MAPPY_STOP_BUDGET
-                                                     : MAPPY_STOP_SOUND;
+        return MAPPY_CPU_WRITE;
+    /* Ask a copy of the sound model. One instruction writes distinct
+     * addresses, so at most one of its bytes comes here. */
+    MappySound probe = machine->sound;
+    return mappy_sound_write(&probe, value) ? MAPPY_CPU_OK : MAPPY_CPU_SOUND;
+}
+
+static void bus_write(void *context, uint16_t address, uint8_t value)
+{
+    const Bus *bus = context;
+    if (in_video(address)) {
+        bus->machine->video[address - MAPPY_VIDEO_BASE] = value;
+        return;
+    }
+    if (bus->sink)
+        render_until(bus->machine, bus->sink, bus->completion);
+    (void)mappy_sound_write(&bus->machine->sound, value); /* accepted above */
+}
+
+static uint8_t bus_port_in(void *context, MappyCpuPort port, uint8_t latch)
+{
+    const MappyMachine *machine = ((const Bus *)context)->machine;
+    return port == MAPPY_PORT_B ? read_port_b(machine, latch)
+                                : read_port_c(machine);
+}
+
+static MappyStop stop_of(MappyCpuStatus status)
+{
+    switch (status) {
+    case MAPPY_CPU_OK: return MAPPY_STOP_BUDGET;
+    case MAPPY_CPU_ILLEGAL: return MAPPY_STOP_OPCODE;
+    case MAPPY_CPU_FETCH: return MAPPY_STOP_FETCH;
+    case MAPPY_CPU_READ: return MAPPY_STOP_READ;
+    case MAPPY_CPU_WRITE: return MAPPY_STOP_WRITE;
+    case MAPPY_CPU_SOUND: return MAPPY_STOP_SOUND;
+    case MAPPY_CPU_PERIPHERAL: break; /* no row or bus reports it yet */
+    }
+    return MAPPY_STOP_OPCODE;
 }
 
 /* Run whole instructions within budget. sink is NULL when no audio is taken. */
 static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
 {
+    Bus context = {.machine = machine, .sink = sink};
+    const MappyBus bus = {
+        &context, bus_read, bus_accepts, bus_write, bus_port_in
+    };
+
     while (budget > 0) {
-        uint16_t pc = machine->pc;
-        if (pc < MAPPY_CART_BASE || pc >= MAPPY_CART_BASE + MAPPY_CART_SIZE)
-            return guest_fault(machine, MAPPY_STOP_FETCH, 0, pc);
+        MappyCpuStep step;
+        MappyCpuStatus status =
+            mappy_cpu_decode(&machine->cpu, &bus, &step);
+        uint16_t pc = machine->cpu.pc;
+        uint8_t opcode = step.bytes[0];
 
-        size_t offset = (size_t)(pc - MAPPY_CART_BASE);
-        const uint8_t *code = machine->cart + offset;
-        uint8_t opcode = code[0];
-        Instruction instruction = instructions[opcode];
-        if (instruction.bytes == 0)
-            return guest_fault(machine, MAPPY_STOP_OPCODE, opcode, pc);
-        if (instruction.cycles > budget)
+        /* The order of these decides which stop is reported. */
+        if (step.states > budget)
             break;
-        if (instruction.bytes > MAPPY_CART_SIZE - offset)
+        if (status == MAPPY_CPU_FETCH)
             return guest_fault(machine, MAPPY_STOP_FETCH, opcode,
-                               MAPPY_CART_BASE + MAPPY_CART_SIZE);
-        if (instruction.cycles > UINT64_MAX - machine->cycles)
+                               step.address);
+        if (step.states > UINT64_MAX - machine->cycles)
             return guest_fault(machine, MAPPY_STOP_CLOCK_LIMIT, opcode, pc);
-        if ((opcode == OP_PREFIX_4C && code[1] != OP2_MOV_A_PB &&
-             code[1] != OP2_MOV_A_PC) ||
-            (opcode == OP_PREFIX_4D && code[1] != OP2_MOV_PA_A))
-            return guest_fault(machine, MAPPY_STOP_OPCODE, opcode, pc);
+        if (status != MAPPY_CPU_OK)
+            return guest_fault(machine, stop_of(status), opcode, step.address);
 
-        uint16_t next = (uint16_t)(pc + instruction.bytes);
-        uint64_t completion = machine->cycles + instruction.cycles;
-        uint8_t skip_next = 0;
-        uint8_t mvi_a_chain = 0;
-        MappyStop stop = MAPPY_STOP_BUDGET;
+        context.completion = machine->cycles + step.states;
+        status = mappy_cpu_execute(&machine->cpu, &bus, &step);
+        if (status != MAPPY_CPU_OK)
+            return guest_fault(machine, stop_of(status), opcode, step.address);
 
-        /* A skipped instruction is consumed whole and has no other effect. */
-        if (!machine->skip) {
-            switch (opcode) {
-            case OP_NOP:
-                break;
-            case OP_LXI_D:
-                machine->de = read_word(code + 1);
-                break;
-            case OP_LDAX_D:
-                if (!in_video(machine->de))
-                    return guest_fault(machine, MAPPY_STOP_READ, opcode,
-                                       machine->de);
-                machine->a = machine->video[machine->de - MAPPY_VIDEO_BASE];
-                break;
-            case OP_STAX_D:
-                stop = bus_write(machine, sink, machine->de, machine->a,
-                                 completion);
-                break;
-            case OP_MVIX_D:
-                stop = bus_write(machine, sink, machine->de, code[1],
-                                 completion);
-                break;
-            case OP_PREFIX_4C:
-                machine->a = code[1] == OP2_MOV_A_PB ? read_port_b(machine)
-                                                     : read_port_c(machine);
-                break;
-            case OP_PREFIX_4D:
-                machine->pa = machine->a;
-                break;
-            case OP_JMP:
-                next = read_word(code + 1);
-                break;
-            case OP_ONI_A:
-                skip_next = (machine->a & code[1]) != 0;
-                break;
-            case OP_OFFI_A:
-                skip_next = (machine->a & code[1]) == 0;
-                break;
-            case OP_EQI_A:
-                skip_next = machine->a == code[1];
-                break;
-            case OP_MVI_A:
-                /* Only the first of consecutive MVI A instructions loads. */
-                if (!machine->mvi_a_chain)
-                    machine->a = code[1];
-                mvi_a_chain = 1;
-                break;
-            }
-        }
-        if (stop != MAPPY_STOP_BUDGET)
-            return guest_fault(machine, stop, opcode, machine->de);
-
-        machine->skip = skip_next;
-        machine->mvi_a_chain = mvi_a_chain;
-        machine->pc = next;
-        machine->cycles = completion;
-        budget -= instruction.cycles;
+        machine->cycles = context.completion;
+        budget -= step.states;
     }
 
     return (MappyRun){
-        .reason = MAPPY_STOP_BUDGET, .cycles = machine->cycles, .pc = machine->pc
+        .reason = MAPPY_STOP_BUDGET, .cycles = machine->cycles,
+        .pc = machine->cpu.pc
     };
 }
 
@@ -292,7 +245,7 @@ MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
         (uint64_t)MAPPY_STATE_HZ * MAPPY_FRAME_RATE_DENOMINATOR;
     uint64_t advance = remainder / MAPPY_FRAME_RATE_NUMERATOR;
     if (advance > UINT64_MAX - machine->frame_target)
-        return guest_fault(machine, MAPPY_STOP_CLOCK_LIMIT, 0, machine->pc);
+        return guest_fault(machine, MAPPY_STOP_CLOCK_LIMIT, 0, machine->cpu.pc);
 
     AudioSink sink = {.audio = audio,
                       .first = sample_index(machine->frame_target)};
