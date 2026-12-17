@@ -341,7 +341,8 @@ static void check_prefix_and_read_faults(void)
         const uint8_t code[] = {prefixes[i], 0x00};
         load_program(&machine, code, sizeof(code));
         MappyRun run = mappy_run(&machine, 100);
-        assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == prefixes[i]);
+        assert(run.reason == MAPPY_STOP_OPCODE);
+        assert(run.opcode == prefixes[i] << 8); /* both bytes: 4C00h, 4D00h */
         assert(run.pc == 0x8000 && run.cycles == 0);
 
         uint8_t image[MAPPY_IMAGE_SIZE] = {'M', 'H', 'D', 'G', 1, 1, 0, 0,
@@ -499,6 +500,13 @@ static void check_renderer_modes(void)
         assert(pixels[i] == 0xaa);
     assert(mappy_render(&machine, pixels, sizeof(pixels)) == MAPPY_RENDER_OK);
     assert(pixels[MAPPY_SCREEN_PIXELS] == 0xaa);
+
+    /* A machine that never loaded renders color 0 everywhere. */
+    static const MappyMachine unloaded;
+    assert(mappy_render(&unloaded, pixels, MAPPY_SCREEN_PIXELS) ==
+           MAPPY_RENDER_OK);
+    for (size_t i = 0; i < MAPPY_SCREEN_PIXELS; ++i)
+        assert(pixels[i] == 0);
 }
 
 static void send(MappySound *sound, const uint8_t *bytes, size_t size)
@@ -758,7 +766,8 @@ static void check_prefix_second_bytes(void)
     for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); ++i) {
         load_program(&machine, wrong[i], sizeof(wrong[i]));
         MappyRun run = mappy_run(&machine, 100);
-        assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == wrong[i][0]);
+        assert(run.reason == MAPPY_STOP_OPCODE);
+        assert(run.opcode == (wrong[i][0] << 8 | wrong[i][1]));
         assert(run.pc == 0x8000 && run.cycles == 0);
     }
 
@@ -766,7 +775,7 @@ static void check_prefix_second_bytes(void)
     static const uint8_t skipped[] = {0x69, 0x01, 0x47, 0x01, 0x4c, 0x00};
     load_program(&machine, skipped, sizeof(skipped));
     MappyRun run = mappy_run(&machine, 100);
-    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x4c);
+    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x4c00);
     assert(run.pc == 0x8004 && run.cycles == 14);
 }
 
