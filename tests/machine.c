@@ -359,6 +359,30 @@ static void check_internal_ram(void)
     }
 }
 
+/* A word store is all or nothing across the end of the address space, and a
+ * table call with nothing mapped at its vector stops as a read. */
+static void check_word_store_and_table_call(void)
+{
+    static const uint8_t store[] = {
+        0x34, 0x34, 0x12,      /* LXI H,1234h */
+        0x70, 0x3e, 0xff, 0xff /* SHLD FFFFh */
+    };
+    MappyMachine machine = {0};
+    load_program(&machine, store, sizeof(store));
+    MappyRun run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_WRITE && run.address == 0x0000);
+    assert(run.opcode == 0x703e && run.pc == 0x8003 && run.cycles == 10);
+    assert(machine.ram[MAPPY_RAM_SIZE - 1] == 0);
+
+    static const uint8_t table_call[] = {0x04, 0x00, 0x00, 0x81};
+    load_program(&machine, table_call, sizeof(table_call));
+    run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_READ && run.address == 0x0082);
+    assert(run.pc == 0x8003 && machine.cpu.sp == 0);
+    assert(machine.ram[MAPPY_RAM_SIZE - 1] == 0 &&
+           machine.ram[MAPPY_RAM_SIZE - 2] == 0);
+}
+
 static void check_skip_compares(void)
 {
     static const struct {
@@ -985,6 +1009,7 @@ int main(void)
     check_call_and_return();
     check_refused_call();
     check_internal_ram();
+    check_word_store_and_table_call();
     check_skip_compares();
     check_skip_budget();
     check_port_a_read();

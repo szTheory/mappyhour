@@ -18,6 +18,7 @@ typedef struct {
     MappyCpuStatus refusal;
     int unreadable; /* when set, the address in hole does not read */
     uint16_t hole;
+    int readonly; /* when set, a write to hole is refused */
     MappyCpuPort port;
     uint8_t latch;
 } Flat;
@@ -26,6 +27,8 @@ typedef struct {
 #define SK MAPPY_PSW_SK
 #define HC MAPPY_PSW_HC
 #define CY MAPPY_PSW_CY
+#define L1 MAPPY_PSW_L1
+#define L0 MAPPY_PSW_L0
 
 static Flat flat;
 static uint8_t expected_memory[0x10000];
@@ -45,8 +48,9 @@ static MappyCpuStatus flat_accepts(void *context, uint16_t address,
                                    uint8_t value)
 {
     const Flat *bus = context;
-    (void)address;
     (void)value;
+    if (bus->readonly && address == bus->hole)
+        return MAPPY_CPU_WRITE;
     return bus->refuse ? bus->refusal : MAPPY_CPU_OK;
 }
 
@@ -70,7 +74,8 @@ static const MappyBus bus = {
 
 static int same_cpu(const MappyCpu *a, const MappyCpu *b)
 {
-    return memcmp(a->reg, b->reg, sizeof(a->reg)) == 0 && a->pc == b->pc &&
+    return memcmp(a->reg, b->reg, sizeof(a->reg)) == 0 &&
+           memcmp(a->alt, b->alt, sizeof(a->alt)) == 0 && a->pc == b->pc &&
            a->sp == b->sp && a->psw == b->psw && a->pa == b->pa &&
            a->pb == b->pb && a->pc_latch == b->pc_latch && a->mk == b->mk;
 }
@@ -440,7 +445,210 @@ static const Vector table[] = {
      .after = {.pc = 0x1301, .sp = 0x2000},
      .address = 0x1ffe, .preset = 0x01, .result = 0x01,
      .address2 = 0x1fff, .preset2 = 0x13, .result2 = 0x13,
-     .states = 11}
+     .states = 11},
+
+    /* Any other instruction ends both strings. */
+    {.code = {0x00},
+     .before = {.pc = 0x0100, .psw = L1 | L0},
+     .after = {.pc = 0x0101},
+     .states = 4},
+    /* INX B carries into B and sets no flag. */
+    {.code = {0x12},
+     .before = {.reg = {B = 0x12, C = 0xff}, .pc = 0x0100},
+     .after = {.reg = {B = 0x13}, .pc = 0x0101},
+     .states = 7},
+    /* DCX D borrows from D. */
+    {.code = {0x23},
+     .before = {.reg = {D = 0x13}, .pc = 0x0100, .psw = CY},
+     .after = {.reg = {D = 0x12, E = 0xff}, .pc = 0x0101, .psw = CY},
+     .states = 7},
+    /* MOV A,B and MOV L,A */
+    {.code = {0x0a},
+     .before = {.reg = {B = 0x5a}, .pc = 0x0100},
+     .after = {.reg = {A = 0x5a, B = 0x5a}, .pc = 0x0101},
+     .states = 4},
+    {.code = {0x1f},
+     .before = {.reg = {A = 0x5a}, .pc = 0x0100},
+     .after = {.reg = {A = 0x5a, L = 0x5a}, .pc = 0x0101},
+     .states = 4},
+    /* EX swaps V and A only, EXX the other six only. */
+    {.code = {0x10},
+     .before = {.reg = {V = 1, A = 2, B = 3}, .alt = {V = 4, A = 5, B = 6},
+                .pc = 0x0100},
+     .after = {.reg = {V = 4, A = 5, B = 3}, .alt = {V = 1, A = 2, B = 6},
+               .pc = 0x0101},
+     .states = 4},
+    {.code = {0x11},
+     .before = {.reg = {A = 2, B = 3, L = 7}, .alt = {A = 5, B = 6, L = 8},
+                .pc = 0x0100},
+     .after = {.reg = {A = 2, B = 6, L = 8}, .alt = {A = 5, B = 3, L = 7},
+               .pc = 0x0101},
+     .states = 4},
+    /* RETS returns and sets SK. */
+    {.code = {0x18},
+     .before = {.pc = 0x0100, .sp = 0x1ffe},
+     .after = {.pc = 0x1301, .sp = 0x2000, .psw = SK},
+     .address = 0x1ffe, .preset = 0x01, .result = 0x01,
+     .address2 = 0x1fff, .preset2 = 0x13, .result2 = 0x13,
+     .states = 11},
+    /* LDAW and STAW: the address is V:wa. */
+    {.code = {0x28, 0x40},
+     .before = {.reg = {V = 0x20}, .pc = 0x0100},
+     .after = {.reg = {V = 0x20, A = 0x9c}, .pc = 0x0102},
+     .address = 0x2040, .preset = 0x9c, .result = 0x9c, .states = 10},
+    {.code = {0x38, 0x40},
+     .before = {.reg = {V = 0x20, A = 0x7e}, .pc = 0x0100},
+     .after = {.reg = {V = 0x20, A = 0x7e}, .pc = 0x0102},
+     .address = 0x2040, .result = 0x7e, .states = 10},
+    /* MVIW wa,byte */
+    {.code = {0x71, 0x40, 0x99},
+     .before = {.reg = {V = 0x20}, .pc = 0x0100},
+     .after = {.reg = {V = 0x20}, .pc = 0x0103},
+     .address = 0x2040, .result = 0x99, .states = 13},
+    /* TABLE with A = 4 reads C from PC+6 and B from PC+7. */
+    {.code = {0x21},
+     .before = {.reg = {A = 4}, .pc = 0x0100},
+     .after = {.reg = {A = 4, B = 0xbb, C = 0xcc}, .pc = 0x0101},
+     .address = 0x0106, .preset = 0xcc, .result = 0xcc,
+     .address2 = 0x0107, .preset2 = 0xbb, .result2 = 0xbb,
+     .states = 19},
+    /* BLOCK moves (HL) to (DE) and stays put until C borrows. */
+    {.code = {0x31},
+     .before = {.reg = {C = 1, D = 0x20, H = 0x30}, .pc = 0x0100, .psw = CY},
+     .after = {.reg = {D = 0x20, E = 1, H = 0x30, L = 1}, .pc = 0x0100,
+               .psw = CY},
+     .address = 0x2000, .result = 0x6d,
+     .address2 = 0x3000, .preset2 = 0x6d, .result2 = 0x6d,
+     .states = 13},
+    /* MVIX B,byte */
+    {.code = {0x49, 0x6b},
+     .before = {.reg = {B = 0x20, C = 0x07}, .pc = 0x0100},
+     .after = {.reg = {B = 0x20, C = 0x07}, .pc = 0x0102},
+     .address = 0x2007, .result = 0x6b, .states = 10},
+    /* JRE forward and back, from the address after it. */
+    {.code = {0x4e, 0x10},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x0112},
+     .states = 13},
+    {.code = {0x4f, 0xf0},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x00f2},
+     .states = 13},
+    /* BIT 3,wa skips on a set bit and sets no other flag. */
+    {.code = {0x5b, 0x40},
+     .before = {.reg = {V = 0x20}, .pc = 0x0100},
+     .after = {.reg = {V = 0x20}, .pc = 0x0102, .psw = SK},
+     .address = 0x2040, .preset = 0x08, .result = 0x08, .states = 10},
+    /* CALB is one byte long. */
+    {.code = {0x63},
+     .before = {.reg = {B = 0xab, C = 0xcd}, .pc = 0x0100, .sp = 0x2000},
+     .after = {.reg = {B = 0xab, C = 0xcd}, .pc = 0xabcd, .sp = 0x1ffe},
+     .address = 0x1fff, .result = 0x01, .address2 = 0x1ffe, .result2 = 0x01,
+     .states = 13},
+    /* MVI V,byte, and MVI L, which starts the other string. */
+    {.code = {0x68, 0x42},
+     .before = {.pc = 0x0100},
+     .after = {.reg = {V = 0x42}, .pc = 0x0102},
+     .states = 7},
+    {.code = {0x6f, 0x42},
+     .before = {.pc = 0x0100},
+     .after = {.reg = {L = 0x42}, .pc = 0x0102, .psw = L0},
+     .states = 7},
+    /* JB */
+    {.code = {0x73},
+     .before = {.reg = {B = 0xab, C = 0xcd}, .pc = 0x0100},
+     .after = {.reg = {B = 0xab, C = 0xcd}, .pc = 0xabcd},
+     .states = 4},
+    /* CALF 7Dh 34h calls 0D34h. */
+    {.code = {0x7d, 0x34},
+     .before = {.pc = 0x0100, .sp = 0x2000},
+     .after = {.pc = 0x0d34, .sp = 0x1ffe},
+     .address = 0x1fff, .result = 0x01, .address2 = 0x1ffe, .result2 = 0x02,
+     .states = 16},
+    /* CALT 85h takes its target from 008Ah, here the bytes after it. */
+    {.code = {0x85, 0x78, 0x56},
+     .before = {.pc = 0x0089, .sp = 0x2000},
+     .after = {.pc = 0x5678, .sp = 0x1ffe},
+     .address = 0x1fff, .result = 0x00, .address2 = 0x1ffe, .result2 = 0x8a,
+     .states = 19},
+    /* JR: PC+1 plus a signed 6-bit offset. */
+    {.code = {0xc5},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x0106},
+     .states = 13},
+    {.code = {0xff},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x0100},
+     .states = 13},
+    /* SKC, SKZ, SKNC, SKNZ */
+    {.code = {0x48, 0x0a},
+     .before = {.pc = 0x0100, .psw = CY},
+     .after = {.pc = 0x0102, .psw = CY | SK},
+     .states = 8},
+    {.code = {0x48, 0x1c},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x0102, .psw = SK},
+     .states = 8},
+    /* PUSH B and POP D */
+    {.code = {0x48, 0x1e},
+     .before = {.reg = {B = 0x12, C = 0x34}, .pc = 0x0100, .sp = 0x2000},
+     .after = {.reg = {B = 0x12, C = 0x34}, .pc = 0x0102, .sp = 0x1ffe},
+     .address = 0x1fff, .result = 0x12, .address2 = 0x1ffe, .result2 = 0x34,
+     .states = 17},
+    {.code = {0x48, 0x2f},
+     .before = {.pc = 0x0100, .sp = 0x1ffe},
+     .after = {.reg = {D = 0x12, E = 0x34}, .pc = 0x0102, .sp = 0x2000},
+     .address = 0x1ffe, .preset = 0x34, .result = 0x34,
+     .address2 = 0x1fff, .preset2 = 0x12, .result2 = 0x12,
+     .states = 15},
+    /* STC and CLC */
+    {.code = {0x48, 0x2b},
+     .before = {.pc = 0x0100, .psw = Z | HC},
+     .after = {.pc = 0x0102, .psw = Z | HC | CY},
+     .states = 8},
+    {.code = {0x48, 0x2a},
+     .before = {.pc = 0x0100, .psw = Z | HC | CY},
+     .after = {.pc = 0x0102, .psw = Z | HC},
+     .states = 8},
+    /* RLD and RRD move nibbles between A and (HL). */
+    {.code = {0x48, 0x38},
+     .before = {.reg = {A = 0x12, H = 0x20}, .pc = 0x0100},
+     .after = {.reg = {A = 0x13, H = 0x20}, .pc = 0x0102},
+     .address = 0x2000, .preset = 0x34, .result = 0x42, .states = 17},
+    {.code = {0x48, 0x39},
+     .before = {.reg = {A = 0x12, H = 0x20}, .pc = 0x0100},
+     .after = {.reg = {A = 0x14, H = 0x20}, .pc = 0x0102},
+     .address = 0x2000, .preset = 0x34, .result = 0x23, .states = 17},
+    /* SBCD and LSPD: the low byte is at the word. */
+    {.code = {0x70, 0x1e, 0x00, 0x20},
+     .before = {.reg = {B = 0x12, C = 0x34}, .pc = 0x0100},
+     .after = {.reg = {B = 0x12, C = 0x34}, .pc = 0x0104},
+     .address = 0x2000, .result = 0x34, .address2 = 0x2001, .result2 = 0x12,
+     .states = 20},
+    {.code = {0x70, 0x0f, 0x00, 0x20},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x0104, .sp = 0x1234},
+     .address = 0x2000, .preset = 0x34, .result = 0x34,
+     .address2 = 0x2001, .preset2 = 0x12, .result2 = 0x12,
+     .states = 20},
+    /* MOV V,word and MOV B,word */
+    {.code = {0x70, 0x68, 0x00, 0x20},
+     .before = {.pc = 0x0100},
+     .after = {.reg = {V = 0x9c}, .pc = 0x0104},
+     .address = 0x2000, .preset = 0x9c, .result = 0x9c, .states = 17},
+    {.code = {0x70, 0x6a, 0x00, 0x20},
+     .before = {.pc = 0x0100},
+     .after = {.reg = {B = 0x9c}, .pc = 0x0104},
+     .address = 0x2000, .preset = 0x9c, .result = 0x9c, .states = 17},
+    /* MOV word,V and MOV word,B */
+    {.code = {0x70, 0x78, 0x00, 0x20},
+     .before = {.reg = {V = 0x7e}, .pc = 0x0100},
+     .after = {.reg = {V = 0x7e}, .pc = 0x0104},
+     .address = 0x2000, .result = 0x7e, .states = 17},
+    {.code = {0x70, 0x7a, 0x00, 0x20},
+     .before = {.reg = {B = 0x7e}, .pc = 0x0100},
+     .after = {.reg = {B = 0x7e}, .pc = 0x0104},
+     .address = 0x2000, .result = 0x7e, .states = 17}
 };
 
 #undef AR
@@ -673,6 +881,7 @@ static MappyCpu distinct(uint8_t psw)
 {
     return (MappyCpu){
         .reg = {0x20, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
+        .alt = {0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88},
         .pc = 0x0100, .sp = 0xff80, .psw = psw, .pa = 0x9a, .pb = 0xab,
         .pc_latch = 0xbc, .mk = 0xcd
     };
@@ -924,6 +1133,438 @@ static void check_shifts(void)
     }
 }
 
+/* The high register of BC, DE and HL, numbered 1 to 3 as rp orders them. */
+static const unsigned pair_high[] = {0, MAPPY_REG_B, MAPPY_REG_D, MAPPY_REG_H};
+
+static uint16_t pair_value(const MappyCpu *cpu, unsigned high)
+{
+    return (uint16_t)((uint32_t)cpu->reg[high] << 8 | cpu->reg[high + 1]);
+}
+
+static void set_pair_value(MappyCpu *cpu, unsigned high, uint16_t value)
+{
+    cpu->reg[high] = (uint8_t)(value >> 8);
+    cpu->reg[high + 1] = (uint8_t)value;
+}
+
+/* Every register, pair and addressing mode of the data movement forms. */
+static void check_moves(void)
+{
+    MappyCpu cpu, want;
+    memset(&flat, 0, sizeof(flat));
+
+    for (unsigned r = MAPPY_REG_B; r <= MAPPY_REG_L; ++r) {
+        cpu = distinct(0); /* MOV A,r1 */
+        want = cpu;
+        want.reg[MAPPY_REG_A] = want.reg[r];
+        want.pc += 1;
+        run_one(&cpu, (uint8_t)(0x08 + r), 0, 0);
+        assert(same_cpu(&cpu, &want));
+
+        cpu = distinct(0); /* MOV r1,A */
+        want = cpu;
+        want.reg[r] = want.reg[MAPPY_REG_A];
+        want.pc += 1;
+        run_one(&cpu, (uint8_t)(0x18 + r), 0, 0);
+        assert(same_cpu(&cpu, &want));
+    }
+
+    for (unsigned r = 0; r < MAPPY_REG_COUNT; ++r) {
+        cpu = distinct(0); /* MVI r,byte */
+        want = cpu;
+        want.reg[r] = 0xe7;
+        want.psw = r == MAPPY_REG_A ? L1 : r == MAPPY_REG_L ? L0 : 0;
+        want.pc += 2;
+        run_one(&cpu, (uint8_t)(0x68 + r), 0xe7, 0);
+        assert(same_cpu(&cpu, &want));
+
+        cpu = distinct(0); /* MOV r,word */
+        want = cpu;
+        want.reg[r] = 0xd5;
+        want.pc += 4;
+        flat.memory[0x2080] = 0xd5;
+        flat.memory[0x0102] = 0x80;
+        flat.memory[0x0103] = 0x20;
+        run_one(&cpu, 0x70, (uint8_t)(0x68 + r), 0x80);
+        assert(same_cpu(&cpu, &want));
+
+        cpu = distinct(0); /* MOV word,r */
+        want = cpu;
+        want.pc += 4;
+        flat.memory[0x2080] = 0;
+        run_one(&cpu, 0x70, (uint8_t)(0x78 + r), 0x80);
+        assert(same_cpu(&cpu, &want));
+        assert(flat.memory[0x2080] == want.reg[r]);
+    }
+
+    for (unsigned rp = 0; rp < 4; ++rp) {
+        cpu = distinct(0); /* LXI rp,word */
+        want = cpu;
+        if (rp == 0)
+            want.sp = 0xbeef;
+        else
+            set_pair_value(&want, pair_high[rp], 0xbeef);
+        want.psw = rp == 3 ? L0 : 0;
+        want.pc += 3;
+        run_one(&cpu, (uint8_t)(rp << 4 | 4), 0xef, 0xbe);
+        assert(same_cpu(&cpu, &want));
+
+        for (unsigned down = 0; down < 2; ++down) { /* INX and DCX */
+            static const uint16_t values[] = {0x0000, 0x00ff, 0x0100, 0xffff};
+            for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+                uint16_t next = (uint16_t)(values[i] + (down ? 0xffff : 1));
+                cpu = distinct(Z | HC | CY);
+                if (rp == 0)
+                    cpu.sp = values[i];
+                else
+                    set_pair_value(&cpu, pair_high[rp], values[i]);
+                want = cpu;
+                if (rp == 0)
+                    want.sp = next;
+                else
+                    set_pair_value(&want, pair_high[rp], next);
+                want.pc += 1;
+                run_one(&cpu, (uint8_t)(rp << 4 | (down ? 3 : 2)), 0, 0);
+                assert(same_cpu(&cpu, &want));
+            }
+        }
+
+        /* SSPD SBCD SDED SHLD, then the matching load. */
+        cpu = distinct(0);
+        uint16_t value = rp == 0 ? cpu.sp : pair_value(&cpu, pair_high[rp]);
+        want = cpu;
+        want.pc += 4;
+        flat.memory[0x0102] = 0x80;
+        flat.memory[0x0103] = 0x20;
+        run_one(&cpu, 0x70, (uint8_t)(rp << 4 | 0x0e), 0x80);
+        assert(same_cpu(&cpu, &want));
+        assert(flat.memory[0x2080] == (uint8_t)value);
+        assert(flat.memory[0x2081] == (uint8_t)(value >> 8));
+
+        cpu = distinct(0);
+        want = cpu;
+        if (rp == 0)
+            want.sp = 0x6a5b;
+        else
+            set_pair_value(&want, pair_high[rp], 0x6a5b);
+        want.pc += 4;
+        flat.memory[0x2080] = 0x5b;
+        flat.memory[0x2081] = 0x6a;
+        flat.memory[0x0102] = 0x80;
+        flat.memory[0x0103] = 0x20;
+        run_one(&cpu, 0x70, (uint8_t)(rp << 4 | 0x0f), 0x80);
+        assert(same_cpu(&cpu, &want));
+    }
+
+    /* PUSH then POP of VA BC DE HL */
+    for (unsigned q = 0; q < 4; ++q) {
+        cpu = distinct(0);
+        cpu.sp = 0x4000;
+        uint16_t value = pair_value(&cpu, 2 * q);
+        want = cpu;
+        want.sp = 0x3ffe;
+        want.pc += 2;
+        run_one(&cpu, 0x48, (uint8_t)(q << 4 | 0x0e), 0);
+        assert(same_cpu(&cpu, &want));
+        assert(flat.memory[0x3fff] == (uint8_t)(value >> 8));
+        assert(flat.memory[0x3ffe] == (uint8_t)value);
+
+        set_pair_value(&cpu, 2 * q, 0);
+        want = cpu;
+        set_pair_value(&want, 2 * q, value);
+        want.sp = 0x4000;
+        want.pc += 2;
+        run_one(&cpu, 0x48, (uint8_t)(q << 4 | 0x0f), 0);
+        assert(same_cpu(&cpu, &want));
+    }
+
+    /* LDAX and STAX: (BC) (DE) (HL) (DE)+ (HL)+ (DE)- (HL)- */
+    static const struct {
+        unsigned high;
+        int step;
+    } modes[7] = {
+        {MAPPY_REG_B, 0}, {MAPPY_REG_D, 0}, {MAPPY_REG_H, 0},
+        {MAPPY_REG_D, 1}, {MAPPY_REG_H, 1}, {MAPPY_REG_D, -1},
+        {MAPPY_REG_H, -1}
+    };
+    for (unsigned mode = 1; mode <= 7; ++mode) {
+        unsigned high = modes[mode - 1].high;
+        uint16_t after = (uint16_t)(0x2080 + modes[mode - 1].step);
+
+        cpu = distinct(0);
+        set_pair_value(&cpu, high, 0x2080);
+        want = cpu;
+        set_pair_value(&want, high, after);
+        want.reg[MAPPY_REG_A] = 0x3d;
+        want.pc += 1;
+        flat.memory[0x2080] = 0x3d;
+        run_one(&cpu, (uint8_t)(0x28 + mode), 0, 0);
+        assert(same_cpu(&cpu, &want));
+
+        cpu = distinct(0);
+        set_pair_value(&cpu, high, 0x2080);
+        want = cpu;
+        set_pair_value(&want, high, after);
+        want.pc += 1;
+        flat.memory[0x2080] = 0;
+        run_one(&cpu, (uint8_t)(0x38 + mode), 0, 0);
+        assert(same_cpu(&cpu, &want));
+        assert(flat.memory[0x2080] == want.reg[MAPPY_REG_A]);
+
+        if (mode <= 3) { /* MVIX has BC, DE and HL */
+            cpu = distinct(0);
+            set_pair_value(&cpu, high, 0x2080);
+            want = cpu;
+            want.pc += 2;
+            run_one(&cpu, (uint8_t)(0x48 + mode), (uint8_t)(0xa0 + mode), 0);
+            assert(same_cpu(&cpu, &want));
+            assert(flat.memory[0x2080] == 0xa0 + mode);
+        }
+    }
+}
+
+/* Jumps, the fixed and table calls, bit tests and flag skips. */
+static void check_flow(void)
+{
+    MappyCpu cpu, want;
+    memset(&flat, 0, sizeof(flat));
+
+    for (unsigned low = 0; low < 64; ++low) { /* JR */
+        cpu = distinct(0);
+        want = cpu;
+        want.pc = (uint16_t)(0x0101 + (low < 32 ? (int)low : (int)low - 64));
+        run_one(&cpu, (uint8_t)(0xc0 + low), 0, 0);
+        assert(same_cpu(&cpu, &want));
+
+        cpu = distinct(0); /* CALT: the word at 0080h + 2n */
+        cpu.sp = 0x4000;
+        uint16_t target = (uint16_t)(0x5000 + low);
+        flat.memory[0x0080 + 2 * low] = (uint8_t)target;
+        flat.memory[0x0081 + 2 * low] = (uint8_t)(target >> 8);
+        want = cpu;
+        want.pc = target;
+        want.sp = 0x3ffe;
+        run_one(&cpu, (uint8_t)(0x80 + low), 0, 0);
+        assert(same_cpu(&cpu, &want));
+        assert(flat.memory[0x3fff] == 0x01 && flat.memory[0x3ffe] == 0x01);
+    }
+
+    for (unsigned byte = 0; byte < 256; ++byte) {
+        for (unsigned back = 0; back < 2; ++back) { /* JRE */
+            cpu = distinct(0);
+            want = cpu;
+            want.pc = (uint16_t)(0x0102 + (int)byte - (back ? 256 : 0));
+            run_one(&cpu, (uint8_t)(0x4e + back), (uint8_t)byte, 0);
+            assert(same_cpu(&cpu, &want));
+        }
+    }
+
+    for (unsigned high = 0; high < 8; ++high) { /* CALF */
+        cpu = distinct(0);
+        cpu.sp = 0x4000;
+        want = cpu;
+        want.pc = (uint16_t)(0x0800 + 256 * high + 0x5c);
+        want.sp = 0x3ffe;
+        run_one(&cpu, (uint8_t)(0x78 + high), 0x5c, 0);
+        assert(same_cpu(&cpu, &want));
+    }
+
+    for (unsigned bit = 0; bit < 8; ++bit) { /* BIT n,wa */
+        for (unsigned set = 0; set < 2; ++set) {
+            cpu = distinct(Z | HC | CY);
+            flat.memory[0x2040] =
+                (uint8_t)(set ? 1u << bit : 0xffu & ~(1u << bit));
+            want = cpu;
+            want.psw = (uint8_t)(Z | HC | CY | (set ? SK : 0));
+            want.pc += 2;
+            run_one(&cpu, (uint8_t)(0x58 + bit), 0x40, 0);
+            assert(same_cpu(&cpu, &want));
+        }
+    }
+
+    for (unsigned flags = 0; flags < 4; ++flags) { /* SKC SKZ SKNC SKNZ */
+        const uint8_t psw = (uint8_t)((flags & 1 ? CY : 0) |
+                                      (flags & 2 ? Z : 0));
+        static const struct {
+            uint8_t second, flag, wanted;
+        } tests[] = {
+            {0x0a, CY, CY}, {0x0c, Z, Z}, {0x1a, CY, 0}, {0x1c, Z, 0}
+        };
+        for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); ++i) {
+            cpu = distinct(psw);
+            want = cpu;
+            if ((psw & tests[i].flag) == tests[i].wanted)
+                want.psw |= SK;
+            want.pc += 2;
+            run_one(&cpu, 0x48, tests[i].second, 0);
+            assert(same_cpu(&cpu, &want));
+        }
+    }
+}
+
+/* Run the next instruction where the CPU stands and return its states. */
+static unsigned step_states(MappyCpu *cpu)
+{
+    MappyCpuStep step;
+    assert(mappy_cpu_decode(cpu, &bus, &step) == MAPPY_CPU_OK);
+    assert(mappy_cpu_execute(cpu, &bus, &step) == MAPPY_CPU_OK);
+    return step.states;
+}
+
+static void poke(uint16_t at, const uint8_t *code, size_t size)
+{
+    memcpy(flat.memory + at, code, size);
+}
+
+/* Only the first of a string of MVI A, or of MVI L and LXI H, loads. */
+static void check_strings(void)
+{
+    static const uint8_t code[] = {
+        0x69, 0x01,       /* MVI A,01h loads */
+        0x69, 0x02,       /* ignored */
+        0x6f, 0x03,       /* MVI L,03h loads and ends the A string */
+        0x34, 0x05, 0x04, /* LXI H is ignored */
+        0x6f, 0x06,       /* ignored */
+        0x69, 0x07,       /* loads */
+        0x34, 0x09, 0x08, /* loads H and L */
+        0x6f, 0x0a,       /* ignored */
+        0x00,             /* NOP ends both */
+        0x6f, 0x0b,       /* loads */
+        0x6e, 0x0c,       /* MVI H ends the L string */
+        0x6f, 0x0d        /* loads */
+    };
+    static const struct {
+        uint8_t a, h, l, states, psw;
+    } after[] = {
+        {0x01, 0x00, 0x00, 7, L1}, {0x01, 0x00, 0x00, 7, L1},
+        {0x01, 0x00, 0x03, 7, L0}, {0x01, 0x00, 0x03, 10, L0},
+        {0x01, 0x00, 0x03, 7, L0}, {0x07, 0x00, 0x03, 7, L1},
+        {0x07, 0x08, 0x09, 10, L0}, {0x07, 0x08, 0x09, 7, L0},
+        {0x07, 0x08, 0x09, 4, 0}, {0x07, 0x08, 0x0b, 7, L0},
+        {0x07, 0x0c, 0x0b, 7, 0}, {0x07, 0x0c, 0x0d, 7, L0}
+    };
+    memset(&flat, 0, sizeof(flat));
+    poke(0x0100, code, sizeof(code));
+    MappyCpu cpu = {.pc = 0x0100};
+    for (size_t i = 0; i < sizeof(after) / sizeof(after[0]); ++i) {
+        assert(step_states(&cpu) == after[i].states);
+        assert(cpu.reg[MAPPY_REG_A] == after[i].a);
+        assert(cpu.reg[MAPPY_REG_H] == after[i].h);
+        assert(cpu.reg[MAPPY_REG_L] == after[i].l);
+        assert(cpu.psw == after[i].psw);
+    }
+    assert(cpu.pc == 0x0100 + sizeof(code));
+    ++vectors;
+
+    /* A skipped instruction of a group leaves its string as it was, without
+     * starting one. Any other skipped instruction ends both. */
+    static const struct {
+        uint8_t code[3];
+        uint8_t before, after;
+    } skipped[] = {
+        {{0x69, 0x01}, 0, 0},        {{0x69, 0x01}, L1 | L0, L1},
+        {{0x6f, 0x01}, L1 | L0, L0}, {{0x34, 0x01, 0x02}, L1 | L0, L0},
+        {{0x00}, L1 | L0, 0},        {{0x68, 0x01}, L1 | L0, 0}
+    };
+    for (size_t i = 0; i < sizeof(skipped) / sizeof(skipped[0]); ++i) {
+        memset(&flat, 0, sizeof(flat));
+        poke(0x0100, skipped[i].code, sizeof(skipped[i].code));
+        cpu = (MappyCpu){.pc = 0x0100, .psw = (uint8_t)(SK | skipped[i].before)};
+        (void)step_states(&cpu);
+        assert(cpu.psw == skipped[i].after);
+        assert(cpu.reg[MAPPY_REG_A] == 0 && cpu.reg[MAPPY_REG_L] == 0);
+        ++vectors;
+    }
+}
+
+/* BLOCK with C = 2 takes three steps of 13 states at one address. */
+static void check_block(void)
+{
+    for (unsigned carry = 0; carry < 2; ++carry) {
+        memset(&flat, 0, sizeof(flat));
+        static const uint8_t code[] = {0x31}, source[] = {0xa1, 0xa2, 0xa3};
+        poke(0x0100, code, sizeof(code));
+        poke(0x3000, source, sizeof(source));
+        MappyCpu cpu = {
+            .reg = {[MAPPY_REG_C] = 2, [MAPPY_REG_D] = 0x20,
+                    [MAPPY_REG_H] = 0x30},
+            .pc = 0x0100, .psw = (uint8_t)(carry ? CY : 0)
+        };
+        for (unsigned moved = 1; moved <= 3; ++moved) {
+            assert(step_states(&cpu) == 13);
+            assert(cpu.pc == (moved < 3 ? 0x0100 : 0x0101));
+            assert(cpu.reg[MAPPY_REG_C] == (uint8_t)(2 - moved));
+            assert(pair_value(&cpu, MAPPY_REG_D) == 0x2000 + moved);
+            assert(pair_value(&cpu, MAPPY_REG_H) == 0x3000 + moved);
+            assert(flat.memory[0x2000 + moved - 1] == source[moved - 1]);
+            assert(flat.memory[0x2000 + moved] == 0);
+            assert(cpu.psw == (carry ? CY : 0));
+        }
+        ++vectors;
+    }
+}
+
+/* RETS costs 11 states and then the skip of what it returns to. */
+static void check_rets_cost(void)
+{
+    static const struct {
+        uint8_t code[3];
+        uint8_t length, total;
+    } cases[] = {
+        {{0x0a}, 1, 15},             /* MOV A,B: 11 + 4 */
+        {{0x24, 0x34, 0x12}, 3, 21}, /* LXI D: 11 + 10 */
+        {{0x48, 0x2b}, 2, 19}        /* STC: 11 + 8 */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        memset(&flat, 0, sizeof(flat));
+        static const uint8_t rets[] = {0x18}, to[] = {0x00, 0x02};
+        poke(0x0100, rets, sizeof(rets));
+        poke(0x2000, to, sizeof(to));
+        poke(0x0200, cases[i].code, sizeof(cases[i].code));
+        MappyCpu cpu = {.pc = 0x0100, .sp = 0x2000};
+        unsigned states = step_states(&cpu);
+        assert(states == 11);
+        states += step_states(&cpu);
+        assert(states == cases[i].total);
+        const MappyCpu want = {
+            .pc = (uint16_t)(0x0200 + cases[i].length), .sp = 0x2002
+        };
+        assert(same_cpu(&cpu, &want));
+        ++vectors;
+    }
+}
+
+/* A two-byte store whose second byte is refused writes neither. */
+static void check_partial_write(void)
+{
+    static const struct {
+        uint8_t code[4];
+        uint16_t refused;
+    } cases[] = {
+        {{0x70, 0x3e, 0x00, 0x20}, 0x2001}, /* SHLD 2000h */
+        {{0x48, 0x1e}, 0x1ffe},             /* PUSH B */
+        {{0x44, 0x00, 0x90}, 0x1ffe}        /* CALL */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const MappyCpu before = {
+            .reg = {[MAPPY_REG_B] = 0x11, [MAPPY_REG_C] = 0x22,
+                    [MAPPY_REG_H] = 0x33, [MAPPY_REG_L] = 0x44},
+            .pc = 0x0100, .sp = 0x2000
+        };
+        MappyCpu cpu = before;
+        MappyCpuStep step;
+        assert(place(&cpu, cases[i].code, &step) == MAPPY_CPU_OK);
+        flat.readonly = 1;
+        flat.hole = cases[i].refused;
+        memcpy(expected_memory, flat.memory, sizeof(expected_memory));
+        assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_WRITE);
+        assert(step.address == cases[i].refused && same_cpu(&cpu, &before));
+        assert(memcmp(flat.memory, expected_memory,
+                      sizeof(expected_memory)) == 0);
+        ++vectors;
+    }
+}
+
 /* A refused write leaves the state, PC included, and memory as they were. */
 static void check_refused_write(void)
 {
@@ -1003,7 +1644,21 @@ static unsigned rows_covering(uint8_t page, uint8_t opcode)
  * itself. */
 static int transfers(MappyCpuMnemonic mnemonic)
 {
-    return mnemonic == MAPPY_OP_CALL || mnemonic == MAPPY_OP_RET;
+    switch (mnemonic) {
+    case MAPPY_OP_CALL:
+    case MAPPY_OP_CALB:
+    case MAPPY_OP_CALF:
+    case MAPPY_OP_CALT:
+    case MAPPY_OP_RET:
+    case MAPPY_OP_RETS:
+    case MAPPY_OP_JB:
+    case MAPPY_OP_JR:
+    case MAPPY_OP_JRE:
+    case MAPPY_OP_BLOCK:
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 /* One encoding: legal exactly when a row covers it. Run, it moves PC by the
@@ -1050,6 +1705,11 @@ static void sweep_encoding(uint8_t page, uint8_t opcode)
     assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
     before.pc = (uint16_t)(AT + length);
     before.psw = MAPPY_PSW_Z | MAPPY_PSW_HC | MAPPY_PSW_CY;
+    /* A skipped instruction of a string group leaves its string alone. */
+    if (page == 0 && opcode == 0x69)
+        before.psw |= MAPPY_PSW_L1;
+    if (page == 0 && (opcode == 0x6f || opcode == 0x34))
+        before.psw |= MAPPY_PSW_L0;
     assert(same_cpu(&cpu, &before));
     assert(memcmp(flat.memory, expected_memory, sizeof(expected_memory)) == 0);
 }
@@ -1061,7 +1721,11 @@ static void check_page_counts(void)
     static const struct {
         uint8_t page;
         unsigned legal;
-    } pages_done[] = {{0x60, 224}, {0x64, 180}, {0x70, 105}, {0x74, 15}};
+    } pages_done[] = {
+        /* The first byte has 246 instructions; HLT, SIO, STM, RETI and SOFTI
+         * have no row yet. */
+        {0x00, 241}, {0x60, 224}, {0x64, 180}, {0x70, 129}, {0x74, 15}
+    };
     for (size_t i = 0; i < sizeof(pages_done) / sizeof(pages_done[0]); ++i) {
         unsigned legal = 0;
         for (unsigned opcode = 0; opcode < 256; ++opcode) {
@@ -1109,6 +1773,12 @@ int main(void)
     check_inc_dec();
     check_daa();
     check_shifts();
+    check_moves();
+    check_flow();
+    check_strings();
+    check_block();
+    check_rets_cost();
+    check_partial_write();
     check_reset();
     check_refused_read();
     check_page_counts();
