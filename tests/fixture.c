@@ -284,13 +284,38 @@ static void firmware_program(Program *program)
     jmp(program, MAPPY_CART_BASE + 1);
 }
 
-/* Stand-in cartridge: 'H', a marker cell in video RAM, then a loop. */
+/* Wait for the next INT1 request and clear it. */
+static void wait_int1(Program *program)
+{
+    uint16_t loop = here(program);
+    emit2(program, 0x48, 0x02);     /* SKIT F1: skip the jump once requested */
+    jmp(program, loop);
+}
+
+/* Stand-in cartridge: 'H', a wait for the acknowledge of the sound reset, a
+ * marker cell, the tone bytes with a wait after each but the last, a second
+ * marker, then a loop whose third cell follows player 1 trigger 1. */
 static void cartridge_stand_in(Program *program)
 {
+    static const uint8_t tone[] = {0x02, 0x00, 0x17, 0x10};
+
     emit(program, 'H');
+    wait_int1(program);
     lxi_d(program, MAPPY_VIDEO_BASE);
     mvix_d(program, 0x5a);
-    jmp(program, here(program));
+    lxi_d(program, MAPPY_SOUND_ADDRESS);
+    for (size_t i = 0; i < sizeof(tone); ++i) {
+        if (i > 0)
+            wait_int1(program);
+        mvix_d(program, tone[i]);
+    }
+    lxi_d(program, MAPPY_VIDEO_BASE + 1);
+    mvix_d(program, 0xa5);
+
+    uint16_t loop = here(program);
+    select_column(program, 0xfe);
+    indicator(program, MAPPY_VIDEO_BASE + 2, 0x04, 0xcc);
+    jmp(program, loop);
 }
 
 /* Write one image to standard output. */

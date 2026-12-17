@@ -83,6 +83,7 @@ MappyLoad mappy_load_retail(MappyMachine *machine,
     /* The pin is high at the start of blanking. Setting the level directly
      * latches no request. */
     machine->cpu.lines |= MAPPY_LINE_INT2;
+    mappy_ack_reset(&machine->ack);
     machine->retail = 1;
     machine->loaded = 1;
     return MAPPY_LOAD_OK;

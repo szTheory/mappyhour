@@ -45,13 +45,21 @@ static int entered(const MappyMachine *machine)
            machine->cpu.pc < MAPPY_RAM_BASE;
 }
 
-static int drawn(const MappyMachine *machine)
+/* The acknowledge of the sound reset arrived. */
+static int ready(const MappyMachine *machine)
 {
     return machine->video[0] == 0x5a;
 }
 
+/* Every tone byte but the last was acknowledged. */
+static int sent(const MappyMachine *machine)
+{
+    return machine->video[1] == 0xa5;
+}
+
 static const Checkpoint boot[] = {
-    {"booted", booted}, {"entered", entered}, {"drawn", drawn}
+    {"booted", booted}, {"entered", entered}, {"ready", ready},
+    {"sent", sent}
 };
 
 enum { BOOT_COUNT = sizeof(boot) / sizeof(boot[0]) };
@@ -480,6 +488,9 @@ static void assert_same_guest(const MappyMachine *a, const MappyMachine *b)
     assert(memcmp(a->ram, b->ram, sizeof(a->ram)) == 0);
     assert(memcmp(a->video, b->video, sizeof(a->video)) == 0);
     assert(a->cycles == b->cycles);
+    assert(a->ack.due == b->ack.due && a->ack.pending == b->ack.pending);
+    assert(a->ack.high == b->ack.high && a->ack.pc3 == b->ack.pc3);
+    assert(a->ack.left == b->ack.left && a->ack.pcm == b->ack.pcm);
     assert(memcmp(&a->counters, &b->counters, sizeof(a->counters)) == 0);
 }
 
@@ -512,6 +523,166 @@ static void check_diagnostic_has_no_vblank(void)
     assert(machine.counters.vblank_irqs == 0);
 }
 
+/* The stand-in passes its sound waits at any latency, and not without an
+ * acknowledge. */
+static void check_handshake(void)
+{
+    static const uint64_t latencies[] = {50, 170, 1000, MAPPY_ACK_NEVER};
+    static MappyMachine machine;
+    for (size_t i = 0; i < sizeof(latencies) / sizeof(latencies[0]); ++i) {
+        load(&machine, stand_in_firmware, stand_in_cart);
+        assert(machine.ack.latency == 170);
+        machine.ack.latency = latencies[i];
+        CheckpointResult result =
+            checkpoint_run(&machine, boot, BOOT_COUNT, BOOT_BUDGET);
+        assert(result.run.reason == MAPPY_STOP_BUDGET);
+        if (latencies[i] == MAPPY_ACK_NEVER) {
+            assert(result.reached == 2);
+            assert(strcmp(result.last, "entered") == 0);
+            assert(machine.counters.sound_bytes == 0);
+            assert(machine.counters.sound_acks == 0);
+            continue;
+        }
+        assert(result.reached == BOOT_COUNT);
+        assert(mappy_run(&machine, 20000).reason == MAPPY_STOP_BUDGET);
+        assert(machine.counters.sound_bytes == 4);
+        assert(machine.counters.sound_acks == 4);
+        assert(machine.counters.sound_unknown == 0);
+    }
+}
+
+/* The command shapes: each byte drops INT1 and every byte but the last raises
+ * it again, latency states later. */
+static void check_ack_commands(void)
+{
+    static const struct {
+        uint8_t bytes[10];
+        size_t size;
+    } commands[] = {
+        {{0x00}, 1},
+        {{0x02, 0x00, 0x17, 0x10}, 4},
+        {{0x01}, 10},
+        /* FEh then anything but 00h does not end PCM. */
+        {{0x1f, 0x00, 0xfe, 0x01, 0x00, 0xfe, 0xfe, 0x00}, 8}
+    };
+    MappyAck ack;
+    mappy_ack_reset(&ack);
+    uint64_t now = 1000;
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
+        for (size_t at = 0; at < commands[i].size; ++at, now += 1000) {
+            int more = at + 1 < commands[i].size;
+            assert(mappy_ack_write(&ack, commands[i].bytes[at], now));
+            assert(mappy_ack_unfinished(&ack) == more);
+            assert(!mappy_ack_level(&ack, now));
+            assert(!mappy_ack_level(&ack, now + 169));
+            assert(mappy_ack_level(&ack, now + 170) == more);
+        }
+    }
+    assert(!mappy_ack_write(&ack, 0x7f, now));
+    assert(!mappy_ack_unfinished(&ack));
+    assert(!mappy_ack_level(&ack, now + 170));
+    assert(mappy_ack_write(&ack, 0x02, now));
+    assert(mappy_ack_unfinished(&ack));
+}
+
+static void check_ack_reset_line(void)
+{
+    MappyAck ack;
+    mappy_ack_reset(&ack);
+    mappy_ack_pc3(&ack, 1, 100); /* rising while idle: one acknowledge */
+    assert(!mappy_ack_level(&ack, 269) && mappy_ack_level(&ack, 270));
+    mappy_ack_pc3(&ack, 1, 500); /* no edge */
+    assert(mappy_ack_level(&ack, 500));
+    mappy_ack_pc3(&ack, 0, 600);
+    assert(!mappy_ack_level(&ack, 601));
+    assert(mappy_ack_write(&ack, 0x02, 700)); /* taken while low */
+    assert(mappy_ack_unfinished(&ack) && mappy_ack_level(&ack, 870));
+    assert(mappy_ack_write(&ack, 0x00, 880));
+    mappy_ack_pc3(&ack, 1, 900); /* rising mid-command: nothing new */
+    assert(mappy_ack_level(&ack, 1050));
+    assert(mappy_ack_write(&ack, 0x17, 1100));
+    mappy_ack_pc3(&ack, 0, 1101); /* forget, cancel and drop */
+    assert(!mappy_ack_unfinished(&ack) && !mappy_ack_level(&ack, 2000));
+    mappy_ack_pc3(&ack, 1, 3000);
+    assert(mappy_ack_write(&ack, 0x00, 3010)); /* a whole command */
+    assert(!mappy_ack_level(&ack, 9000));
+
+    /* A due time past the end of guest time never comes, without wrapping. */
+    mappy_ack_reset(&ack);
+    assert(mappy_ack_write(&ack, 0x02, UINT64_MAX - 10));
+    assert(!mappy_ack_level(&ack, 0) && !mappy_ack_level(&ack, UINT64_MAX));
+    ack.latency = MAPPY_ACK_NEVER;
+    assert(mappy_ack_write(&ack, 0x00, 0));
+    assert(!mappy_ack_level(&ack, UINT64_MAX));
+}
+
+/* The guest's PC3 pin is its latch bit in port mode, else low. */
+static void check_guest_reset_line(void)
+{
+    /* Raise PC3 and give the acknowledge time to arrive. */
+    uint8_t program[120] = {0x64, 0x9a, 0x08}; /* ORI PC,08h, then NOPs */
+    static MappyMachine machine;
+    run_program(&machine, program, sizeof(program));
+    assert(machine.cpu.lines & MAPPY_LINE_INT1);
+    assert(machine.counters.sound_acks == 1);
+
+    static const uint8_t drops[][3] = {
+        {0x64, 0x8a, 0xf7}, /* ANI PC,F7h */
+        {0x69, 0xf7, 0x00}  /* MVI A,F7h, for MOV MC,A below */
+    };
+    for (size_t i = 0; i < 2; ++i) {
+        uint8_t then[125];
+        memcpy(then, program, sizeof(program));
+        memcpy(then + sizeof(program), drops[i], 3);
+        then[123] = i ? 0x4d : 0x00;
+        then[124] = i ? 0xc5 : 0x00;
+        run_program(&machine, then, sizeof(then));
+        assert(!(machine.cpu.lines & MAPPY_LINE_INT1));
+        assert(machine.counters.sound_acks == 1);
+    }
+
+    /* PC3 given to its control signal: raising the latch is no edge. */
+    uint8_t control[127] = {0x69, 0xf7, 0x4d, 0xc5, 0x64, 0x9a, 0x08};
+    run_program(&machine, control, sizeof(control));
+    assert(machine.counters.sound_acks == 0);
+
+    /* An unknown byte is counted, and never a stop. */
+    static const uint8_t unknown[] = {0x24, 0x00, 0x36, 0x4a, 0x7f};
+    run_program(&machine, unknown, sizeof(unknown));
+    assert(machine.counters.sound_bytes == 1);
+    assert(machine.counters.sound_unknown == 1);
+}
+
+/* The retail profile gives the usual number of samples, all zero, while the
+ * guest sends its tone. The pad still reaches the guest. */
+static void check_silent_audio(void)
+{
+    static uint8_t image[MAPPY_IMAGE_SIZE] = {
+        'M', 'H', 'D', 'G', 1, 1, 0, 0,
+        0x54, 0x00, 0x80 /* JMP to itself */
+    };
+    static MappyMachine retail, usual;
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    static int16_t other[MAPPY_AUDIO_MAX_SAMPLES];
+    load(&retail, stand_in_firmware, stand_in_cart);
+    assert(mappy_load(&usual, image, sizeof(image)) == MAPPY_LOAD_OK);
+    for (int frame = 0; frame < 60; ++frame) {
+        size_t samples = 0, expected = 0;
+        memset(audio, 0x55, sizeof(audio));
+        assert(mappy_run_frame(&retail, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                               &samples).reason == MAPPY_STOP_BUDGET);
+        assert(mappy_run_frame(&usual, 0, other, MAPPY_AUDIO_MAX_SAMPLES,
+                               &expected).reason == MAPPY_STOP_BUDGET);
+        assert(samples == expected && samples > 0);
+        for (size_t i = 0; i < samples; ++i)
+            assert(audio[i] == 0);
+    }
+    assert(retail.counters.sound_bytes == 4);
+    assert(retail.video[2] == 0xee);
+    run_frames(&retail, MAPPY_INPUT_P1_T1, 1);
+    assert(retail.video[2] == 0xcc);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3)
@@ -537,5 +708,10 @@ int main(int argc, char **argv)
     check_vblank_interrupts();
     check_split_runs();
     check_diagnostic_has_no_vblank();
+    check_handshake();
+    check_ack_commands();
+    check_ack_reset_line();
+    check_guest_reset_line();
+    check_silent_audio();
     return 0;
 }

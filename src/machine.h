@@ -114,6 +114,20 @@ typedef struct {
     uint32_t phase;
 } MappySound;
 
+/* A latency at which no acknowledge arrives, for a negative control. */
+#define MAPPY_ACK_NEVER UINT64_MAX
+
+/* The retail profile's stand-in for the sound processor's handshake (ack.c). */
+typedef struct {
+    uint64_t due;     /* guest time of the pending acknowledge */
+    uint64_t latency; /* states from a byte to its acknowledge, above 0 */
+    uint8_t left;     /* bytes a command of fixed length still expects */
+    uint8_t pcm;      /* nonzero inside a PCM command */
+    uint8_t pending;  /* an acknowledge is due */
+    uint8_t high;     /* the INT1 level */
+    uint8_t pc3;      /* the last level of the reset line */
+} MappyAck;
+
 /* What the retail profile has seen since its load: guest use that is accepted
  * and not modelled, and progress. Every load clears them. */
 typedef struct {
@@ -125,6 +139,9 @@ typedef struct {
     uint64_t per;               /* PER executed */
     uint64_t video_register_writes; /* bytes written to 3400h-3403h */
     uint64_t vblank_irqs; /* interrupts taken to 0020h */
+    uint64_t sound_bytes;   /* bytes written to 3600h, taken silently */
+    uint64_t sound_unknown; /* of those, unknown first bytes of a command */
+    uint64_t sound_acks;    /* acknowledges delivered on INT1 */
 } MappyCounters;
 
 typedef struct {
@@ -142,6 +159,7 @@ typedef struct {
     uint32_t buttons;
     MappyCpu cpu;
     MappySound sound;
+    MappyAck ack;
     MappyCounters counters;
     int loaded;
     int faulted;
@@ -187,6 +205,17 @@ MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
  * machine that never loaded yields MAPPY_RENDER_OK with every pixel 0. */
 MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
                          size_t capacity);
+
+/* The handshake stand-in. All pointers must be non-null. Guest times are in
+ * states; completion is when the writing instruction ends. */
+void mappy_ack_reset(MappyAck *ack);
+/* Take a command byte. Returns zero if it starts an unknown command. */
+int mappy_ack_write(MappyAck *ack, uint8_t byte, uint64_t completion);
+/* The level of the sound processor's reset line, port C bit 3. */
+void mappy_ack_pc3(MappyAck *ack, int level, uint64_t completion);
+/* The INT1 level at a guest time, delivering an acknowledge that is due. */
+int mappy_ack_level(MappyAck *ack, uint64_t cycles);
+int mappy_ack_unfinished(const MappyAck *ack);
 
 /* Accept one command byte. Returns zero, changing nothing, if it is refused. */
 int mappy_sound_write(MappySound *sound, uint8_t byte);
