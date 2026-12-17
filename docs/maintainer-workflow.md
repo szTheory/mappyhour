@@ -5,11 +5,13 @@ After cloning, run `git config core.hooksPath .githooks` once. Run
 source checkout. Add the implementation's checks to this entry point when
 they become available.
 
-Pull requests are gated on Linux only, through the `gate` job. macOS and
+Pull requests are gated on Linux only, through the `ci-gate` job, which includes
+the package build and its RetroArch check. macOS and
 Windows run weekly when `main` has changed, on manual dispatch of the Platforms
 workflow (use it for platform-specific changes), and before a release. The
 Release workflow takes an existing tag and leaves a draft only when Linux,
-macOS, Windows and the RetroArch package check all pass. Publishing the draft is
+macOS, Windows and the RetroArch package check all pass. Publish only such a
+draft; a release made by hand skips these gates. Publishing the draft is
 a separate decision.
 
 The hooks and CI reject reserved private paths in the source index and

@@ -14,7 +14,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -22,10 +22,15 @@ jobs:
           persist-credentials: false
       - run: tools/check.sh
 
+  package:
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ github.sha }}
+
   # The one check for branch protection to require. Add new jobs to needs.
-  gate:
+  ci-gate:
     if: always()
-    needs: [linux]
+    needs: [linux, package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
