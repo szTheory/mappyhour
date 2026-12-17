@@ -859,6 +859,26 @@ typedef struct {
     size_t frames[RECORDED];
 } Recording;
 
+/* Every frame from load submits the samples that are due, none lost or added.
+ * The run is long enough for frames of 802. */
+static void check_audio_total(const Image *diag)
+{
+    enum { FRAMES = 600 };
+    uint64_t total = 0;
+    host.pad[0] = 0;
+    assert(load(diag->bytes, diag->size));
+    for (uint64_t frame = 1; frame <= FRAMES; ++frame) {
+        step();
+        total += host.frames;
+        /* The machine keeps guest time in whole states, then in samples. */
+        uint64_t states = frame * MAPPY_STATE_HZ *
+            MAPPY_FRAME_RATE_DENOMINATOR / MAPPY_FRAME_RATE_NUMERATOR;
+        assert(total == states * MAPPY_AUDIO_RATE / MAPPY_STATE_HZ);
+    }
+    assert(total > 801u * FRAMES);
+    core.retro_unload_game();
+}
+
 /* L and R presses alone: the same pictures and samples as an idle run. */
 static void check_selection_is_host_only(const Image *diag)
 {
@@ -1029,6 +1049,7 @@ int main(int argc, char **argv)
     check_selector(&diag, 1);
     check_descriptors(&diag);
     check_selection_is_host_only(&diag);
+    check_audio_total(&diag);
     check_silent_control(&nosound);
     check_refusals(&diag);
     check_metadata(argv[4]);
