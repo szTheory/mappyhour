@@ -58,9 +58,14 @@ typedef struct {
 } Core;
 
 enum {
-    BLACK = 0x000000, GREEN = 0x00ff00, YELLOW = 0xffff00, GREY = 0xa1a09d,
-    PITCH = MAPPY_SCREEN_WIDTH * 4
+    BLACK = 0x000000, GREEN = 0x00ff00, CYAN = 0x00ffff, RED = 0xff0000,
+    YELLOW = 0xffff00, GREY = 0xa1a09d,
+    PITCH = MAPPY_SCREEN_WIDTH * 4,
+    LAST_KEY_X = 18, LAST_KEY_Y = 12,
+    PADS = 2, MAX_DESCRIPTORS = 32
 };
+
+#define PAD(id) (1u << RETRO_DEVICE_ID_JOYPAD_##id)
 
 static Core core;
 
@@ -74,8 +79,12 @@ static struct {
     unsigned lines;
     char message[64];
     unsigned messages, shutdowns;
+    unsigned message_version;
+    struct retro_input_descriptor descriptors[MAX_DESCRIPTORS];
+    unsigned descriptor_count;
     int refuse_format;
-    int trigger;
+    /* Held RetroPad buttons of each port, one bit per button id. */
+    unsigned pad[PADS];
     /* Nonzero: answer every input query from the generator with this state. */
     uint32_t noise;
 } host;
@@ -109,11 +118,38 @@ static bool host_environment(unsigned command, void *data)
         assert(*(const enum retro_pixel_format *)data ==
                RETRO_PIXEL_FORMAT_XRGB8888);
         return !host.refuse_format;
-    case RETRO_ENVIRONMENT_SET_MESSAGE:
-        snprintf(host.message, sizeof(host.message), "%s",
-                 ((const struct retro_message *)data)->msg);
+    case RETRO_ENVIRONMENT_SET_MESSAGE: {
+        const struct retro_message *message = data;
+        assert(host.message_version == 0 && message->frames == 90);
+        snprintf(host.message, sizeof(host.message), "%s", message->msg);
         ++host.messages;
         return true;
+    }
+    case RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION:
+        if (host.message_version == 0)
+            return false;
+        *(unsigned *)data = host.message_version;
+        return true;
+    case RETRO_ENVIRONMENT_SET_MESSAGE_EXT: {
+        const struct retro_message_ext *message = data;
+        assert(host.message_version >= 1);
+        assert(message->duration == 1500 && message->priority == 1);
+        assert(message->level == RETRO_LOG_INFO);
+        assert(message->target == RETRO_MESSAGE_TARGET_ALL);
+        assert(message->type == RETRO_MESSAGE_TYPE_NOTIFICATION);
+        assert(message->progress == -1);
+        snprintf(host.message, sizeof(host.message), "%s", message->msg);
+        ++host.messages;
+        return true;
+    }
+    case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: {
+        const struct retro_input_descriptor *entry = data;
+        for (host.descriptor_count = 0; entry->description; ++entry) {
+            assert(host.descriptor_count < MAX_DESCRIPTORS);
+            host.descriptors[host.descriptor_count++] = *entry;
+        }
+        return true;
+    }
     case RETRO_ENVIRONMENT_SHUTDOWN:
         ++host.shutdowns;
         return true;
@@ -162,8 +198,8 @@ static int16_t host_input_state(unsigned port, unsigned device, unsigned index,
     (void)index;
     if (host.noise)
         return (int16_t)(next_random(&host.noise) & 1u);
-    return port == 0 && device == RETRO_DEVICE_JOYPAD &&
-           id == RETRO_DEVICE_ID_JOYPAD_B && host.trigger;
+    return device == RETRO_DEVICE_JOYPAD && port < PADS && id < 16 &&
+           (host.pad[port] >> id & 1u);
 }
 
 /* ISO C has no conversion from an object pointer to a function pointer. */
@@ -252,18 +288,18 @@ static void check_description(void)
     assert(av.timing.sample_rate == 48000.0);
 }
 
-static unsigned check_trigger(const Image *diag)
+static void check_trigger(const Image *diag)
 {
     assert(load(diag->bytes, diag->size));
     assert(strcmp(host.line, "content loaded") == 0);
 
-    host.trigger = 0;
+    host.pad[0] = 0;
     step();
     assert(cell_is(9, 4, GREY));
     assert(pixel(0, 0) == BLACK);
     assert(sounding() == 0);
 
-    host.trigger = 1;
+    host.pad[0] = PAD(B);
     size_t audible = 0;
     for (int i = 0; i < 3; ++i) {
         step();
@@ -272,22 +308,21 @@ static unsigned check_trigger(const Image *diag)
         audible += sounding();
     }
     assert(audible > 0);
-    host.trigger = 0;
+    host.pad[0] = 0;
     core.retro_unload_game();
-    return 1;
 }
 
 /* The same program without its sound writes: the picture answers, silently. */
 static void check_silent_control(const Image *nosound)
 {
     assert(load(nosound->bytes, nosound->size));
-    host.trigger = 1;
+    host.pad[0] = PAD(B);
     for (int i = 0; i < 3; ++i) {
         step();
         assert(cell_is(9, 4, YELLOW));
         assert(sounding() == 0);
     }
-    host.trigger = 0;
+    host.pad[0] = 0;
     core.retro_unload_game();
 }
 
@@ -300,6 +335,283 @@ static void check_refusals(const Image *diag)
     host.refuse_format = 1;
     assert(!load(diag->bytes, diag->size));
     host.refuse_format = 0;
+}
+
+/* Every control: the button that holds it, its cell and lit colour. A keypad
+ * key has no button of its own. The keys are listed in selector order; number
+ * is 0 to 9 for keys 0 to 9, 10 for CL and 11 for EN. */
+typedef struct {
+    unsigned port, button;
+    int column, row;
+    uint32_t color;
+    const char *key;
+    int number;
+} Control;
+
+static const Control controls[] = {
+    {0, PAD(LEFT), 5, 4, YELLOW, NULL, 0},
+    {0, PAD(UP), 6, 3, YELLOW, NULL, 0},
+    {0, PAD(DOWN), 6, 5, YELLOW, NULL, 0},
+    {0, PAD(RIGHT), 7, 4, YELLOW, NULL, 0},
+    {0, PAD(B), 9, 4, YELLOW, NULL, 0},
+    {0, PAD(A), 11, 4, YELLOW, NULL, 0},
+    {1, PAD(LEFT), 5, 8, YELLOW, NULL, 0},
+    {1, PAD(UP), 6, 7, YELLOW, NULL, 0},
+    {1, PAD(DOWN), 6, 9, YELLOW, NULL, 0},
+    {1, PAD(RIGHT), 7, 8, YELLOW, NULL, 0},
+    {1, PAD(B), 9, 8, YELLOW, NULL, 0},
+    {1, PAD(A), 11, 8, YELLOW, NULL, 0},
+    {0, PAD(START), 23, 3, RED, NULL, 0},
+    {0, 0, 16, 3, CYAN, "1", 1},
+    {0, 0, 18, 3, CYAN, "2", 2},
+    {0, 0, 20, 3, CYAN, "3", 3},
+    {0, 0, 16, 5, CYAN, "4", 4},
+    {0, 0, 18, 5, CYAN, "5", 5},
+    {0, 0, 20, 5, CYAN, "6", 6},
+    {0, 0, 16, 7, CYAN, "7", 7},
+    {0, 0, 18, 7, CYAN, "8", 8},
+    {0, 0, 20, 7, CYAN, "9", 9},
+    {0, 0, 16, 9, CYAN, "CL", 10},
+    {0, 0, 18, 9, CYAN, "0", 0},
+    {0, 0, 20, 9, CYAN, "EN", 11}
+};
+
+enum {
+    CONTROLS = sizeof(controls) / sizeof(controls[0]),
+    KEYS = 12,
+    FIRST_KEY = CONTROLS - KEYS
+};
+
+/* The colour of the last-key cell is the palette colour number + 2. */
+static const uint32_t latch_colors[KEYS] = {
+    0x0000ff, 0xa100ff, 0x00ff00, 0xa0ff9d, 0x00ffff, 0x00a100,
+    0xff0000, 0xffa100, 0xff00ff, 0xffa09f, 0xffff00, 0xa3a000
+};
+
+static uint32_t idle[MAPPY_SCREEN_PIXELS];
+
+/* A fresh game with nothing held; its idle picture is kept. */
+static void start_idle(const Image *diag)
+{
+    host.pad[0] = host.pad[1] = 0;
+    assert(load(diag->bytes, diag->size));
+    step();
+    memcpy(idle, host.pixels, sizeof(idle));
+}
+
+/* The pixels that differ from the idle picture are exactly those of the listed
+ * cells. */
+static void changed_only(const int (*cells)[2], size_t count)
+{
+    for (int y = 0; y < MAPPY_SCREEN_HEIGHT; ++y) {
+        for (int x = 0; x < MAPPY_SCREEN_WIDTH; ++x) {
+            int expected = 0;
+            for (size_t i = 0; i < count; ++i)
+                expected |= (x + 24) / 8 == cells[i][0] &&
+                            (y + 23) / 16 == cells[i][1];
+            assert((pixel(x, y) != idle[y * MAPPY_SCREEN_WIDTH + x]) ==
+                   expected);
+        }
+    }
+}
+
+/* One frame with these buttons on port 0, then one with none. */
+static void tap(unsigned buttons)
+{
+    host.pad[0] = buttons;
+    step();
+    host.pad[0] = 0;
+    step();
+}
+
+/* Hold X for one frame and check that exactly the listed key is down. */
+static void press_selected(const Control *key)
+{
+    const int cells[2][2] = {
+        {key->column, key->row}, {LAST_KEY_X, LAST_KEY_Y}
+    };
+    host.pad[0] = PAD(X);
+    step();
+    assert(cell_is(key->column, key->row, CYAN));
+    assert(cell_is(LAST_KEY_X, LAST_KEY_Y, latch_colors[key->number]));
+    changed_only(cells, 2);
+    host.pad[0] = 0;
+    step();
+    assert(cell_is(key->column, key->row, GREY));
+    changed_only(cells + 1, 1);
+}
+
+static void check_button(const Image *diag, const Control *control)
+{
+    int cells[2][2] = {{control->column, control->row}, {23, 5}};
+    /* Player 1 trigger 1 also lights the sound marker. */
+    size_t count = control->port == 0 && control->button == PAD(B) ? 2 : 1;
+    start_idle(diag);
+    assert(cell_is(control->column, control->row, GREY));
+    host.pad[control->port] = control->button;
+    step();
+    assert(cell_is(control->column, control->row, control->color));
+    changed_only((const int (*)[2])cells, count);
+    host.pad[control->port] = 0;
+    step();
+    assert(cell_is(control->column, control->row, GREY));
+    changed_only((const int (*)[2])cells, 0);
+    core.retro_unload_game();
+}
+
+/* The key is reached with L and R only, then held with X. */
+static void check_key(const Image *diag, size_t position)
+{
+    start_idle(diag);
+    for (size_t i = 0; i < position; ++i)
+        tap(PAD(R));
+    press_selected(&controls[FIRST_KEY + position]);
+    core.retro_unload_game();
+}
+
+static unsigned check_controls(const Image *diag, unsigned *keypad)
+{
+    unsigned inputs = 0;
+    *keypad = 0;
+    for (size_t i = 0; i < CONTROLS; ++i) {
+        if (controls[i].key) {
+            check_key(diag, i - FIRST_KEY);
+            ++*keypad;
+        } else {
+            check_button(diag, &controls[i]);
+        }
+        ++inputs;
+    }
+    return inputs;
+}
+
+/* Buttons with no control leave the picture and the selection alone. */
+static void check_unused_buttons(const Image *diag)
+{
+    static const struct {
+        unsigned port, button;
+    } unused[] = {
+        {0, PAD(SELECT)}, {0, PAD(Y)}, {1, PAD(SELECT)}, {1, PAD(Y)},
+        {1, PAD(START)}, {1, PAD(L)}, {1, PAD(R)}, {1, PAD(X)}
+    };
+    start_idle(diag);
+    unsigned messages = host.messages;
+    for (size_t i = 0; i < sizeof(unused) / sizeof(unused[0]); ++i) {
+        host.pad[unused[i].port] = unused[i].button;
+        step();
+        changed_only(NULL, 0);
+        host.pad[unused[i].port] = 0;
+    }
+    assert(host.messages == messages);
+    core.retro_unload_game();
+}
+
+/* The next change sends exactly this one message, however long it is held. */
+static void select_one(unsigned button, const char *name)
+{
+    char expected[16];
+    snprintf(expected, sizeof(expected), "Keypad: %s", name);
+    unsigned messages = host.messages;
+    host.pad[0] = button;
+    for (int i = 0; i < 3; ++i)
+        step();
+    host.pad[0] = 0;
+    step();
+    assert(host.messages == messages + 1);
+    assert(strcmp(host.message, expected) == 0);
+}
+
+static void check_selector(const Image *diag, unsigned message_version)
+{
+    const Control *one = &controls[FIRST_KEY];
+    host.message_version = message_version;
+
+    start_idle(diag);
+    unsigned messages = host.messages;
+    step();
+    assert(host.messages == messages);
+    for (size_t i = 1; i <= KEYS; ++i)
+        select_one(PAD(R), controls[FIRST_KEY + i % KEYS].key);
+    select_one(PAD(L), "EN");
+    select_one(PAD(R), "1");
+
+    /* Both edges in one frame change nothing. */
+    messages = host.messages;
+    tap(PAD(L) | PAD(R));
+    assert(host.messages == messages);
+    press_selected(one);
+
+    /* The key is latched when X goes down, and L and R wait for X to go up. */
+    host.pad[0] = PAD(X);
+    step();
+    static const unsigned during[] = {PAD(R), 0, PAD(L), 0, PAD(R)};
+    for (size_t i = 0; i < sizeof(during) / sizeof(during[0]); ++i) {
+        host.pad[0] = PAD(X) | during[i];
+        step();
+        assert(cell_is(one->column, one->row, CYAN));
+        assert(cell_is(LAST_KEY_X, LAST_KEY_Y, latch_colors[one->number]));
+    }
+    /* R stays held after X: that is not a new press. */
+    host.pad[0] = PAD(R);
+    step();
+    host.pad[0] = 0;
+    step();
+    assert(host.messages == messages);
+    press_selected(one);
+
+    /* Reset and load both select 1 again. */
+    select_one(PAD(R), "2");
+    core.retro_reset();
+    step();
+    press_selected(one);
+    select_one(PAD(R), "2");
+    core.retro_unload_game();
+    start_idle(diag);
+    press_selected(one);
+    core.retro_unload_game();
+    host.message_version = 0;
+}
+
+static void check_descriptors(const Image *diag)
+{
+    static const struct {
+        unsigned port, id;
+        const char *name;
+    } expected[] = {
+        {0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left"},
+        {0, RETRO_DEVICE_ID_JOYPAD_UP, "Up"},
+        {0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down"},
+        {0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right"},
+        {0, RETRO_DEVICE_ID_JOYPAD_B, "Trigger 1"},
+        {0, RETRO_DEVICE_ID_JOYPAD_A, "Trigger 2"},
+        {0, RETRO_DEVICE_ID_JOYPAD_START, "Pause"},
+        {0, RETRO_DEVICE_ID_JOYPAD_L, "Previous keypad key"},
+        {0, RETRO_DEVICE_ID_JOYPAD_R, "Next keypad key"},
+        {0, RETRO_DEVICE_ID_JOYPAD_X, "Press keypad key"},
+        {1, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left"},
+        {1, RETRO_DEVICE_ID_JOYPAD_UP, "Up"},
+        {1, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down"},
+        {1, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right"},
+        {1, RETRO_DEVICE_ID_JOYPAD_B, "Trigger 1"},
+        {1, RETRO_DEVICE_ID_JOYPAD_A, "Trigger 2"}
+    };
+    enum { EXPECTED = sizeof(expected) / sizeof(expected[0]) };
+
+    host.descriptor_count = 0;
+    assert(load(diag->bytes, diag->size));
+    assert(host.descriptor_count == EXPECTED);
+    for (size_t i = 0; i < EXPECTED; ++i) {
+        unsigned found = 0;
+        for (size_t n = 0; n < EXPECTED; ++n) {
+            const struct retro_input_descriptor *entry = &host.descriptors[n];
+            found += entry->port == expected[i].port &&
+                     entry->device == RETRO_DEVICE_JOYPAD &&
+                     entry->index == 0 && entry->id == expected[i].id &&
+                     strcmp(entry->description, expected[i].name) == 0;
+        }
+        assert(found == 1);
+    }
+    core.retro_unload_game();
 }
 
 /* The value of one key = "value" line of the .info file. */
@@ -437,19 +749,44 @@ typedef struct {
     size_t frames[RECORDED];
 } Recording;
 
+/* L and R presses alone: the same pictures and samples as an idle run. */
+static void check_selection_is_host_only(const Image *diag)
+{
+    static Recording idle_run, selecting;
+    static const unsigned buttons[RECORDED] = {PAD(R), 0, PAD(L), PAD(R)};
+    Recording *runs[] = {&idle_run, &selecting};
+    for (int run = 0; run < 2; ++run) {
+        memset(runs[run], 0, sizeof(*runs[run]));
+        assert(load(diag->bytes, diag->size));
+        unsigned messages = host.messages;
+        for (int i = 0; i < RECORDED; ++i) {
+            host.pad[0] = run ? buttons[i] : 0;
+            step();
+            memcpy(runs[run]->pixels[i], host.pixels, sizeof(host.pixels));
+            memcpy(runs[run]->stereo[i], host.stereo,
+                   host.frames * 2 * sizeof(host.stereo[0]));
+            runs[run]->frames[i] = host.frames;
+        }
+        host.pad[0] = 0;
+        assert(host.messages == messages + (run ? 3u : 0u));
+        core.retro_unload_game();
+    }
+    assert(memcmp(&idle_run, &selecting, sizeof(idle_run)) == 0);
+}
+
 /* Idle, then trigger 1 held. */
 static void record(Recording *recording)
 {
     memset(recording, 0, sizeof(*recording));
     for (int i = 0; i < RECORDED; ++i) {
-        host.trigger = i > 0;
+        host.pad[0] = i > 0 ? PAD(B) : 0;
         step();
         memcpy(recording->pixels[i], host.pixels, sizeof(host.pixels));
         memcpy(recording->stereo[i], host.stereo,
                host.frames * 2 * sizeof(host.stereo[0]));
         recording->frames[i] = host.frames;
     }
-    host.trigger = 0;
+    host.pad[0] = 0;
 }
 
 static void check_reset_and_reload(const Image *diag)
@@ -557,7 +894,14 @@ int main(int argc, char **argv)
     core.retro_init();
 
     check_description();
-    unsigned inputs = check_trigger(&diag);
+    check_trigger(&diag);
+    unsigned keypad = 0;
+    unsigned inputs = check_controls(&diag, &keypad);
+    check_unused_buttons(&diag);
+    check_selector(&diag, 0);
+    check_selector(&diag, 1);
+    check_descriptors(&diag);
+    check_selection_is_host_only(&diag);
     check_silent_control(&nosound);
     check_refusals(&diag);
     check_metadata(argv[4]);
@@ -570,7 +914,7 @@ int main(int argc, char **argv)
 
     core.retro_deinit();
     assert(dlclose(module) == 0);
-    printf("libretro ok inputs=%u lifecycle=checked random=%u\n", inputs,
-           random);
+    printf("libretro ok inputs=%u keypad=%u lifecycle=checked random=%u\n",
+           inputs, keypad, random);
     return 0;
 }
