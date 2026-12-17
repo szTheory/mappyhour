@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "machine.h"
 
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
@@ -16,6 +17,7 @@ typedef struct {
 
 static void emit(Program *program, uint8_t byte)
 {
+    assert(program->at < MAPPY_CART_SIZE);
     program->code[program->at++] = byte;
 }
 

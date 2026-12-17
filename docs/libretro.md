@@ -32,9 +32,10 @@ Each frame polls input once, runs one machine frame and submits one picture and
 one batch of audio.
 
 **Guest stop.** A guest fault is logged once with its reason, instruction PC,
-opcode, address and cycle count. The message shows all but the cycle count, for
-example `guest stopped: opcode pc=8005 opcode=06 address=8005`. The core does not ask the frontend to shut down. It
-keeps submitting the last rendered picture, with 801 silent samples per frame.
+opcode, address and cycle count. An opcode with a prefix byte shows both bytes,
+as four hex digits. The message shows all but the cycle count, for example
+`guest stopped: opcode pc=8005 opcode=06 address=8005`. The core does not ask
+the frontend to shut down. It keeps submitting the last rendered picture, with 801 silent samples per frame.
 
 **Unsupported video.** A video mode the machine does not render is logged once
 as `video unsupported`, shown once as that message, and the last rendered

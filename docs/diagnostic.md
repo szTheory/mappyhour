@@ -14,8 +14,9 @@ The guest loads DE with `0x2000`, loads A with `0x5a`, and stores A to the first
 mapped video RAM byte. The store completes at cycle 24 and the guest then loops.
 The negative program follows the same path with `0x59`. The diagnostic runner
 evaluates the byte after a budget of 64 cycles. A guest fault reports its
-instruction PC, opcode, address and elapsed cycles. If the opcode fetch itself
-failed, the opcode field is zero. Refusals and guest stops use path-free output.
+instruction PC, opcode, address and elapsed cycles. A prefixed opcode shows
+both bytes, or the prefix alone if the second cannot be fetched. If the opcode
+fetch itself failed, the opcode field is zero. Refusals and guest stops use path-free output.
 
 ## Interactive diagnostic
 

@@ -53,7 +53,7 @@ MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size)
 }
 
 static MappyRun guest_fault(MappyMachine *machine, MappyStop reason,
-                            uint8_t opcode, uint16_t address)
+                            uint16_t opcode, uint16_t address)
 {
     machine->fault = (MappyRun){
         .reason = reason, .cycles = machine->cycles, .pc = machine->cpu.pc,
@@ -185,7 +185,7 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
         MappyCpuStatus status =
             mappy_cpu_decode(&machine->cpu, &bus, &step);
         uint16_t pc = machine->cpu.pc;
-        uint8_t opcode = step.bytes[0];
+        uint16_t opcode = step.opcode;
 
         /* The order of these decides which stop is reported. */
         if (step.states > budget)

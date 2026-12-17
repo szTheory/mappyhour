@@ -88,7 +88,9 @@ typedef struct {
     uint64_t cycles;
     uint16_t pc;
     uint16_t address;
-    uint8_t opcode;
+    /* The first instruction byte. A prefixed instruction whose two bytes were
+     * both fetched has the prefix in bits 8-15 and the second byte below. */
+    uint16_t opcode;
 } MappyRun;
 
 /* Behavioral tone model behind the sound command address. */
@@ -116,7 +118,10 @@ typedef struct {
     MappyRun fault;
 } MappyMachine;
 
-/* Zero-initialize once. Admission copies the image and resets guest state.
+/* machine must be non-null for mappy_load, mappy_run and mappy_render.
+ * mappy_run_frame alone refuses a null machine.
+ *
+ * Zero-initialize once. Admission copies the image and resets guest state.
  * A refused load preserves the instance. Image storage must not overlap it. */
 MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size);
 
@@ -135,7 +140,9 @@ MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
                          int16_t *audio, size_t capacity, size_t *samples);
 
 /* Write one MAPPY_SCREEN_WIDTH by MAPPY_SCREEN_HEIGHT image of color numbers,
- * row by row. The buffer is untouched unless the result is MAPPY_RENDER_OK. */
+ * row by row. The buffer is untouched unless the result is MAPPY_RENDER_OK. A
+ * null or short buffer yields MAPPY_RENDER_TOO_SMALL. A zero-initialized
+ * machine that never loaded yields MAPPY_RENDER_OK with every pixel 0. */
 MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
                          size_t capacity);
 
