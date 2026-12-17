@@ -124,8 +124,8 @@ in `.local/reference/`:
 - optionally `title.tolerate` and `gameplay.tolerate`
 
 A script line is `hold N [button ...]`, which holds those buttons for N frames;
-`shot title` or `shot gameplay`, each exactly once; or `play`, which this tool
-ignores and qualification uses. `#` starts a comment. The buttons are `p1-` and
+`shot title` or `shot gameplay`, each exactly once; or `play`, which starts the
+window that qualification measures and changes nothing here. `#` starts a comment. The buttons are `p1-` and
 `p2-` with `left`, `up`, `down`, `right`, `t1` or `t2`, and `key0` to `key9`,
 `cl`, `en` and `pause`. A script holds at most 36,000 frames and 64 KiB.
 
@@ -151,6 +151,52 @@ SKIPPED is not a pass. So far no reference has been captured and no real run has
 been made. How MAME's frame count lines up with a script frame is not yet known:
 guest cycle 0 is taken as the start of blanking (A5 in
 [the retail profile](retail.md)).
+
+## Qualification
+
+`python3 -I tools/private-qualify.py` runs everything the two tools above need
+and more, on the same files: `.local/owner/`, `.local/reference/` and
+`--root` as for them. It prints a line naming the source revision and whether
+the tree had changes, a line for each stage and an overall last line.
+
+| Stage | What it passes on |
+| --- | --- |
+| `boot` | the private boot, with its figures at the default latency |
+| `frames` | both shots match their references |
+| `play` | no guest stop, at least 3600 frames after `play`, no 600 unchanged pictures in a row there (an assumed freeze threshold), silence, a run with no input that does not show the gameplay reference, and a run without directions that draws something else |
+| `replay` | a second run of the script gives the same frames and counts |
+| `ramff` | the play checks and both references again, with the CPU's RAM and the video RAM filled 0xFF after loading |
+
+A script for it therefore has a `play` line, then at least 3600 frames of
+`hold` that use directions, before `shot gameplay`.
+
+| Result | Reasons | Exit |
+| --- | --- | --- |
+| `PASS` | `none` | 0 |
+| `SKIPPED` | `no-files`, `cartridge-count`, `no-script`, or `no-reference` for a stage that needs a reference that was refused | 0 |
+| `FAIL` | those of the boot and frames tools, `video-unsupported` (any frame, not only a shot), `play-too-short`, `freeze`, `not-silent`, `control-started`, `directions-no-effect`, `replay-differs` | 1 |
+| `ERROR` | `script`, `tolerate`, `build`, `run`, `timeout`, `internal` or `log` | 2 |
+
+The last line is the worst of the stages in the order `FAIL`, `ERROR`,
+`SKIPPED`, `PASS`, so a stage that did not run never gives `PASS`.
+
+`play` also reports `play_frames`, `still_max` (the longest run of unchanged
+pictures in the window), counts of what the guest did that is not modelled, and
+`realtime_x10`, the guest time over the wall time of the run in tenths. That
+time includes drawing and digesting every frame, and nothing is required of it.
+
+The same lines are written to `.local/qualify/log.txt`, replacing the last
+run's. It holds fixed names, integers and the source revision, with no path,
+address, opcode or digest. Only this log is meant to be shared.
+
+Its limits:
+
+- It tests a build of the source tree, not the release archive, so acceptance
+  (QUAL-03) records the archive's digest separately.
+- The directions check shows that directions change the picture, not that an
+  object moves as commanded. The owner has to watch that.
+- MAME shares our geometry and palette.
+- No real run has been made.
 
 ## GCC gate
 

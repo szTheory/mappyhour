@@ -244,6 +244,8 @@ python3 -I tests/private_trace.py
 python3 -I tests/private_boot.py
 # The private frame comparison, on authored images and stand-ins only.
 python3 -I tests/private_frames.py
+# The private qualification's verdicts and log, on stand-ins only.
+python3 -I tests/private_qualify.py
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
