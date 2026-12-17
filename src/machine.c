@@ -4,8 +4,10 @@
 #include <string.h>
 
 /* The four bytes at the end of video memory are the video chip's registers.
- * PER is 48 3C. */
-enum { VIDEO_REGISTERS = 0x3400, PER_OPCODE = 0x483c };
+ * PER is 48 3C, and INT2 enters at 0020h. */
+enum { VIDEO_REGISTERS = 0x3400, PER_OPCODE = 0x483c, INT2_VECTOR = 0x0020 };
+
+enum { FRAME_LINES = 262, FIRST_BLANK_LINE = 240 };
 
 /* Port A selects columns and port B reads rows, both active low. Indexed by
  * input bit; pause is not part of the matrix. */
@@ -78,15 +80,27 @@ MappyLoad mappy_load_retail(MappyMachine *machine,
     }
     memcpy(machine->cart, cart, sizeof(machine->cart));
     mappy_cpu_reset(&machine->cpu); /* PC 0: the firmware's first byte */
+    /* The pin is high at the start of blanking. Setting the level directly
+     * latches no request. */
+    machine->cpu.lines |= MAPPY_LINE_INT2;
     machine->retail = 1;
     machine->loaded = 1;
     return MAPPY_LOAD_OK;
 }
 
+/* The raster has 262 lines a frame and blanks from line 240. Guest time 0 is
+ * taken to be the start of blanking. */
 int mappy_vblank(uint64_t cycles)
 {
-    (void)cycles;
-    return 0;
+    /* A frame is period / MAPPY_FRAME_RATE_NUMERATOR states, and the phase is
+     * the part of one in period-ths. Reducing first keeps the products small. */
+    const uint64_t period =
+        (uint64_t)MAPPY_STATE_HZ * MAPPY_FRAME_RATE_DENOMINATOR;
+    uint64_t phase =
+        cycles % period * (uint64_t)MAPPY_FRAME_RATE_NUMERATOR % period;
+    uint64_t line =
+        (FIRST_BLANK_LINE + phase * FRAME_LINES / period) % FRAME_LINES;
+    return line >= FIRST_BLANK_LINE;
 }
 
 static MappyRun guest_fault(MappyMachine *machine, MappyStop reason,
@@ -307,6 +321,8 @@ static void observe(MappyMachine *machine, const MappyCpu *before,
     if ((before->mb == 0xff && now->mb != 0xff) || taken != 0)
         ++counters->port_modes;
 
+    if (step->kind == MAPPY_CPU_STEP_INTERRUPT && now->pc == INT2_VECTOR)
+        ++counters->vblank_irqs;
     if (step->kind != MAPPY_CPU_STEP_INSTRUCTION)
         return;
     if (pc >= MAPPY_CART_BASE)
@@ -325,6 +341,10 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
     };
 
     while (budget > 0) {
+        /* The pins follow guest time alone, so a split run sees the same. */
+        if (machine->retail)
+            mappy_cpu_set_line(&machine->cpu, MAPPY_LINE_INT2,
+                               mappy_vblank(machine->cycles));
         MappyCpuStep step;
         MappyCpuStatus status =
             mappy_cpu_decode(&machine->cpu, &bus, &step);
