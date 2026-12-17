@@ -159,6 +159,19 @@ static int read_rom(const MappyMachine *machine, uint16_t address,
     return 0;
 }
 
+/* The retail board's two ROMs, whose writes are ignored and counted: the
+ * counter for this address, or NULL if it is neither. */
+static uint64_t *rom_write_counter(MappyMachine *machine, uint16_t address)
+{
+    if (!machine->retail || in_ram(address))
+        return NULL;
+    if (address < MAPPY_FIRMWARE_SIZE)
+        return &machine->counters.firmware_writes;
+    if (address >= MAPPY_CART_BASE)
+        return &machine->counters.cart_writes;
+    return NULL;
+}
+
 /* The one decode of mapped memory, for fetch and data. The sound address is
  * write-only. */
 static int bus_read(void *context, uint16_t address, uint8_t *value)
@@ -178,8 +191,9 @@ static int bus_read(void *context, uint16_t address, uint8_t *value)
 static MappyCpuStatus bus_accepts(void *context, uint16_t address,
                                   uint8_t value)
 {
-    const MappyMachine *machine = ((const Bus *)context)->machine;
-    if (in_video(address) || in_ram(address))
+    MappyMachine *machine = ((const Bus *)context)->machine;
+    if (in_video(address) || in_ram(address) ||
+        rom_write_counter(machine, address))
         return MAPPY_CPU_OK;
     if (address != MAPPY_SOUND_ADDRESS)
         return MAPPY_CPU_WRITE;
@@ -198,6 +212,11 @@ static void bus_write(void *context, uint16_t address, uint8_t value)
     }
     if (in_ram(address)) {
         bus->machine->ram[address - MAPPY_RAM_BASE] = value;
+        return;
+    }
+    uint64_t *ignored = rom_write_counter(bus->machine, address);
+    if (ignored) {
+        ++*ignored;
         return;
     }
     if (bus->sink)
@@ -271,6 +290,9 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
         if (status != MAPPY_CPU_OK)
             return guest_fault(machine, stop_of(status), opcode, step.address);
 
+        if (machine->retail && step.kind == MAPPY_CPU_STEP_INSTRUCTION &&
+            pc >= MAPPY_CART_BASE)
+            ++machine->counters.cart_instructions;
         machine->cycles = context.completion;
         budget -= step.states;
     }
