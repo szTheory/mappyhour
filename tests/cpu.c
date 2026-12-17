@@ -101,12 +101,16 @@ static int same_cpu(const MappyCpu *a, const MappyCpu *b)
            a->sp == b->sp && a->psw == b->psw && a->pa == b->pa &&
            a->pb == b->pb && a->pc_latch == b->pc_latch && a->mk == b->mk &&
            a->mb == b->mb && a->mc == b->mc && a->tm0 == b->tm0 &&
-           a->tm1 == b->tm1;
+           a->tm1 == b->tm1 && a->iff == b->iff &&
+           a->ei_delay == b->ei_delay && a->requests == b->requests &&
+           a->timer == b->timer && a->prescaler == b->prescaler &&
+           a->timer_running == b->timer_running &&
+           a->timer_ff == b->timer_ff;
 }
 
-/* One instruction: the whole state before and after, and at most one byte of
- * memory, preset to one value and left as another. Every other byte of memory
- * must be unchanged. */
+/* One instruction: the whole state before and after, and at most three bytes of
+ * memory, each preset to one value and left as another. Every other byte of
+ * memory must be unchanged. */
 typedef struct {
     uint8_t code[4];
     MappyCpu before, after;
@@ -116,6 +120,9 @@ typedef struct {
     /* A second byte of memory, for the two-byte forms. Unused if zero. */
     uint16_t address2;
     uint8_t preset2, result2;
+    /* A third, for the interrupt return. Unused if zero. */
+    uint16_t address3;
+    uint8_t preset3, result3;
 } Vector;
 
 #define V [MAPPY_REG_V]
@@ -716,7 +723,32 @@ static const Vector table[] = {
     {.code = {0x70, 0x7a, 0x00, 0x20},
      .before = {.reg = {B = 0x7e}, .pc = 0x0100},
      .after = {.reg = {B = 0x7e}, .pc = 0x0104},
-     .address = 0x2000, .result = 0x7e, .states = 17}
+     .address = 0x2000, .result = 0x7e, .states = 17},
+    /* STM loads TM1:TM0, 12 bits, restarts the prescaler and starts. Its own
+     * states are not counted. */
+    {.code = {0x19},
+     .before = {.pc = 0x0100, .tm0 = 0x34, .tm1 = 0xf2, .timer = 0x0fff,
+                .prescaler = 5},
+     .after = {.pc = 0x0101, .tm0 = 0x34, .tm1 = 0xf2, .timer = 0x0234,
+               .timer_running = 1, .timer_ff = 1},
+     .states = 4},
+    /* EI, held off for one instruction, and DI, at once. */
+    {.code = {0x48, 0x20},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x0102, .iff = 1, .ei_delay = 1},
+     .states = 8},
+    {.code = {0x48, 0x24},
+     .before = {.pc = 0x0100, .iff = 1, .ei_delay = 1},
+     .after = {.pc = 0x0102},
+     .states = 8},
+    /* RETI pops PCL, PCH and PSW and leaves IFF alone. */
+    {.code = {0x62},
+     .before = {.pc = 0x0100, .sp = 0x1ffd},
+     .after = {.pc = 0x1301, .sp = 0x2000, .psw = Z | SK | HC | CY},
+     .address = 0x1ffd, .preset = 0x01, .result = 0x01,
+     .address2 = 0x1ffe, .preset2 = 0x13, .result2 = 0x13,
+     .address3 = 0x1fff, .preset3 = 0x71, .result3 = 0x71,
+     .states = 15}
 };
 
 #undef AR
@@ -757,10 +789,14 @@ static void check_vectors(void)
         flat.memory[v->address] = v->preset;
         if (v->address2 != 0)
             flat.memory[v->address2] = v->preset2;
+        if (v->address3 != 0)
+            flat.memory[v->address3] = v->preset3;
         memcpy(expected_memory, flat.memory, sizeof(expected_memory));
         expected_memory[v->address] = v->result;
         if (v->address2 != 0)
             expected_memory[v->address2] = v->result2;
+        if (v->address3 != 0)
+            expected_memory[v->address3] = v->result3;
         assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
         assert(same_cpu(&cpu, &v->after));
         assert(memcmp(flat.memory, expected_memory,
@@ -1791,6 +1827,106 @@ static void check_refused_stack(void)
     ++vectors;
 }
 
+/* Decode the next step, check its kind and cost, run it. */
+static void step_of(MappyCpu *cpu, MappyCpuStepKind kind, unsigned states)
+{
+    MappyCpuStep step;
+    assert(mappy_cpu_decode(cpu, &bus, &step) == MAPPY_CPU_OK);
+    assert(step.kind == kind && step.states == states);
+    assert(mappy_cpu_execute(cpu, &bus, &step) == MAPPY_CPU_OK);
+}
+
+/* The main program starts the timer so that it borrows during SKC, which leaves
+ * a skip pending; the handler at 0008h counts itself in B and returns. */
+static void check_timer_interrupt(void)
+{
+    static const uint8_t main_code[] = {
+        0x69, 0x1f, 0x4d, 0xc6, /* MVI A,1Fh; MOV TM0,A: 32 counts */
+        0x69, 0xfd, 0x4d, 0xc3, /* MVI A,FDh; MOV MK,A: INTT only */
+        0x48, 0x20,             /* EI */
+        0x48, 0x2b,             /* STC */
+        0x19                    /* STM */
+    };
+    static const uint8_t handler[] = {
+        0x42,                   /* INR B */
+        0x48, 0x20,             /* EI */
+        0x62                    /* RETI */
+    };
+    /* 62 NOPs, cleared memory, are 248 states; SKC makes 256. */
+    enum { SKC_AT = 0x010d + 62, AFTER = SKC_AT + 2 };
+    memset(&flat, 0, sizeof(flat));
+    poke(0x0008, handler, sizeof(handler));
+    poke(0x0100, main_code, sizeof(main_code));
+    static const uint8_t tail[] = {0x48, 0x0a, 0x41}; /* SKC; INR A */
+    poke(SKC_AT, tail, sizeof(tail));
+
+    MappyCpu cpu;
+    mappy_cpu_reset(&cpu);
+    cpu.pc = 0x0100;
+    cpu.sp = 0x4000;
+    while (cpu.pc != SKC_AT)
+        (void)step_states(&cpu);
+    assert(cpu.requests == 0 && cpu.iff == 1 && !cpu.ei_delay);
+    step_of(&cpu, MAPPY_CPU_STEP_INSTRUCTION, 8); /* SKC */
+    assert(cpu.requests == MAPPY_IRQ_INTT && cpu.psw == (SK | CY));
+    assert(cpu.timer == 0x1f && !cpu.timer_ff);
+
+    step_of(&cpu, MAPPY_CPU_STEP_INTERRUPT, MAPPY_IRQ_STATES);
+    assert(cpu.pc == 0x0008 && cpu.sp == 0x3ffd);
+    assert(cpu.psw == CY && !cpu.iff && cpu.requests == 0);
+    assert(flat.memory[0x3fff] == (SK | CY));
+    assert(flat.memory[0x3ffe] == (AFTER >> 8));
+    assert(flat.memory[0x3ffd] == (AFTER & 0xff));
+
+    /* The handler runs unskipped. */
+    step_of(&cpu, MAPPY_CPU_STEP_INSTRUCTION, 4);
+    assert(cpu.reg[MAPPY_REG_B] == 1);
+    step_of(&cpu, MAPPY_CPU_STEP_INSTRUCTION, 8);  /* EI */
+    step_of(&cpu, MAPPY_CPU_STEP_INSTRUCTION, 15); /* RETI */
+    assert(cpu.pc == AFTER && cpu.sp == 0x4000 && cpu.psw == (SK | CY));
+    assert(cpu.iff && !cpu.ei_delay);
+    step_of(&cpu, MAPPY_CPU_STEP_INSTRUCTION, 4); /* INR A, skipped */
+    assert(cpu.reg[MAPPY_REG_A] == 0xfd && cpu.psw == CY);
+    ++vectors;
+}
+
+/* Entry waits for no instruction while EI's delay holds, and a refused push
+ * changes nothing. */
+static void check_interrupt_entry(void)
+{
+    const MappyCpu before = {
+        .pc = 0x0100, .sp = 0x2000, .iff = 1, .requests = MAPPY_IRQ_INTT,
+        .psw = SK | L1 | L0 | Z
+    };
+    MappyCpu cpu = before;
+    MappyCpuStep step;
+    memset(&flat, 0, sizeof(flat));
+
+    cpu.ei_delay = 1;
+    step_of(&cpu, MAPPY_CPU_STEP_INSTRUCTION, 4); /* a skipped NOP */
+    assert(!cpu.ei_delay && cpu.pc == 0x0101 && cpu.requests != 0);
+
+    for (unsigned refused = 0x1ffd; refused <= 0x1fff; ++refused) {
+        cpu = before;
+        memset(&flat, 0, sizeof(flat));
+        flat.readonly = 1;
+        flat.hole = (uint16_t)refused;
+        assert(mappy_cpu_decode(&cpu, &bus, &step) == MAPPY_CPU_OK);
+        assert(step.kind == MAPPY_CPU_STEP_INTERRUPT);
+        assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_WRITE);
+        assert(step.address == refused && same_cpu(&cpu, &before));
+        assert(flat.memory[0x1fff] == 0 && flat.memory[0x1ffd] == 0);
+        ++vectors;
+    }
+
+    cpu = before;
+    memset(&flat, 0, sizeof(flat));
+    step_of(&cpu, MAPPY_CPU_STEP_INTERRUPT, 19);
+    assert(cpu.psw == Z && cpu.pc == 0x0008 && !cpu.iff);
+    assert(flat.memory[0x1fff] == (SK | L1 | L0 | Z));
+    ++vectors;
+}
+
 /* The prefix bytes of the instruction set, each opening a second page. */
 static const uint8_t pages[] = {0x48, 0x4c, 0x4d, 0x60, 0x64, 0x70, 0x74};
 
@@ -1826,6 +1962,7 @@ static int transfers(MappyCpuMnemonic mnemonic)
     case MAPPY_OP_JR:
     case MAPPY_OP_JRE:
     case MAPPY_OP_BLOCK:
+    case MAPPY_OP_RETI:
         return 1;
     default:
         return 0;
@@ -1893,10 +2030,9 @@ static void check_page_counts(void)
         uint8_t page;
         unsigned legal;
     } pages_done[] = {
-        /* The first byte has 246 instructions; HLT, STM, RETI and SOFTI have
-         * no row yet. Page 48 has 39; the five SKIT, five SKNIT, EI and DI
-         * have none. */
-        {0x00, 242}, {0x48, 27}, {0x4c, 197}, {0x4d, 201}, {0x60, 224},
+        /* The first byte has 246 instructions; HLT and SOFTI have no row yet.
+         * Page 48 has 39; the five SKIT and five SKNIT have none. */
+        {0x00, 244}, {0x48, 29}, {0x4c, 197}, {0x4d, 201}, {0x60, 224},
         {0x64, 180}, {0x70, 129}, {0x74, 15}
     };
     for (size_t i = 0; i < sizeof(pages_done) / sizeof(pages_done[0]); ++i) {
@@ -1960,6 +2096,8 @@ int main(void)
     check_page_counts();
     check_refused_write();
     check_refused_stack();
+    check_timer_interrupt();
+    check_interrupt_entry();
     check_sweep();
     printf("cpu ok rows=%u vectors=%u\n", (unsigned)MAPPY_CPU_ROW_COUNT,
            vectors);

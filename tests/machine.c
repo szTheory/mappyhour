@@ -1096,6 +1096,64 @@ static void check_prefix_second_bytes(void)
     assert(run.pc == 0x8006);
 }
 
+/* A timer interrupt pushes into internal RAM and reaches the vector, where no
+ * firmware is mapped: the stop names it. */
+static void check_timer_interrupt(void)
+{
+    static const uint8_t code[] = {
+        0x04, 0xc0, 0xff, /* LXI SP,FFC0h */
+        0x69, 0x07,       /* MVI A,07h */
+        0x4d, 0xc6,       /* MOV TM0,A: a period of 64 states */
+        0x69, 0xfd,       /* MVI A,FDh */
+        0x4d, 0xc3,       /* MOV MK,A: INTT only */
+        0x48, 0x2b,       /* STC */
+        0x48, 0x20,       /* EI */
+        0x19,             /* STM, which ends at state 64 */
+        0xff              /* JR itself, 13 states */
+    };
+    static MappyMachine machine;
+    load_program(&machine, code, sizeof(code));
+    /* The fifth JR passes the borrow. The entry then waits for its 19 states. */
+    MappyRun run = mappy_run(&machine, 129);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 129);
+    run = mappy_run(&machine, MAPPY_IRQ_STATES - 1);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 129);
+    assert(run.pc == 0x8010 && machine.cpu.sp == 0xffc0);
+
+    run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_FETCH && run.pc == 0x0008);
+    assert(run.address == 0x0008 && run.cycles == 148);
+    assert(machine.cpu.sp == 0xffbd && !machine.cpu.iff);
+    assert(machine.ram[0x3f] == MAPPY_PSW_CY);
+    assert(machine.ram[0x3e] == 0x80 && machine.ram[0x3d] == 0x10);
+
+    /* Any split of the budget stops at the same place. */
+    static MappyMachine split;
+    for (uint32_t step = 19; step <= 64; ++step) {
+        load_program(&split, code, sizeof(code));
+        MappyRun part;
+        do
+            part = mappy_run(&split, step);
+        while (part.reason == MAPPY_STOP_BUDGET && part.cycles < 148);
+        part = mappy_run(&split, step);
+        assert(part.reason == run.reason && part.pc == run.pc);
+        assert(part.cycles == run.cycles);
+        assert(memcmp(split.ram, machine.ram, sizeof(split.ram)) == 0);
+    }
+
+    /* A stack in the cartridge refuses the push, and nothing changes. */
+    static const uint8_t refused[] = {
+        0x04, 0x00, 0x90, 0x69, 0x00, 0x4d, 0xc6, 0x69, 0xfd, 0x4d, 0xc3,
+        0x48, 0x20, 0x19, 0xff
+    };
+    load_program(&machine, refused, sizeof(refused));
+    run = mappy_run(&machine, 200);
+    assert(run.reason == MAPPY_STOP_WRITE && run.opcode == 0);
+    assert(run.pc == 0x800e && run.address == 0x8fff);
+    assert(machine.cpu.sp == 0x9000 && machine.cpu.iff);
+    assert(machine.cpu.requests == MAPPY_IRQ_INTT);
+}
+
 static void check_frame_limits(void)
 {
     static const uint8_t spin[] = {0x54, 0x00, 0x80};
@@ -1175,6 +1233,7 @@ int main(void)
     check_volume_change_and_refusal();
     check_sound_address();
     check_prefix_second_bytes();
+    check_timer_interrupt();
     check_frame_limits();
     check_random_frames();
     return 0;
