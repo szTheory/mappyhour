@@ -6,6 +6,7 @@ images only, each case in a temporary private directory. It never reads the
 real private directory.
 """
 
+import importlib.util
 import os
 import struct
 import subprocess
@@ -24,6 +25,11 @@ GREY = 0xa1a09d
 YELLOW = 0xffff00
 # The stand-in's block at map cell 3089h.
 BLOCK = (48, 41, 8, 16)
+
+# 'H', then an encoding no instruction has.
+ILLEGAL = b"H\x06"
+# 'H', LXI D,3400h, a video mode that is not rendered, then a jump to itself.
+BAD_MODE = b"H\x24\x00\x34\x4a\x05\x54\x06\x80"
 
 SCRIPT = """# authored
 hold 30
@@ -142,12 +148,173 @@ def check_exchanged(top, firmware, cart):
                            "private-frames: FAIL reason=mismatch"]
 
 
-CHECKS = (check_pass, check_exchanged)
+def load_tool():
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("private_frames_tool", TOOL)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def numbers(*blocks, background=1):
+    """A screen of color numbers."""
+    return bytes(colour for row in picture(*blocks, background=background)
+                 for colour in row)
+
+
+def check_compare():
+    """The comparison itself, on authored color-number images."""
+    compare = load_tool().compare
+    shape = numbers((60, 70, 4, 4, 9))
+    assert compare(shape, shape) == ("none", 0, 0)
+    assert compare(numbers((61, 70, 4, 4, 9)), shape) == ("mismatch", 8, 0)
+    two = numbers((48, 40, 8, 8, 12), (48, 48, 8, 8, 2))
+    swapped = numbers((48, 40, 8, 8, 2), (48, 48, 8, 8, 12))
+    assert compare(swapped, two) == ("mismatch", 128, 0)
+    blank = numbers()
+    assert compare(blank, blank) == ("reference-uniform", 0, 0)
+    # What is left after the tolerated pixels is what has to vary.
+    everything = {70 * WIDTH + x for x in range(60, 64)}
+    line = numbers((60, 70, 4, 1, 9))
+    assert compare(line, line, everything) == ("reference-uniform", 0, 0)
+
+
+def refused(top, status, line, **environment):
+    assert run(top, status, **environment) == ["private-frames: " + line]
+
+
+def check_references(top, firmware, cart):
+    """A bad reference is told before anything is built."""
+    title, gameplay = references()
+    small = png(picture(BLOCK + (GREY,), width=WIDTH - 1))
+    off_palette = png(picture(BLOCK + (0x123456,)))
+    # The right size and a sound header, but an interlaced layout.
+    interlaced = bytearray(title)
+    interlaced[28] = 1
+    cases = (
+        ("no-title", None, gameplay, "reference-missing"),
+        ("no-gameplay", title, None, "reference-missing"),
+        ("uniform", png(picture()), gameplay, "reference-uniform"),
+        ("size", title, small, "reference-size"),
+        ("text", b"not a PNG", gameplay, "reference-format"),
+        ("short", title[:40], gameplay, "reference-format"),
+        ("layout", bytes(interlaced), gameplay, "reference-format"),
+        ("huge", title + bytes(4 << 20), gameplay, "reference-format"),
+        ("colour", title, off_palette, "reference-colour"))
+    for name, first, second, reason in cases:
+        case = os.path.join(top, name)
+        plant(case, firmware, cart, title=first, gameplay=second)
+        # A compiler that fails shows that nothing was built or run.
+        refused(case, 1, "FAIL reason=" + reason, CC="false")
+    good = os.path.join(top, "good")
+    plant(good, firmware, cart, title=title, gameplay=gameplay)
+    refused(good, 2, "ERROR reason=build", CC="false")
+
+
+def check_tolerate(top, firmware, cart):
+    """The reference holds one 4 by 4 block that the frame does not."""
+    planted = png(picture(BLOCK + (GREY,), (100, 100, 4, 4, YELLOW)))
+    gameplay = references()[1]
+
+    def case(name, tolerate):
+        directory = os.path.join(top, name)
+        plant(directory, firmware, cart, title=planted, gameplay=gameplay)
+        write(os.path.join(directory, "local", "reference",
+                           "title.tolerate"), tolerate.encode())
+        return directory
+
+    assert run(case("exact", "# the block\n100 100 4 4\n"), 0) == [
+        shot("title", "PASS", "none", 0, 16),
+        shot("gameplay", "PASS", "none", 0), "private-frames: PASS"]
+    assert run(case("part", "100 100 4 3\n"), 1)[0] == \
+        shot("title", "FAIL", "mismatch", 4, 12)
+    # One sixteenth of the screen is the limit, overlaps counted once.
+    most = "0 150 192 13\n0 163 168 1\n"
+    assert 192 * 13 + 168 == 2664
+    assert run(case("limit", "100 100 4 4\n" * 2), 0)[-1] == \
+        "private-frames: PASS"
+    assert run(case("cap", most), 1)[0] == \
+        shot("title", "FAIL", "mismatch", 16)
+    for name, tolerate in (
+            ("over", most + "0 0 1 1\n"), ("right", "189 0 4 4\n"),
+            ("below", "0 219 4 4\n"), ("negative", "-1 0 4 4\n"),
+            ("empty", "0 0 0 4\n"), ("words", "0 0 4\n"),
+            ("letters", "a b c d\n"), ("long", "#" * 65537)):
+        refused(case(name, tolerate), 2, "ERROR reason=tolerate", CC="false")
+
+
+def check_skipped(top, firmware, cart):
+    title, gameplay = references()
+    os.makedirs(os.path.join(top, "empty", "local"))
+    refused(os.path.join(top, "empty"), 0, "SKIPPED reason=no-files")
+    two = os.path.join(top, "two")
+    plant(two, firmware, cart, title=title, gameplay=gameplay)
+    write(os.path.join(two, "local", "owner", "cart", "second.rom"), cart)
+    refused(two, 0, "SKIPPED reason=cartridge-count")
+    bare = os.path.join(top, "bare")
+    plant(bare, firmware, cart, script=None)
+    refused(bare, 0, "SKIPPED reason=no-script")
+    loose = os.path.join(top, "loose")
+    plant(loose, cart=cart, title=title, gameplay=gameplay)
+    refused(loose, 0, "SKIPPED reason=no-files")
+
+
+def check_script(top, firmware, cart):
+    title, gameplay = references()
+    both = "shot title\nshot gameplay\n"
+    cases = (
+        ("button", "hold 1 p3-t1\n" + both),
+        ("shot", both + "shot ending\n"),
+        ("missing", "hold 1\nshot title\n"),
+        ("repeated", both + "shot title\n"),
+        ("command", "wait 1\n" + both),
+        ("count", "hold -1\n" + both),
+        ("frames", "hold 36000\nhold 1\n" + both),
+        ("size", both + "#" * 65536))
+    for name, script in cases:
+        case = os.path.join(top, name)
+        plant(case, firmware, cart, script, title, gameplay)
+        refused(case, 2, "ERROR reason=script", CC="false")
+    # Every button name, a play line and a comment are taken.
+    buttons = " ".join(load_tool().BUTTONS)
+    accepted = os.path.join(top, "accepted")
+    plant(accepted, firmware, cart,
+          "hold 30 # settle\nshot title\nplay 600\nhold 30 %s\n"
+          "shot gameplay\n" % buttons, title, gameplay)
+    assert run(accepted, 0)[-1] == "private-frames: PASS"
+
+
+def check_guest(top, firmware, cart):
+    title, gameplay = references()
+    for name, patched, reason in (
+            ("illegal", ILLEGAL, "guest-stop"),
+            ("mode", BAD_MODE, "video-unsupported")):
+        case = os.path.join(top, name)
+        plant(case, firmware, patched.ljust(8192, b"\x00"), title=title,
+              gameplay=gameplay)
+        refused(case, 1, "FAIL reason=" + reason)
+
+
+def check_usage(top, firmware, cart):
+    """A usage error names no argument."""
+    usage = "usage: private-frames.py [--root DIR]\n"
+    for arguments in (["/planted/title"], ["--root"], ["--planted=/title"]):
+        result = subprocess.run(
+            [sys.executable, "-I", TOOL, *arguments], cwd=top,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, timeout=600)
+        assert (result.returncode, result.stdout, result.stderr) == \
+            (2, "", usage), (result.returncode, result.stdout, result.stderr)
+
+
+CHECKS = (check_pass, check_exchanged, check_references, check_tolerate,
+          check_skipped, check_script, check_guest, check_usage)
 
 
 def main():
     with tempfile.TemporaryDirectory() as work:
         firmware, cart = stand_ins(work)
+    check_compare()
     for check in CHECKS:
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), firmware, cart)
