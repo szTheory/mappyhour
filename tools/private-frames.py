@@ -231,6 +231,13 @@ def read_references(root):
         if uniform(reference, tolerated):
             raise Stop("FAIL", "reference-uniform")
         references[name] = reference, tolerated
+    # One picture under both names would let one screen pass for both.
+    (title, title_tolerated), (gameplay, gameplay_tolerated) = \
+        (references[name] for name in SHOTS)
+    tolerated = title_tolerated | gameplay_tolerated
+    if all(a == b or at in tolerated
+           for at, (a, b) in enumerate(zip(title, gameplay))):
+        raise Stop("FAIL", "reference-same")
     return references
 
 

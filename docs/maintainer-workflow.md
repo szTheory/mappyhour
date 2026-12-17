@@ -133,9 +133,10 @@ Capture a reference before looking at our picture of the same scene: the tool
 draws nothing until every reference is present and valid. It is an 8-bit RGB or
 RGBA, non-interlaced PNG of the 192 by 222 native pixels in the adapter's
 sixteen colours, under 4 MiB, with at least two colours outside its tolerated
-pixels. A tolerate line is `x y w h` in pixels, and one list may cover at most
-2664 pixels, a sixteenth of the screen. MAME shares our geometry and palette,
-so also compare one photograph or footage of real hardware by eye.
+pixels. The two must also differ outside the pixels that either list
+tolerates. A tolerate line is `x y w h` in pixels, and one list may cover at
+most 2664 pixels, a sixteenth of the screen. MAME shares our geometry and
+palette, so also compare one photograph or footage of real hardware by eye.
 
 Each shot has a line with `differing`, the pixels that do not match, and
 `tolerated`, those excused by the list.
@@ -144,7 +145,7 @@ Each shot has a line with `differing`, the pixels that do not match, and
 | --- | --- | --- |
 | `PASS` | both shots match their references outside tolerated pixels | 0 |
 | `SKIPPED reason=` | `no-files`, `cartridge-count` or `no-script`: nothing was run | 0 |
-| `FAIL reason=` | `wrong-size`, `reference-missing`, `reference-format`, `reference-size`, `reference-colour`, `reference-uniform`, `guest-stop`, `video-unsupported` or `mismatch` | 1 |
+| `FAIL reason=` | `wrong-size`, `reference-missing`, `reference-format`, `reference-size`, `reference-colour`, `reference-uniform`, `reference-same`, `guest-stop`, `video-unsupported` or `mismatch` | 1 |
 | `ERROR reason=` | `script`, `tolerate`, `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
 
 SKIPPED is not a pass. So far no reference has been captured and no real run has

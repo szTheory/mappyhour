@@ -211,6 +211,28 @@ def check_references(top, firmware, cart):
     refused(good, 2, "ERROR reason=build", CC="false")
 
 
+def check_same(top, firmware, cart):
+    """Nothing passes unless the two screens are shown to differ."""
+    title, gameplay = references()
+    both = os.path.join(top, "one-image")
+    # One image under both names, and both shots on the title screen.
+    plant(both, firmware, cart, "hold 30\nshot title\nshot gameplay\n",
+          title, title)
+    refused(both, 1, "FAIL reason=reference-same", CC="false")
+    # Apart only where a list tolerates it.
+    covered = os.path.join(top, "covered")
+    plant(covered, firmware, cart, title=title,
+          gameplay=png(picture(BLOCK + (GREY,), (100, 100, 4, 4, YELLOW))))
+    write(os.path.join(covered, "local", "reference", "title.tolerate"),
+          b"100 100 4 4\n")
+    refused(covered, 1, "FAIL reason=reference-same", CC="false")
+    # Proper references and one screen shot twice.
+    once = os.path.join(top, "one-screen")
+    plant(once, firmware, cart, "hold 30\nshot title\nshot gameplay\n",
+          title, gameplay)
+    assert run(once, 1)[-1] == "private-frames: FAIL reason=mismatch"
+
+
 def check_tolerate(top, firmware, cart):
     """The reference holds one 4 by 4 block that the frame does not."""
     planted = png(picture(BLOCK + (GREY,), (100, 100, 4, 4, YELLOW)))
@@ -308,7 +330,7 @@ def check_usage(top, firmware, cart):
 
 
 CHECKS = (check_pass, check_exchanged, check_references, check_tolerate,
-          check_skipped, check_script, check_guest, check_usage)
+          check_skipped, check_script, check_guest, check_usage, check_same)
 
 
 def main():
