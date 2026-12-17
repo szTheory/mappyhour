@@ -172,6 +172,9 @@ def check_compare():
     two = numbers((48, 40, 8, 8, 12), (48, 48, 8, 8, 2))
     swapped = numbers((48, 40, 8, 8, 2), (48, 48, 8, 8, 12))
     assert compare(swapped, two) == ("mismatch", 128, 0)
+    # A frame of another length never matches.
+    assert compare(b"", shape)[0] == "mismatch"
+    assert compare(shape[:-1], shape)[0] == "mismatch"
     blank = numbers()
     assert compare(blank, blank) == ("reference-uniform", 0, 0)
     # What is left after the tolerated pixels is what has to vary.

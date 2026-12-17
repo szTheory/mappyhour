@@ -157,6 +157,8 @@ def compare(frame, reference, tolerated=frozenset()):
     """Reason, differing pixels and differing pixels that were tolerated."""
     if uniform(reference, tolerated):
         return "reference-uniform", 0, 0
+    if len(frame) != len(reference):
+        return "mismatch", len(reference), 0
     different = [at for at, (a, b) in enumerate(zip(frame, reference))
                  if a != b]
     excused = sum(at in tolerated for at in different)
