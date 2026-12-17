@@ -93,7 +93,7 @@ class Stand:
 
 def check_launch(stand, readme):
     arguments = stand.run(commands(readme, "LAUNCH"), "retroarch")
-    assert arguments == ["-L", os.path.join(stand.top, MODULE),
+    assert arguments == ["--load-menu-on-error", "-L", os.path.join(stand.top, MODULE),
                          os.path.join(stand.top, FIXTURE)], arguments
 
 
@@ -114,7 +114,7 @@ def check_es_de(stand, readme):
     system = systems[0]
 
     command = system.findtext("command")
-    assert command == '%%EMULATOR_RETROARCH%% -L "%s" %%ROM%%' % os.path.join(
+    assert command == '%%EMULATOR_RETROARCH%% --load-menu-on-error -L "%s" %%ROM%%' % os.path.join(
         stand.top, MODULE), command
 
     path = system.findtext("path")

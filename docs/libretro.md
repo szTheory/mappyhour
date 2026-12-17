@@ -293,8 +293,8 @@ check does not repeat that capture.
 A refusal is drawn only if the frontend stays up. That was tried with
 `--load-menu-on-error`; a load chosen from the menu was not tried. A default
 command-line launch exits with status 1 after a refusal (`bad-content`), so
-nothing stays on screen to read. The package's launch and ES-DE commands do
-not pass that option. Whether they should is open.
+nothing stays on screen to read. Since this record, the package's launch and
+ES-DE commands pass that option. Neither command has been run as written.
 
 The two quiet-stop cases have since been tightened: the first screenshot is
 taken 6 seconds in, and each runs a control that neither stops nor draws and
