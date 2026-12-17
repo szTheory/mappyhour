@@ -136,7 +136,7 @@ static uint32_t xorshift(uint32_t *random)
 static void random_program(uint8_t *code, uint32_t *random)
 {
     /* JMP over a RET that the calls go to, then LXI SP into internal RAM. */
-    static const uint8_t start[] = {0x54, 0x04, 0x80, 0x08, 0x04, 0xfe, 0xff};
+    static const uint8_t start[] = {0x54, 0x04, 0x80, 0x08, 0x04, 0xc0, 0xff};
     memcpy(code, start, sizeof(start));
     size_t at = sizeof(start);
     while (at + 32 < MAPPY_CART_SIZE / 8) {
@@ -180,12 +180,14 @@ static void random_program(uint8_t *code, uint32_t *random)
             at += sizeof(tone);
             break;
         }
-        case 7: /* PUSH and POP of any two pairs */
+        case 7: { /* PUSH any pair, POP into any but DE, the store pointer */
+            static const uint8_t pops[] = {0x0f, 0x1f, 0x3f};
             code[at++] = 0x48;
             code[at++] = (uint8_t)(0x0e | (pick >> 8 & 3) << 4);
             code[at++] = 0x48;
-            code[at++] = (uint8_t)(0x0f | (pick >> 10 & 3) << 4);
+            code[at++] = pops[(pick >> 10) % 3];
             break;
+        }
         case 8: /* CALL the RET */
             code[at++] = 0x44;
             code[at++] = 0x03;
@@ -610,7 +612,7 @@ static void check_port_latches(void)
         0x48, 0x3c
     };
     static MappyMachine machine;
-    assert(run_to(&machine, store, sizeof(store), 0, 144) == 0x88);
+    assert(run_to(&machine, store, sizeof(store), 0, 147) == 0x88);
     const MappyCpu *cpu = &machine.cpu;
     assert(cpu->pa == 0x11 && cpu->pb == 0x22 && cpu->pc_latch == 0x33);
     assert(cpu->mk == 0x44 && cpu->mb == 0x55 && cpu->mc == 0x66);

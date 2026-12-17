@@ -88,8 +88,13 @@ These are the instructions the diagnostic is built from. The core also runs the
 arithmetic, logic, compare, test, 8-bit increment and decrement, decimal
 adjust, rotate and shift instructions. Any opcode the core does not implement, including any
 other second byte after `4C` or `4D`, is a guest fault. IN and OUT (`4C 00` to
-`4C BF`, `4D 00` to `4D BF`) reach the external bus, which is not implemented:
-they stop the guest with the reason `peripheral` and change nothing.
+`4C BF`, `4D 00` to `4D BF`) reach the external bus, and SIO, MOV A,S, MOV S,A,
+PEN and PEX the serial interface and port E. None of these is implemented: they
+stop the guest with the reason `peripheral` and change nothing.
+
+MOV stores PA, PB, PC, MK, MB, MC, TM0 and TM1. MOV A reads PA, PB, PC or MK
+back: the port A latch, the keyboard rows, the pause bit or the mask. MB, MC,
+TM0 and TM1 have no effect yet, and PER does nothing, which is assumed.
 
 | Bytes | Instruction | States | Effect |
 | --- | --- | --- | --- |

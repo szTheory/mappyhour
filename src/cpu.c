@@ -130,6 +130,8 @@ void mappy_cpu_reset(MappyCpu *cpu)
     memset(cpu, 0, sizeof(*cpu));
     cpu->pa = 0xff;
     cpu->mk = 0xff;
+    cpu->mb = 0xff;
+    cpu->mc = 0xff;
 }
 
 static int is_prefix(uint8_t byte)
@@ -560,9 +562,30 @@ static MappyCpuStatus peripheral(MappyCpu *cpu, const MappyBus *bus,
     step->address = address;
     if (!bus->peripheral(bus->context, kind, address, &value))
         return MAPPY_CPU_PERIPHERAL;
-    if (kind == MAPPY_PERIPHERAL_IN)
+    if (kind == MAPPY_PERIPHERAL_IN || kind == MAPPY_PERIPHERAL_SERIAL_IN)
         cpu->reg[MAPPY_REG_A] = value;
     return MAPPY_CPU_OK;
+}
+
+/* 4C C0 to C3: PA, PB and PC are read at their pins, MK from the CPU. */
+static uint8_t read_port(const MappyCpu *cpu, const MappyBus *bus,
+                         uint8_t second)
+{
+    switch (second & 3u) {
+    case 0: return bus->port_in(bus->context, MAPPY_PORT_A, cpu->pa);
+    case 1: return bus->port_in(bus->context, MAPPY_PORT_B, cpu->pa);
+    case 2: return bus->port_in(bus->context, MAPPY_PORT_C, cpu->pc_latch);
+    default: return cpu->mk;
+    }
+}
+
+/* 4D C0 to C7: PA PB PC MK MB MC TM0 TM1. Only the port A latch and MK are
+ * used by anything so far. */
+static void write_port(MappyCpu *cpu, uint8_t second)
+{
+    uint8_t *latches[] = {&cpu->pa, &cpu->pb, &cpu->pc_latch, &cpu->mk,
+                          &cpu->mb, &cpu->mc, &cpu->tm0, &cpu->tm1};
+    *latches[second & 7u] = cpu->reg[MAPPY_REG_A];
 }
 
 /* The effects on a working copy of the state. Writes are only queued. */
@@ -577,6 +600,8 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
     uint16_t held = 0;
     uint16_t address;
     MappyCpuStatus status;
+    /* PC already points after the instruction. */
+    uint16_t at = (uint16_t)(cpu->pc - step->length);
     /* The byte that selects a register, pair, mode or bit. */
     uint8_t opcode = step->bytes[mappy_cpu_rows[step->row].page != 0];
 
@@ -723,13 +748,24 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
         break;
     }
     case MAPPY_OP_MOV_A_PORT:
-        /* The second byte is C1h for port B, C2h for port C. */
-        *a = byte == 0xc1 ?
-            bus->port_in(bus->context, MAPPY_PORT_B, cpu->pa) :
-            bus->port_in(bus->context, MAPPY_PORT_C, cpu->pc_latch);
+        *a = read_port(cpu, bus, byte);
         break;
     case MAPPY_OP_MOV_PORT_A:
-        cpu->pa = *a;
+        write_port(cpu, byte);
+        break;
+    case MAPPY_OP_SIO:
+        return peripheral(cpu, bus, step, MAPPY_PERIPHERAL_SERIAL_START, at);
+    case MAPPY_OP_MOV_A_S:
+        return peripheral(cpu, bus, step, MAPPY_PERIPHERAL_SERIAL_IN, at);
+    case MAPPY_OP_MOV_S_A:
+        return peripheral(cpu, bus, step, MAPPY_PERIPHERAL_SERIAL_OUT, at);
+    case MAPPY_OP_PEN:
+        return peripheral(cpu, bus, step, MAPPY_PERIPHERAL_PEN, at);
+    case MAPPY_OP_PEX:
+        return peripheral(cpu, bus, step, MAPPY_PERIPHERAL_PEX, at);
+    case MAPPY_OP_PER:
+        /* Port E mode. Assumed to need nothing: the console uses the external
+         * bus. */
         break;
     case MAPPY_OP_IN:
     case MAPPY_OP_OUT: /* B is the high byte of the address */

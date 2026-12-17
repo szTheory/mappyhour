@@ -42,6 +42,10 @@ typedef struct {
     uint8_t pb;
     uint8_t pc_latch;
     uint8_t mk; /* interrupt mask register */
+    uint8_t mb; /* port B and C mode registers, stored only */
+    uint8_t mc;
+    uint8_t tm0; /* timer register, stored only */
+    uint8_t tm1;
 } MappyCpu;
 
 typedef enum {
@@ -63,7 +67,12 @@ typedef enum {
 /* An access outside the core that only the bus can serve. */
 typedef enum {
     MAPPY_PERIPHERAL_IN,
-    MAPPY_PERIPHERAL_OUT
+    MAPPY_PERIPHERAL_OUT,
+    MAPPY_PERIPHERAL_SERIAL_START, /* SIO */
+    MAPPY_PERIPHERAL_SERIAL_IN,    /* MOV A,S */
+    MAPPY_PERIPHERAL_SERIAL_OUT,   /* MOV S,A */
+    MAPPY_PERIPHERAL_PEN,
+    MAPPY_PERIPHERAL_PEX
 } MappyCpuPeripheral;
 
 typedef struct {
@@ -80,8 +89,9 @@ typedef struct {
      * port C, and port A's for ports A and B: what B reads depends on it. */
     uint8_t (*port_in)(void *context, MappyCpuPort port, uint8_t latch);
     /* Serves a peripheral access and returns nonzero, or returns zero and
-     * changes nothing. address is the external bus address of IN and OUT.
-     * value holds A, and IN takes A from it. */
+     * changes nothing. address is the external bus address of IN and OUT, and
+     * otherwise that of the instruction. value holds A, and IN and MOV A,S
+     * take A from it. */
     int (*peripheral)(void *context, MappyCpuPeripheral kind,
                       uint16_t address, uint8_t *value);
 } MappyBus;
@@ -103,9 +113,10 @@ typedef struct {
     uint16_t address; /* where a failed step failed */
 } MappyCpuStep;
 
-/* cpu must be non-null. Both register sets, flags, PC, SP and the port B and C
- * latches become zero. MK becomes FFh, every interrupt masked, which is assumed. The
- * port A latch becomes FFh, a MappyHour choice: no key column selected. */
+/* cpu must be non-null. Both register sets, flags, PC, SP, TM0, TM1 and the
+ * port B and C latches become zero. MK, MB and MC become FFh: every interrupt
+ * masked and the ports inputs, which is assumed. The port A latch becomes FFh,
+ * a MappyHour choice: no key column selected. */
 void mappy_cpu_reset(MappyCpu *cpu);
 
 /* Fetch and identify the instruction at PC. cpu, bus, bus->read and step must

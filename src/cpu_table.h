@@ -61,7 +61,13 @@ typedef enum {
     MAPPY_OP_BLOCK,
     MAPPY_OP_TABLE,
     MAPPY_OP_IN,
-    MAPPY_OP_OUT
+    MAPPY_OP_OUT,
+    MAPPY_OP_SIO,
+    MAPPY_OP_MOV_A_S,
+    MAPPY_OP_MOV_S_A,
+    MAPPY_OP_PEN,
+    MAPPY_OP_PEX,
+    MAPPY_OP_PER
 } MappyCpuMnemonic;
 
 typedef enum {
@@ -88,7 +94,9 @@ typedef enum {
     MAPPY_ARG_OFFSET,   /* a distance from PC */
     MAPPY_ARG_FLAG,     /* a PSW flag */
     MAPPY_ARG_BIT_WA,   /* a bit of a working register */
-    MAPPY_ARG_EXTERNAL  /* B and a byte as an external bus address */
+    MAPPY_ARG_EXTERNAL, /* B and a byte as an external bus address */
+    MAPPY_ARG_A_S,      /* A, serial register */
+    MAPPY_ARG_S_A       /* serial register, A */
 } MappyCpuOperand;
 
 typedef enum {
@@ -164,8 +172,17 @@ static const MappyCpuRow mappy_cpu_rows[] = {
     {0x4c, 0x00, 0xbf, 1, MAPPY_OP_IN, MAPPY_ARG_EXTERNAL, 2, 10, E, D},
     {0x4d, 0x00, 0xbf, 1, MAPPY_OP_OUT, MAPPY_ARG_EXTERNAL, 2, 10, E, D},
     /* Ports */
-    {0x4c, 0xc1, 0xc2, 1, MAPPY_OP_MOV_A_PORT, MAPPY_ARG_A_PORT, 2, 10, S, D},
-    {0x4d, 0xc0, 0xc0, 1, MAPPY_OP_MOV_PORT_A, MAPPY_ARG_PORT_A, 2, 10, S, D},
+    {0x4c, 0xc0, 0xc3, 1, MAPPY_OP_MOV_A_PORT, MAPPY_ARG_A_PORT, 2, 10, S, D},
+    {0x4d, 0xc0, 0xc4, 1, MAPPY_OP_MOV_PORT_A, MAPPY_ARG_PORT_A, 2, 10, S, D},
+    {0x4d, 0xc5, 0xc7, 2, MAPPY_OP_MOV_PORT_A, MAPPY_ARG_PORT_A, 2, 10, E, D},
+    {0x4d, 0xc6, 0xc6, 1, MAPPY_OP_MOV_PORT_A, MAPPY_ARG_PORT_A, 2, 10, S, D},
+    /* Serial interface and port E */
+    {0x00, 0x09, 0x09, 1, MAPPY_OP_SIO, MAPPY_ARG_NONE, 1, 4, S, D},
+    {0x4c, 0xc8, 0xc8, 1, MAPPY_OP_MOV_A_S, MAPPY_ARG_A_S, 2, 10, S, D},
+    {0x4d, 0xc8, 0xc8, 1, MAPPY_OP_MOV_S_A, MAPPY_ARG_S_A, 2, 10, S, D},
+    {0x48, 0x2c, 0x2c, 1, MAPPY_OP_PEN, MAPPY_ARG_NONE, 2, 11, E, D},
+    {0x48, 0x2d, 0x2d, 1, MAPPY_OP_PEX, MAPPY_ARG_NONE, 2, 11, S, D},
+    {0x48, 0x3c, 0x3c, 1, MAPPY_OP_PER, MAPPY_ARG_NONE, 2, 11, S, D},
     /* Rotates and shifts */
     {0x48, 0x30, 0x31, 1, MAPPY_OP_SHIFT, MAPPY_ARG_NONE, 2, 8, S, D},
     {0x48, 0x32, 0x37, 1, MAPPY_OP_SHIFT, MAPPY_ARG_NONE, 2, 8, E, D},
