@@ -174,6 +174,8 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 # The shipped launch and ES-DE commands, run as written on a stand-in package.
 python3 -I tests/package_instructions.py \
     "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
+# The private-content check, on planted stand-ins only.
+python3 -I tests/private_content.py
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
