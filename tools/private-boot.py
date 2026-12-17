@@ -75,8 +75,8 @@ def core_sources():
                          re.M).group(1).split()
 
 
-def build(binary):
-    command = [os.environ.get("CC", "cc"), *FLAGS, "tools/boot-run.c",
+def build(binary, source="tools/boot-run.c"):
+    command = [os.environ.get("CC", "cc"), *FLAGS, source,
                *core_sources(), "-o", binary]
     # Compiler output names paths, so it is never echoed.
     try:

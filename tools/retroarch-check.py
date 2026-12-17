@@ -46,6 +46,10 @@ class Failure(Exception):
     pass
 
 
+class WrongSize(Failure):
+    """A PNG that is not the size asked for."""
+
+
 def require(condition, message):
     if not condition:
         raise Failure(message)
@@ -69,12 +73,13 @@ LAST_KEY = cell(18, 12)
 BACKGROUND = (96, 200)
 
 
-def read_png(path):
-    """Width, height and RGB rows of an 8-bit, non-interlaced PNG."""
+def read_png(path, size=None):
+    """Width, height and RGB rows of an 8-bit, non-interlaced PNG. A size,
+    (width, height), is checked before anything is inflated."""
     with open(path, "rb") as stream:
         data = stream.read()
     require(data[:8] == b"\x89PNG\r\n\x1a\n", "screenshot is not a PNG")
-    at, header, packed = 8, None, b""
+    at, header, packed = 8, None, bytearray()
     while at + 8 <= len(data):
         length, kind = struct.unpack(">I4s", data[at:at + 8])
         body = data[at + 8:at + 8 + length]
@@ -87,10 +92,15 @@ def read_png(path):
     width, height, depth, colour, _, _, interlace = header
     require(depth == 8 and colour in (2, 6) and interlace == 0,
             "unsupported PNG layout")
+    if size is not None and (width, height) != size:
+        raise WrongSize("PNG is not the expected size")
     size = 3 if colour == 2 else 4
     stride = width * size
-    raw = zlib.decompress(packed)
-    require(len(raw) == height * (stride + 1), "screenshot is truncated")
+    # Never inflate more than one byte past what the header implies.
+    wanted = height * (stride + 1)
+    stream = zlib.decompressobj()
+    raw = stream.decompress(packed, wanted + 1)
+    require(len(raw) == wanted and stream.eof, "screenshot is truncated")
     rows, above = [], bytes(stride)
     for y in range(height):
         start = y * (stride + 1)
