@@ -101,7 +101,13 @@ static retro_log_printf_t log_cb;
 
 static struct {
     MappyMachine machine;
+    /* What reset loads again: the image, or for the retail profile
+     * (machine.retail) the cartridge and the system files read at load. */
     uint8_t image[MAPPY_IMAGE_SIZE];
+    uint8_t firmware[MAPPY_FIRMWARE_SIZE];
+    uint8_t chr[MAPPY_CHR_SIZE];
+    size_t chr_size;
+    uint8_t cart[MAPPY_CART_SIZE];
     int loaded;
     int stop_reported;
     int video_reported;
@@ -298,6 +304,71 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
     (void)device;
 }
 
+/* Read at most capacity bytes of one file of the frontend's system directory.
+ * Returns zero if there is no directory or no such file, or the path does not
+ * fit. */
+static int read_system_file(const char *name, uint8_t *bytes, size_t capacity,
+                            size_t *size)
+{
+    const char *directory = NULL;
+    if (!environment_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &directory) ||
+        !directory || !*directory)
+        return 0;
+    char path[4096];
+    int length = snprintf(path, sizeof(path), "%s/%s", directory, name);
+    if (length < 0 || (size_t)length >= sizeof(path))
+        return 0;
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return 0;
+    *size = fread(bytes, 1, capacity, file);
+    fclose(file);
+    return 1;
+}
+
+static bool load_image(const void *data, size_t size)
+{
+    MappyLoad load = mappy_load(&game.machine, data, size);
+    if (load != MAPPY_LOAD_OK) {
+        report_error(load == MAPPY_LOAD_MALFORMED ? "content malformed" :
+                                                    "content unsupported");
+        return false;
+    }
+    /* mappy_load accepts only an image of exactly this size. */
+    memcpy(game.image, data, sizeof(game.image));
+    return true;
+}
+
+/* An 8 KiB cartridge, run with the user's own firmware. The files are read
+ * into temporaries, so a refusal leaves what reset needs as it was. One byte
+ * over each size is read, to see a file that is too long. */
+static bool load_cartridge(const uint8_t *cart)
+{
+    uint8_t firmware[MAPPY_FIRMWARE_SIZE + 1];
+    uint8_t chr[MAPPY_CHR_SIZE + 1];
+    size_t firmware_size = 0, chr_size = 0;
+    if (!read_system_file("upd7801g.s01", firmware, sizeof(firmware),
+                          &firmware_size)) {
+        report_error("firmware missing");
+        return false;
+    }
+    int has_chr =
+        read_system_file("epochtv.chr.s02", chr, sizeof(chr), &chr_size);
+    MappyLoad load = mappy_load_retail(
+        &game.machine, firmware, firmware_size, has_chr ? chr : NULL,
+        chr_size, cart, MAPPY_CART_SIZE);
+    if (load != MAPPY_LOAD_OK) {
+        report_error(load == MAPPY_LOAD_FIRMWARE_SIZE ?
+                         "firmware wrong size" : "character ROM wrong size");
+        return false;
+    }
+    memcpy(game.firmware, firmware, sizeof(game.firmware));
+    memcpy(game.chr, chr, chr_size);
+    game.chr_size = chr_size;
+    memcpy(game.cart, cart, sizeof(game.cart));
+    return true;
+}
+
 bool retro_load_game(const struct retro_game_info *info)
 {
     if (!info || !info->data) {
@@ -309,14 +380,19 @@ bool retro_load_game(const struct retro_game_info *info)
         report_error("XRGB8888 unsupported");
         return false;
     }
-    MappyLoad load = mappy_load(&game.machine, info->data, info->size);
-    if (load != MAPPY_LOAD_OK) {
-        report_error(load == MAPPY_LOAD_MALFORMED ? "content malformed" :
-                                                    "content unsupported");
+    /* The extension is not trusted: an image is told by its magic or its size,
+     * and a cartridge by its size. */
+    if (info->size == MAPPY_IMAGE_SIZE ||
+        (info->size >= 4 && memcmp(info->data, "MHDG", 4) == 0)) {
+        if (!load_image(info->data, info->size))
+            return false;
+    } else if (info->size == MAPPY_CART_SIZE) {
+        if (!load_cartridge(info->data))
+            return false;
+    } else {
+        report_error("cartridge wrong size");
         return false;
     }
-    /* mappy_load accepts only an image of exactly this size. */
-    memcpy(game.image, info->data, sizeof(game.image));
     start_session();
     game.loaded = 1;
     /* The frontend only reads the list; the API type is not const. */
@@ -422,12 +498,17 @@ void retro_run(void)
     audio_batch_cb(game.stereo, samples);
 }
 
-/* The machine has no reset; loading the retained image again is one. */
+/* The machine has no reset; loading what was retained again is one. */
 void retro_reset(void)
 {
-    if (game.loaded &&
-        mappy_load(&game.machine, game.image, sizeof(game.image)) ==
-            MAPPY_LOAD_OK)
+    if (!game.loaded)
+        return;
+    MappyLoad load = game.machine.retail ?
+        mappy_load_retail(&game.machine, game.firmware, sizeof(game.firmware),
+                          game.chr_size ? game.chr : NULL, game.chr_size,
+                          game.cart, sizeof(game.cart)) :
+        mappy_load(&game.machine, game.image, sizeof(game.image));
+    if (load == MAPPY_LOAD_OK)
         start_session();
 }
 
