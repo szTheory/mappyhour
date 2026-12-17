@@ -19,6 +19,21 @@ ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/retroarch-check.py
 # perl -c reports success on stderr too, so its output is shown only on failure.
 perl_check=$(perl -c tools/deadline.pl 2>&1) ||
     { printf '%s\n' "$perl_check" >&2; exit 1; }
+# The opt-in scripts end on or trust the bound's status, so a command that fails
+# or is killed must stay failed, and input piped to it must arrive.
+status=0
+message=$(printf 'input\n' | perl tools/deadline.pl 30 sh -c 'cat; exit 7') ||
+    status=$?
+if [ "$status" -ne 7 ] || [ "$message" != input ]; then
+    printf 'deadline: status %s, output "%s"\n' "$status" "$message" >&2
+    exit 1
+fi
+status=0
+perl tools/deadline.pl 30 sh -c 'kill -KILL $$' || status=$?
+if [ "$status" -ne 137 ]; then
+    printf 'deadline: expected status 137, got %s\n' "$status" >&2
+    exit 1
+fi
 status=0
 perl tools/deadline.pl 1 sleep 5 || status=$?
 if [ "$status" -ne 124 ]; then
@@ -151,6 +166,9 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
     src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd" \
     "$task_dir/latefault.mhd" "$task_dir/latemode.mhd"
+# The shipped launch and ES-DE commands, run as written on a stand-in package.
+python3 -I tests/package_instructions.py \
+    "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"

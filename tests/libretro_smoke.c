@@ -626,19 +626,18 @@ static unsigned check_keyboard(const Image *diag)
     return bound;
 }
 
-/* Keys that a frontend binds to its own actions or pad buttons. */
+/* Every host key without a console key, held together. Among them are those a
+ * frontend binds to its own actions and pad buttons. */
 static void check_unbound_keys(const Image *diag)
 {
-    static const unsigned unbound[] = {
-        RETROK_p, RETROK_RETURN, RETROK_x, RETROK_z
-    };
     start_idle(diag);
-    for (size_t i = 0; i < sizeof(unbound) / sizeof(unbound[0]); ++i) {
-        host.keyboard[unbound[i]] = true;
-        step();
-        changed_only(NULL, 0);
-        host.keyboard[unbound[i]] = false;
-    }
+    for (size_t i = 0; i < RETROK_LAST; ++i)
+        host.keyboard[i] = true;
+    for (size_t i = 0; i < KEYS; ++i)
+        host.keyboard[bindings[i][0]] = host.keyboard[bindings[i][1]] = false;
+    step();
+    changed_only(NULL, 0);
+    memset(host.keyboard, 0, sizeof(host.keyboard));
     core.retro_unload_game();
 }
 
@@ -727,7 +726,8 @@ static void info_value(const char *name, const char *key, char *value,
     assert(fclose(file) == 0 && found == 1);
 }
 
-static void check_metadata(const char *name)
+/* The .info file says what the loaded core does. */
+static void check_metadata(const char *name, const Image *diag)
 {
     struct retro_system_info info = {0};
     core.retro_get_system_info(&info);
@@ -738,6 +738,16 @@ static void check_metadata(const char *name)
     assert(strcmp(value, info.valid_extensions) == 0);
     info_value(name, "display_version", value, sizeof(value));
     assert(strcmp(value, info.library_version) == 0);
+    info_value(name, "needs_fullpath", value, sizeof(value));
+    assert(strcmp(value, info.need_fullpath ? "true" : "false") == 0);
+    info_value(name, "savestate", value, sizeof(value));
+    assert(strcmp(value, core.retro_serialize_size() ? "true" : "false") == 0);
+
+    host.descriptor_count = 0;
+    assert(load(diag->bytes, diag->size));
+    core.retro_unload_game();
+    info_value(name, "input_descriptors", value, sizeof(value));
+    assert(strcmp(value, host.descriptor_count ? "true" : "false") == 0);
 }
 
 static void check_absent_features(void)
@@ -776,6 +786,38 @@ static void check_wrong_magic(const Image *diag)
     assert(load(diag->bytes, diag->size));
     step();
     assert(cell_is(9, 4, GREY));
+    core.retro_unload_game();
+}
+
+/* A refused load leaves the running game as it was: its picture, its keypad
+ * selection and the image that reset loads again. */
+static void check_refused_load_keeps_game(const Image *diag)
+{
+    static Image wrong;
+    wrong = *diag;
+    wrong.bytes[0] = 'X';
+    const Control *two = &controls[FIRST_KEY + 1];
+    const int latched[1][2] = {{LAST_KEY_X, LAST_KEY_Y}};
+
+    /* Select key 2 and press it, so host and guest both hold some state. */
+    start_idle(diag);
+    tap(PAD(R));
+    press_selected(two);
+
+    assert(!load(diag->bytes, 10));
+    assert(!load(wrong.bytes, wrong.size));
+    host.refuse_format = 1;
+    assert(!load(diag->bytes, diag->size));
+    host.refuse_format = 0;
+    assert(!core.retro_load_game(NULL));
+
+    step();
+    changed_only(latched, 1);
+    press_selected(two);
+
+    core.retro_reset();
+    step();
+    changed_only(NULL, 0);
     core.retro_unload_game();
 }
 
@@ -842,16 +884,22 @@ static void check_picture_is_kept(const Image *image, const char *line)
     memcpy(idle, host.pixels, sizeof(idle));
 
     host.pad[0] = PAD(B);
+    unsigned lines = host.lines;
     for (int i = 0; i < 3; ++i) {
         step();
+        assert(host.lines == lines + 1);
         assert(strncmp(host.line, line, strlen(line)) == 0);
         changed_only(NULL, 0);
     }
 
-    /* Reset clears it, and the trigger still held allows no new picture. */
+    /* Reset clears it, and the trigger still held allows no new picture. The
+     * next stop or unsupported mode is reported again. */
     core.retro_reset();
+    lines = host.lines;
     step();
     assert(picture_is_zero());
+    assert(host.lines == lines + 1);
+    assert(strncmp(host.line, line, strlen(line)) == 0);
     host.pad[0] = 0;
     core.retro_unload_game();
 }
@@ -1057,9 +1105,10 @@ int main(int argc, char **argv)
     check_audio_total(&diag);
     check_silent_control(&nosound);
     check_refusals(&diag);
-    check_metadata(argv[4]);
+    check_metadata(argv[4], &diag);
     check_absent_features();
     check_wrong_magic(&diag);
+    check_refused_load_keeps_game(&diag);
     check_guest_stop(&diag, &fault);
     check_unsupported_video(&badmode);
     check_picture_is_kept(&latefault, "guest write ");
