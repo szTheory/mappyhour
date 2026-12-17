@@ -33,7 +33,7 @@ LAUNCH
 Run this from the extracted top directory. Both paths are absolute, so a core
 of the same name elsewhere on your system is not used.
 
-     retroarch -L "$(pwd)/cores/mappyhour_libretro.so" "$(pwd)/content/diag.mhd"
+     retroarch --load-menu-on-error -L "$(pwd)/cores/mappyhour_libretro.so" "$(pwd)/content/diag.mhd"
 
 Neither this command nor the --appendconfig isolation below has been run as
 written. The frontend check used its own configuration file.
@@ -169,8 +169,9 @@ Refusal: a file that cannot be started is refused with one of these messages:
                              read, or its path is too long
   character ROM wrong size   epochtv.chr.s02 is there but not 1024 bytes
 
-When content is given on the command line, RetroArch exits, so the message may
-never be seen; run again with --verbose to read it in the log.
+The launch commands here pass --load-menu-on-error, so RetroArch stays open in
+its menu and draws the message. Without that option a refused load from the
+command line makes RetroArch exit before the message can be seen.
 
 A system file of the right size that is not the usual one still loads, with the
 warning "firmware unrecognized" or "character ROM unrecognized".
