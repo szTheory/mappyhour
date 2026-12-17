@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "checkpoint.h"
 #include "machine.h"
 
 #include <assert.h>
@@ -1166,6 +1167,82 @@ static void check_halt(void)
     assert(run.pc == 0x8001 && machine.cpu.halted && !machine.faulted);
 }
 
+static int a_loaded(const MappyMachine *machine)
+{
+    return machine->cpu.reg[MAPPY_REG_A] == 0x5a;
+}
+
+static int de_points_at_video(const MappyMachine *machine)
+{
+    return de(machine) == MAPPY_VIDEO_BASE;
+}
+
+static int byte_stored(const MappyMachine *machine)
+{
+    return machine->video[0] == 0x5a;
+}
+
+static int never(const MappyMachine *machine)
+{
+    (void)machine;
+    return 0;
+}
+
+/* The checkpoint runner counts in order and names the last one reached. */
+static void check_checkpoints(void)
+{
+    static const uint8_t store[] = {
+        0x69, 0x5a,       /* MVI A,5Ah */
+        0x24, 0x00, 0x20, /* LXI D,2000h */
+        0x3a,             /* STAX D */
+        0x54, 0x06, 0x80  /* spin */
+    };
+    static const uint8_t stops[] = {0x69, 0x5a, 0x06}; /* 06h is illegal */
+    static const Checkpoint list[] = {
+        {"loaded", a_loaded},
+        {"pointed", de_points_at_video},
+        {"stored", byte_stored}
+    };
+    /* The second one holds after MVI, but the first is never reached. */
+    static const Checkpoint blocked[] = {
+        {"never", never},
+        {"loaded", a_loaded}
+    };
+    static MappyMachine machine;
+    char message[CHECKPOINT_MESSAGE_SIZE];
+
+    load_program(&machine, store, sizeof(store));
+    CheckpointResult result = checkpoint_run(&machine, list, 3, 100);
+    assert(result.reached == 3 && strcmp(result.last, "stored") == 0);
+    assert(result.run.reason == MAPPY_STOP_BUDGET);
+    assert(result.run.cycles == 24 && result.run.pc == 0x8006);
+
+    /* The budget covers MVI but not LXI. */
+    load_program(&machine, store, sizeof(store));
+    result = checkpoint_run(&machine, list, 3, 16);
+    assert(result.reached == 1);
+    checkpoint_miss(&result, message, sizeof(message));
+    assert(strcmp(message,
+                  "checkpoint missed: last=loaded stop=0 pc=8002 cycles=7") ==
+           0);
+
+    load_program(&machine, store, sizeof(store));
+    result = checkpoint_run(&machine, blocked, 2, 100);
+    assert(result.reached == 0);
+    checkpoint_miss(&result, message, sizeof(message));
+    assert(strcmp(message,
+                  "checkpoint missed: last=none stop=0 pc=8006 cycles=94") ==
+           0);
+
+    load_program(&machine, stops, sizeof(stops));
+    result = checkpoint_run(&machine, list, 3, 100);
+    assert(result.reached == 1);
+    checkpoint_miss(&result, message, sizeof(message));
+    assert(strcmp(message,
+                  "checkpoint missed: last=loaded stop=2 pc=8002 cycles=7") ==
+           0);
+}
+
 static void check_frame_limits(void)
 {
     static const uint8_t spin[] = {0x54, 0x00, 0x80};
@@ -1247,6 +1324,7 @@ int main(void)
     check_prefix_second_bytes();
     check_timer_interrupt();
     check_halt();
+    check_checkpoints();
     check_frame_limits();
     check_random_frames();
     return 0;
