@@ -5,8 +5,10 @@
 #
 # Runs the command in its own process group with stdin inherited. When the time
 # is up the group gets TERM, then KILL 30 seconds later, and the status is 124.
-# TERM, INT and HUP are passed to the group the same way (143, 130, 129), so an
-# outer bound reaches an inner one. Otherwise the command's status is returned.
+# TERM, INT and HUP are passed to the group the same way (143, 130, 129), but
+# KILL follows after 20 seconds, so that an inner bound kills its own group
+# before an outer one kills it. That covers two levels, not three. Otherwise
+# the command's status is returned.
 use strict;
 use warnings;
 use POSIX qw(setpgid WNOHANG);
@@ -42,11 +44,14 @@ while (1) {
     }
     # A stopped group is followed until it is empty, not just its leader.
     last if defined $result && !(defined $status && kill(0, -$child));
+    # A forwarded signal, even after expiry, leaves at most 20 seconds.
+    $kill_at = time() + 20
+        if defined $received && defined $kill_at && $kill_at > time() + 20;
     if (!defined $status) {
         $status = $received // (time() >= $expires ? 124 : undef);
         if (defined $status) {
             kill 'TERM', -$child;
-            $kill_at = time() + 30;
+            $kill_at = time() + (defined $received ? 20 : 30);
         }
     } elsif (time() >= $kill_at) {
         kill 'KILL', -$child;

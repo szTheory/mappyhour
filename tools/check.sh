@@ -36,6 +36,28 @@ if [ "$status" -ne 124 ] || [ "$message" != trapped ]; then
     exit 1
 fi
 
+# Nor may a command that ignores TERM outlive the two bounds. This takes the
+# inner bound's whole grace. With equal graces the two KILLs race and the
+# command survives only sometimes, so the time is checked too: the inner KILL
+# comes about 23 seconds in, well before the outer one at 33.
+status=0
+started=$(date +%s)
+perl tools/deadline.pl 3 perl tools/deadline.pl 60 sh -c '
+    trap "" TERM
+    echo $$ >"$1"
+    exec sleep 120' sh "$task_dir/stubborn.pid" || status=$?
+took=$(($(date +%s) - started))
+stubborn=$(cat "$task_dir/stubborn.pid")
+if kill -0 "$stubborn" 2>/dev/null; then
+    kill -KILL "$stubborn"
+    printf 'nested deadline: a command that ignores TERM survived\n' >&2
+    exit 1
+fi
+if [ "$status" -ne 124 ] || [ "$took" -ge 29 ]; then
+    printf 'nested deadline: status %s after %s seconds\n' "$status" "$took" >&2
+    exit 1
+fi
+
 cc_strict()
 {
     "${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Werror -Isrc \
