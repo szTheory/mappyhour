@@ -323,10 +323,14 @@ static void check_mvi_a_chain(void)
     };
     MappyMachine machine = {0};
     load_program(&machine, code, sizeof(code));
-    assert(mappy_run(&machine, 7).cycles == 7 && machine.cpu.reg[MAPPY_REG_A] == 0x01);
-    assert(mappy_run(&machine, 14).cycles == 21 && machine.cpu.reg[MAPPY_REG_A] == 0x01);
-    assert(mappy_run(&machine, 11).cycles == 32 && machine.cpu.reg[MAPPY_REG_A] == 0x04);
-    assert(mappy_run(&machine, 21).cycles == 53 && machine.cpu.reg[MAPPY_REG_A] == 0x05);
+    assert(mappy_run(&machine, 7).cycles == 7 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x01);
+    assert(mappy_run(&machine, 14).cycles == 21 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x01);
+    assert(mappy_run(&machine, 11).cycles == 32 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x04);
+    assert(mappy_run(&machine, 21).cycles == 53 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x05);
 }
 
 static void check_prefix_and_read_faults(void)
@@ -377,7 +381,8 @@ static void check_prefix_and_read_faults(void)
         0x24, 0x03, 0x34, 0x4a, 0x6b, 0x2a
     };
     load_program(&machine, read_back, sizeof(read_back));
-    assert(mappy_run(&machine, 27).cycles == 27 && machine.cpu.reg[MAPPY_REG_A] == 0x6b);
+    assert(mappy_run(&machine, 27).cycles == 27 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0x6b);
 
     static const uint8_t unmapped[] = {0x24, 0x04, 0x34, 0x4a, 0x01};
     load_program(&machine, unmapped, sizeof(unmapped));
@@ -426,7 +431,8 @@ static void check_key_matrix(void)
     MappyMachine machine = {0};
     load_program(&machine, unselected, sizeof(unselected));
     machine.buttons = MAPPY_INPUT_ALL;
-    assert(mappy_run(&machine, 10).cycles == 10 && machine.cpu.reg[MAPPY_REG_A] == 0xff);
+    assert(mappy_run(&machine, 10).cycles == 10 &&
+           machine.cpu.reg[MAPPY_REG_A] == 0xff);
 }
 
 /* Port C bit 0 is the pause key, active low; the other bits read 0. */
@@ -447,7 +453,8 @@ static void check_pause_port(void)
         machine.buttons = cases[i].buttons;
         MappyRun run = mappy_run(&machine, 10);
         assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 10);
-        assert(run.pc == 0x8002 && machine.cpu.reg[MAPPY_REG_A] == cases[i].port);
+        assert(run.pc == 0x8002 &&
+               machine.cpu.reg[MAPPY_REG_A] == cases[i].port);
     }
 }
 
