@@ -18,9 +18,10 @@ static void read_image(const char *path, uint8_t *bytes, size_t size)
     FILE *file = fopen(path, "rb");
     assert(file);
     size_t got = fread(bytes, 1, size, file);
+    assert(got == size); /* a short read leaves nothing more to ask for */
     int more = fgetc(file);
     int closed = fclose(file);
-    assert(got == size && more == EOF && closed == 0);
+    assert(more == EOF && closed == 0);
 }
 
 static void load(MappyMachine *machine, const uint8_t *firmware,

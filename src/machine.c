@@ -57,14 +57,26 @@ MappyLoad mappy_load_retail(MappyMachine *machine,
                             const uint8_t *chr, size_t chr_size,
                             const uint8_t *cart, size_t cart_size)
 {
-    (void)machine;
-    (void)firmware;
-    (void)firmware_size;
-    (void)chr;
-    (void)chr_size;
-    (void)cart;
-    (void)cart_size;
-    return MAPPY_LOAD_UNSUPPORTED;
+    if (!firmware)
+        return MAPPY_LOAD_FIRMWARE_MISSING;
+    if (firmware_size != MAPPY_FIRMWARE_SIZE)
+        return MAPPY_LOAD_FIRMWARE_SIZE;
+    if (chr_size != (chr ? (size_t)MAPPY_CHR_SIZE : 0))
+        return MAPPY_LOAD_CHR_SIZE;
+    if (!cart || cart_size != MAPPY_CART_SIZE)
+        return MAPPY_LOAD_CART_SIZE;
+
+    memset(machine, 0, sizeof(*machine));
+    memcpy(machine->firmware, firmware, sizeof(machine->firmware));
+    if (chr) {
+        memcpy(machine->chr, chr, sizeof(machine->chr));
+        machine->chr_present = 1;
+    }
+    memcpy(machine->cart, cart, sizeof(machine->cart));
+    mappy_cpu_reset(&machine->cpu); /* PC 0: the firmware's first byte */
+    machine->retail = 1;
+    machine->loaded = 1;
+    return MAPPY_LOAD_OK;
 }
 
 static MappyRun guest_fault(MappyMachine *machine, MappyStop reason,
@@ -129,6 +141,24 @@ static void render_until(MappyMachine *machine, AudioSink *sink,
     sink->done = end;
 }
 
+/* Firmware and cartridge, as the profile maps them. The retail board decodes 13
+ * address bits of an 8 KiB cartridge, so it repeats up to the internal RAM; the
+ * diagnostic has it once. Internal RAM is checked first. */
+static int read_rom(const MappyMachine *machine, uint16_t address,
+                    uint8_t *value)
+{
+    if (machine->retail && address < MAPPY_FIRMWARE_SIZE) {
+        *value = machine->firmware[address];
+        return 1;
+    }
+    if (address >= MAPPY_CART_BASE &&
+        (machine->retail || address < MAPPY_CART_BASE + MAPPY_CART_SIZE)) {
+        *value = machine->cart[address & (MAPPY_CART_SIZE - 1)];
+        return 1;
+    }
+    return 0;
+}
+
 /* The one decode of mapped memory, for fetch and data. The sound address is
  * write-only. */
 static int bus_read(void *context, uint16_t address, uint8_t *value)
@@ -142,12 +172,7 @@ static int bus_read(void *context, uint16_t address, uint8_t *value)
         *value = machine->ram[address - MAPPY_RAM_BASE];
         return 1;
     }
-    if (address >= MAPPY_CART_BASE &&
-        address < MAPPY_CART_BASE + MAPPY_CART_SIZE) {
-        *value = machine->cart[address - MAPPY_CART_BASE];
-        return 1;
-    }
-    return 0;
+    return read_rom(machine, address, value);
 }
 
 static MappyCpuStatus bus_accepts(void *context, uint16_t address,

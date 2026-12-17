@@ -99,6 +99,8 @@ cc_strict tools/diagnostic.c $CORE_SOURCES \
     -o "$task_dir/mappy-diagnostic"
 cc_strict tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-test"
+cc_strict tests/retail.c $CORE_SOURCES \
+    -o "$task_dir/retail-test"
 "$task_dir/machine-test"
 "$task_dir/cpu-test"
 
@@ -111,6 +113,9 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-sanitized"
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    tests/retail.c $CORE_SOURCES \
+    -o "$task_dir/retail-sanitized"
 "$task_dir/machine-sanitized"
 "$task_dir/cpu-sanitized"
 
@@ -121,7 +126,7 @@ case $("${CC:-cc}" --version) in
             -Xanalyzer -analyzer-output=text \
             $CORE_SOURCES src/libretro.c \
             tools/diagnostic.c tests/cpu.c tests/machine.c tests/fixture.c \
-            tests/replay.c tests/speed.c \
+            tests/replay.c tests/retail.c tests/speed.c \
             tests/libretro_smoke.c
         ;;
     *)
@@ -134,6 +139,7 @@ case $("${CC:-cc}" --version) in
         cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
         cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
         cc_strict -fanalyzer -c tests/replay.c -o "$task_dir/replay.o"
+        cc_strict -fanalyzer -c tests/retail.c -o "$task_dir/retail.o"
         cc_strict -fanalyzer -c tests/speed.c -o "$task_dir/speed.o"
         cc_strict -fanalyzer -c src/libretro.c -o "$task_dir/libretro.o"
         cc_strict -fanalyzer -c tests/libretro_smoke.c -o "$task_dir/smoke.o"
@@ -160,6 +166,12 @@ for variant in witness miss unsupported fault diag nosound badmode \
 done
 "$task_dir/replay-test" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
 "$task_dir/replay-sanitized" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
+
+# The retail profile on authored stand-in firmware and cartridge.
+"$task_dir/fixture" firmware > "$task_dir/firmware.bin"
+"$task_dir/fixture" cart > "$task_dir/cart.bin"
+"$task_dir/retail-test" "$task_dir/firmware.bin" "$task_dir/cart.bin"
+"$task_dir/retail-sanitized" "$task_dir/firmware.bin" "$task_dir/cart.bin"
 
 # A tripwire for large slowdowns of frame run plus render, optimized and
 # unsanitized. The impossible floor shows that it can fail.
