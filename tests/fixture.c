@@ -448,6 +448,14 @@ int main(int argc, char **argv)
         uint16_t loop = here(&program);
         emit(&program, 0x54); /* JMP loop */
         emit2(&program, (uint8_t)(loop & 0xff), (uint8_t)(loop >> 8));
+    } else if (strcmp(argv[1], "blank") == 0) {
+        /* Neither stops nor draws: a black background, then a loop. */
+        memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
+        Program program =
+            cartridge_program(image + MAPPY_HEADER_SIZE, 0);
+        lxi_d(&program, 0x3401);
+        mvix_d(&program, 0x01);
+        jmp(&program, here(&program));
     } else if (strcmp(argv[1], "witness") != 0)
         return 2;
     return put(image, sizeof(image));

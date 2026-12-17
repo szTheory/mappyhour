@@ -7,7 +7,8 @@
 # dist/, with its .sha256 beside it) in a real RetroArch inside an x86-64
 # container with a virtual display and no network. Logs, screenshots and audio
 # captures go to dist/retroarch-check/. The output names the revision the
-# archive was built from and the harness revision; the two can differ. Needs
+# archive was built from, marked "(stale archive)" if that is not HEAD, and the
+# harness revision. Needs
 # Docker, and a network for a first image build. It is not part of
 # tools/check.sh. Emulated runs are slow.
 set -eu
@@ -49,8 +50,22 @@ mkdir "$work/controls"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Isrc tests/fixture.c -o "$work/fixture"
 "$work/fixture" nosound >"$work/controls/nosound.mhd"
 "$work/fixture" fault >"$work/controls/fault.mhd"
+# The controls of the quiet stops neither stop nor draw.
+"$work/fixture" blank >"$work/controls/blank.mhd"
 "$work/fixture" witness >"$work/witness.mhd"
 dd if="$work/witness.mhd" of="$work/controls/truncated.mhd" bs=1 count=10 2>/dev/null
+# Authored stand-ins for a cartridge and its firmware; the -known checksum is
+# the recognized one, so no warning covers the picture.
+"$work/fixture" firmware-known >"$work/controls/firmware-known.bin"
+"$work/fixture" cart >"$work/controls/cart.bin"
+# A character ROM one byte short, and a cartridge the stand-in firmware enters
+# that stops at its second byte: 'H', opcode 06h, then zeros.
+dd if=/dev/zero of="$work/controls/chr-short.bin" bs=1 count=1023 2>/dev/null
+{ printf 'H\006'; dd if=/dev/zero bs=1 count=8190 2>/dev/null; } \
+    >"$work/controls/stop.bin"
+# Entered the same way, then a jump to itself: 'H', JMP 8001h.
+{ printf 'H\124\001\200'; dd if=/dev/zero bs=1 count=8188 2>/dev/null; } \
+    >"$work/controls/quiet.bin"
 
 rm -rf -- dist/retroarch-check
 mkdir dist/retroarch-check
@@ -61,7 +76,7 @@ printf 'harness revision %s%s\n' "$(git rev-parse HEAD)" "${dirty:+ (dirty)}"
 name=$(basename "$archive")
 perl tools/deadline.pl 900 docker run --rm --init --pull never \
     --name "$container" --network none --platform linux/amd64 \
-    --user "$(id -u):$(id -g)" \
+    --user "$(id -u):$(id -g)" -e "HARNESS_HEAD=$(git rev-parse HEAD)" \
     -v "$archive:/in/$name:ro" \
     -v "$archive.sha256:/in/$name.sha256:ro" \
     -v "$PWD/tools/retroarch-check.py:/in/driver.py:ro" \

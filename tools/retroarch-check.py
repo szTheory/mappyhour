@@ -46,6 +46,10 @@ class Failure(Exception):
     pass
 
 
+class WrongSize(Failure):
+    """A PNG that is not the size asked for."""
+
+
 def require(condition, message):
     if not condition:
         raise Failure(message)
@@ -62,6 +66,7 @@ def cell(column, row):
 
 
 TRIGGER = cell(9, 4)
+PLAYER_2_TRIGGER = cell(9, 8)
 MARKER = cell(23, 5)
 KEY_2 = cell(18, 3)
 KEY_5 = cell(18, 5)
@@ -69,12 +74,13 @@ LAST_KEY = cell(18, 12)
 BACKGROUND = (96, 200)
 
 
-def read_png(path):
-    """Width, height and RGB rows of an 8-bit, non-interlaced PNG."""
+def read_png(path, size=None):
+    """Width, height and RGB rows of an 8-bit, non-interlaced PNG. A size,
+    (width, height), is checked before anything is inflated."""
     with open(path, "rb") as stream:
         data = stream.read()
     require(data[:8] == b"\x89PNG\r\n\x1a\n", "screenshot is not a PNG")
-    at, header, packed = 8, None, b""
+    at, header, packed = 8, None, bytearray()
     while at + 8 <= len(data):
         length, kind = struct.unpack(">I4s", data[at:at + 8])
         body = data[at + 8:at + 8 + length]
@@ -87,10 +93,15 @@ def read_png(path):
     width, height, depth, colour, _, _, interlace = header
     require(depth == 8 and colour in (2, 6) and interlace == 0,
             "unsupported PNG layout")
-    size = 3 if colour == 2 else 4
-    stride = width * size
-    raw = zlib.decompress(packed)
-    require(len(raw) == height * (stride + 1), "screenshot is truncated")
+    if size is not None and (width, height) != size:
+        raise WrongSize("PNG is not the expected size")
+    channels = 3 if colour == 2 else 4
+    stride = width * channels
+    # Never inflate more than one byte past what the header implies.
+    wanted = height * (stride + 1)
+    stream = zlib.decompressobj()
+    raw = stream.decompress(packed, wanted + 1)
+    require(len(raw) == wanted and stream.eof, "screenshot is truncated")
     rows, above = [], bytes(stride)
     for y in range(height):
         start = y * (stride + 1)
@@ -98,9 +109,9 @@ def read_png(path):
         row = bytearray(raw[start + 1:start + 1 + stride])
         require(method <= 4, "unknown PNG filter")
         for i in range(stride):
-            left = row[i - size] if i >= size else 0
+            left = row[i - channels] if i >= channels else 0
             up = above[i]
-            corner = above[i - size] if i >= size else 0
+            corner = above[i - channels] if i >= channels else 0
             if method == 1:
                 add = left
             elif method == 2:
@@ -114,7 +125,7 @@ def read_png(path):
                 add = 0
             row[i] = (row[i] + add) & 0xFF
         above = bytes(row)
-        rows.append(b"".join(above[x:x + 3] for x in range(0, stride, size)))
+        rows.append(b"".join(above[x:x + 3] for x in range(0, stride, channels)))
     return width, height, rows
 
 
@@ -122,10 +133,20 @@ class Picture:
     def __init__(self, path):
         self.width, self.height, self.rows = read_png(path)
 
+    def lit(self):
+        """The pixels that are far from black."""
+        return {(x // 3, y) for y, row in enumerate(self.rows)
+                for x in range(0, len(row), 3) if max(row[x:x + 3]) > 128}
+
     def bright(self):
         """How many pixels are far from black."""
-        return sum(max(row[x:x + 3]) > 128 for row in self.rows
-                   for x in range(0, len(row), 3))
+        return len(self.lit())
+
+    def changed(self, other):
+        """How many pixels are lit in one of two pictures only."""
+        require((self.width, self.height) == (other.width, other.height),
+                "screenshots differ in size")
+        return len(self.lit() ^ other.lit())
 
     def colour(self, pixel):
         x = int((pixel[0] + 0.5) * self.width / 192)
@@ -179,7 +200,9 @@ class Install:
                          stream.read().splitlines()
                          if line.startswith("revision: ")]
         require(len(revisions) == 1, "BUILD-INFO.txt names no one revision")
-        print("archive revision %s" % revisions[0])
+        stale = revisions[0] != os.environ.get("HARNESS_HEAD")
+        print("archive revision %s%s" %
+              (revisions[0], " (stale archive)" if stale else ""))
         require(digest(RETROARCH) == RETROARCH_SHA256,
                 "retroarch binary digest mismatch")
         print("retroarch sha256 %s" % RETROARCH_SHA256)
@@ -190,14 +213,23 @@ class Install:
         self.nosound = os.path.join(controls, "nosound.mhd")
         self.truncated = os.path.join(controls, "truncated.mhd")
         self.fault = os.path.join(controls, "fault.mhd")
+        self.cart = os.path.join(controls, "cart.bin")
+        self.firmware = os.path.join(controls, "firmware-known.bin")
+        self.chr_short = os.path.join(controls, "chr-short.bin")
+        self.stop_cart = os.path.join(controls, "stop.bin")
+        self.blank = os.path.join(controls, "blank.mhd")
+        self.quiet_cart = os.path.join(controls, "quiet.bin")
         self.output = output
         self.work = work
 
 
 class Run:
-    """One RetroArch process with its own home, configuration and capture."""
+    """One RetroArch process with its own home, configuration and capture.
+    System maps a name in the system directory to the file copied there.
+    Arguments go to the command line; without content none is named."""
 
-    def __init__(self, install, name, content, settings=None, verbose=True):
+    def __init__(self, install, name, content, settings=None, verbose=True,
+                 system=None, arguments=()):
         self.name = name
         self.output = install.output
         self.core = install.core
@@ -208,6 +240,8 @@ class Run:
                        for key in ("home", "shots", "saves", "system")}
         for path in (root, *directories.values()):
             os.mkdir(path)
+        for wanted, source in (system or {}).items():
+            shutil.copy(source, os.path.join(directories["system"], wanted))
         self.shots = directories["shots"]
         self.audio_path = os.path.join(self.output, name + ".raw")
         self.log_path = os.path.join(self.output, name + ".log")
@@ -262,8 +296,9 @@ class Run:
              "sh", "-c",
              'printf "%s\\n%s\\n" "$DISPLAY" "$XAUTHORITY" >"$0"; exec "$@"',
              self.display_path, RETROARCH,
-             *(["--verbose"] if verbose else []), "--config", config_path,
-             "-L", self.core, content],
+             *(["--verbose"] if verbose else []), *arguments,
+             "--config", config_path, "-L", self.core,
+             *([] if content is None else [content])],
             env=dict(os.environ, HOME=directories["home"]),
             stdin=subprocess.DEVNULL, stdout=self.log_file,
             stderr=subprocess.STDOUT, start_new_session=True)
@@ -314,9 +349,11 @@ class Run:
         # Let some frames be presented.
         self.pause(2)
 
-    def button(self, identifier, held):
-        datagram = struct.pack("<iiiiH2x", 0, 1, 0, identifier, int(held))
-        self.socket.sendto(datagram, ("127.0.0.1", REMOTE_PORT))
+    def button(self, identifier, held, port=0):
+        """The remote pad of a frontend port, which listens on its own UDP
+        port and has to be enabled for any port but 0."""
+        datagram = struct.pack("<iiiiH2x", port, 1, 0, identifier, int(held))
+        self.socket.sendto(datagram, ("127.0.0.1", REMOTE_PORT + port))
 
     def key(self, name, held):
         with open(self.display_path) as stream:
@@ -369,6 +406,12 @@ class Run:
         self.expect_log(marker)
         frames = self.log().split(marker, 1)[1].split()[0]
         require(int(frames) > 0, "no frames ran")
+
+    def end(self):
+        """Stop the frontend without asking anything of its log."""
+        self.command("QUIT")
+        status = self.process.wait(timeout=self.remaining())
+        require(status == 0, "exit status %d" % status)
 
     def samples(self):
         with open(self.audio_path, "rb") as stream:
@@ -491,27 +534,46 @@ def case_guest_stop(install):
                 "the core log level was not applied")
 
 
+def quiet_pictures(install, name, content, system=None):
+    """How many pixels are bright at two times of a run with logging off, and
+    its log: after the frontend's own notice has gone, which was measured at 6
+    seconds, and after the ten that a core message asks for."""
+    with Run(install, name, content, verbose=False, system=system) as run:
+        run.ready()
+        run.pause(4)
+        shown = run.screenshot("shown").bright()
+        run.pause(12)
+        after = run.screenshot("after").bright()
+        run.end()
+        return shown, after, run.log()
+
+
+def quiet_stop(install, name, content, silent, system=None):
+    """A stop's message while it is shown, then a black picture alone. The
+    control, which differs only in neither stopping nor drawing, must be black
+    both times, so nothing that the frontend or a load draws counts as the
+    message. Returns how many pixels the message lit, and the log."""
+    shown, after, _ = quiet_pictures(install, name + "-control", silent,
+                                     system)
+    require(shown == 0 and after == 0,
+            "the control without a stop drew %d and %d bright pixels"
+            % (shown, after))
+    drawn, left, log = quiet_pictures(install, name, content, system)
+    require(drawn > 200, "no message on screen: %d bright pixels" % drawn)
+    require(left == 0, "%d bright pixels after the message" % left)
+    return drawn, log
+
+
 def case_quiet_stop(install):
     """Without --verbose this frontend logs no core line, errors included, but
     still draws the message. The faulting image draws nothing, so anything
-    bright is the frontend's. The text itself is left to a reader of the saved
-    screenshot."""
-    with Run(install, "quiet-stop", install.fault, verbose=False) as run:
-        run.ready()
-        # Well past the 1.5 seconds a brief notice would last.
-        run.pause(3)
-        drawn = run.screenshot("shown").bright()
-        require(drawn > 200, "no message on screen: %d bright pixels" % drawn)
-        # Past the message's ten seconds: the picture alone is black.
-        run.pause(12)
-        left = run.screenshot("after").bright()
-        require(left == 0, "%d bright pixels after the message" % left)
-        run.command("QUIT")
-        status = run.process.wait(timeout=run.remaining())
-        require(status == 0, "exit status %d" % status)
-        require(STOP not in run.log() and SHOWN not in run.log(),
-                "the stop was logged without --verbose")
-        print("quiet-stop message bright pixels %d" % drawn)
+    bright that the control lacks is the stop's. The text itself is left to a
+    reader of the saved screenshot."""
+    drawn, log = quiet_stop(install, "quiet-stop", install.fault,
+                            install.blank)
+    require(STOP not in log and SHOWN not in log,
+            "the stop was logged without --verbose")
+    print("quiet-stop message bright pixels %d" % drawn)
 
 
 def case_no_sound(install):
@@ -542,6 +604,105 @@ def case_input_off(install):
         run.expect_loaded()
 
 
+def case_retail(install):
+    """A stand-in cartridge with stand-in firmware from the system directory,
+    logging off."""
+    system = {"upd7801g.s01": install.firmware}
+    with Run(install, "retail", install.cart, verbose=False,
+             system=system) as run:
+        run.ready()
+        before = run.screenshot("before")
+        before.expect(TRIGGER, UNLIT, "idle trigger block")
+        before.expect(BACKGROUND, BLACK, "background")
+        run.button(B, True)
+        run.pause(2)
+        held = run.screenshot("held")
+        held.expect(TRIGGER, YELLOW, "held trigger block")
+        held.expect(BACKGROUND, BLACK, "background")
+        run.button(B, False)
+        run.pause(0.5)
+        run.end()
+        require("[libretro" not in run.log(),
+                "a core line was logged without --verbose")
+
+
+def refusal_pictures(install, name, content, system=None):
+    """Screenshots of a frontend that stays up after a load, logging off: one
+    after its own notice has gone and one after the core's ten seconds."""
+    settings = {"menu_driver": "rgui", "menu_timedate_enable": "false",
+                "menu_battery_level_enable": "false",
+                "rgui_particle_effect": "0"}
+    with Run(install, name, content, settings, verbose=False, system=system,
+             arguments=["--load-menu-on-error"]) as run:
+        run.ready()
+        # About 8 and 18 seconds after the start. The frontend's own notice was
+        # measured gone by 6, and the core's asks for ten from the load.
+        run.pause(4)
+        early = run.screenshot("early")
+        run.pause(10)
+        late = run.screenshot("late")
+        require(run.process.poll() is None and run.version() == VERSION,
+                "frontend did not stay up")
+        run.end()
+        log = run.log()
+        require("firmware missing" not in log
+                and "character ROM wrong size" not in log,
+                "a refusal was logged without --verbose")
+    return early, late
+
+
+def case_quiet_refusal(install):
+    """A refused load is drawn when the frontend stays up. These screenshots hold
+    the frontend's notices over its picture, without the menu layer; the text is
+    left to a reader of the saved files. Measured with no core message: no lit
+    pixel changes."""
+    short = {"upd7801g.s01": install.firmware,
+             "epochtv.chr.s02": install.chr_short}
+    drawn = []
+    for name, system in (("quiet-refusal-firmware", None),
+                         ("quiet-refusal-chr", short)):
+        early, late = refusal_pictures(install, name, install.cart, system)
+        count = early.changed(late)
+        require(count > 500, "%s drew no message: %d pixels" % (name, count))
+        print("%s message pixels %d" % (name, count))
+        drawn.append(early)
+    between = drawn[0].changed(drawn[1])
+    require(between > 200, "two reasons draw alike: %d pixels" % between)
+    print("quiet-refusal pixels between reasons %d" % between)
+    early, late = refusal_pictures(install, "quiet-refusal-none", None)
+    idle = early.changed(late)
+    require(idle == 0, "%d pixels change with nothing refused" % idle)
+
+
+def case_quiet_retail_stop(install):
+    """A stand-in cartridge that stops the guest, logging off."""
+    drawn, log = quiet_stop(
+        install, "quiet-retail-stop", install.stop_cart, install.quiet_cart,
+        {"upd7801g.s01": install.firmware})
+    require("guest opcode" not in log and "guest stopped" not in log,
+            "the stop was logged without --verbose")
+    print("quiet-retail-stop message bright pixels %d" % drawn)
+
+
+def case_port_two(install):
+    """A pad on port index 1 drives player 2 and not player 1."""
+    settings = {"network_remote_enable_user_p2": "true"}
+    with Run(install, "port-two", install.diag, settings) as run:
+        run.ready()
+        before = run.screenshot("before")
+        before.expect(PLAYER_2_TRIGGER, UNLIT, "idle player 2 trigger cell")
+        before.expect(TRIGGER, UNLIT, "idle player 1 trigger cell")
+        run.button(B, True, port=1)
+        run.pause(2)
+        held = run.screenshot("held")
+        held.expect(PLAYER_2_TRIGGER, YELLOW, "held player 2 trigger cell")
+        held.expect(TRIGGER, UNLIT, "player 1 trigger cell")
+        run.button(B, False, port=1)
+        run.pause(0.5)
+        run.quit()
+        run.expect_loaded()
+
+
 CASES = (
     ("pad", case_pad),
     ("idle", case_idle),
@@ -552,6 +713,10 @@ CASES = (
     ("quiet-stop", case_quiet_stop),
     ("no-sound", case_no_sound),
     ("input-off", case_input_off),
+    ("retail", case_retail),
+    ("quiet-refusal", case_quiet_refusal),
+    ("quiet-retail-stop", case_quiet_retail_stop),
+    ("port-two", case_port_two),
 )
 
 

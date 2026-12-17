@@ -85,7 +85,8 @@ Its limits:
 
 `python3 -I tools/private-boot.py` builds a headless host and boots the files in
 `.local/owner/` for 600 frames: `roms/scv/upd7801g.s01`, optionally
-`roms/scv/epochtv.chr.s02`, and exactly one file in `cart/`. `--root` names
+`roms/scv/epochtv.chr.s02`, and exactly one file in `cart/`. Anything but a file at the character ROM's name is
+`ERROR reason=character-rom`, here and in the two tools below. `--root` names
 another directory than `.local`. It prints fixed names and integers only and
 writes nothing under the root. What it assumes is in
 [the retail profile](retail.md).
@@ -95,7 +96,7 @@ writes nothing under the root. What it assumes is in
 | `PASS` | the cartridge was entered, vblank interrupts kept arriving, no sound command was left unfinished without new bytes and no unanswered poll of INT1 was seen waiting (see below) | 0 |
 | `SKIPPED reason=` | `no-files` or `cartridge-count`: nothing was run | 0 |
 | `FAIL reason=` | `wrong-size`, `guest-stop`, `not-entered`, `no-vblank`, `vblank-stopped`, `sound-stalled` or `sound-wait` | 1 |
-| `ERROR reason=` | `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
+| `ERROR reason=` | `character-rom`, `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
 
 SKIPPED is not a pass. A PASS says that the guest kept running, not that the
 picture or the sound is right, and not that it is free of every wait for sound.
@@ -108,6 +109,109 @@ and then while no sound plays also fails. A wait on a flag that an INT1
 interrupt handler sets, or in HLT for that interrupt, is **not detected**, and
 neither is a wait that begins too late to reach 256 polls after acknowledges in
 the same frames.
+
+## Private frames
+
+`python3 -I tools/private-frames.py` runs a scripted input on the files of
+`.local/owner/` (as for the private boot) and compares two frames with
+reference images of your own. `--root` names another directory than `.local`.
+It writes nothing under the root and prints fixed names and integers only.
+
+The references are screenshots rather than inputs, so they sit beside `owner/`,
+in `.local/reference/`:
+
+- `script.txt`
+- `title.png` and `gameplay.png`
+- optionally `title.tolerate` and `gameplay.tolerate`
+
+A script line is `hold N [button ...]`, which holds those buttons for N frames;
+`shot title` or `shot gameplay`, each exactly once; or `play`, which starts the
+window that qualification measures and changes nothing here. `#` starts a comment. The buttons are `p1-` and
+`p2-` with `left`, `up`, `down`, `right`, `t1` or `t2`, and `key0` to `key9`,
+`cl`, `en` and `pause`. A script holds at most 36,000 frames and 64 KiB.
+
+Capture a reference before looking at our picture of the same scene: the tool
+draws nothing until every reference is present and valid. It is an 8-bit RGB or
+RGBA, non-interlaced PNG of the 192 by 222 native pixels in the adapter's
+sixteen colours, under 4 MiB, with at least two colours outside its tolerated
+pixels. The two must also differ outside the pixels that either list
+tolerates. A tolerate line is `x y w h` in pixels, and one list may cover at
+most 2664 pixels, a sixteenth of the screen. MAME shares our geometry and
+palette, so also compare one photograph or footage of real hardware by eye.
+
+Each shot has a line with `differing`, the pixels that do not match, and
+`tolerated`, those excused by the list.
+
+| Last line | Meaning | Exit |
+| --- | --- | --- |
+| `PASS` | both shots match their references outside tolerated pixels | 0 |
+| `SKIPPED reason=` | `no-files`, `cartridge-count` or `no-script`: nothing was run | 0 |
+| `FAIL reason=` | `wrong-size`, `reference-missing`, `reference-format`, `reference-size`, `reference-colour`, `reference-uniform`, `reference-same`, `guest-stop`, `video-unsupported` or `mismatch` | 1 |
+| `ERROR reason=` | `character-rom`, `script`, `tolerate`, `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
+
+SKIPPED is not a pass. So far no reference has been captured and no real run has
+been made. How MAME's frame count lines up with a script frame is not yet known:
+guest cycle 0 is taken as the start of blanking (A5 in
+[the retail profile](retail.md)).
+
+## Qualification
+
+`python3 -I tools/private-qualify.py` runs everything the two tools above need
+and more, on the same files: `.local/owner/`, `.local/reference/` and
+`--root` as for them. It prints a line naming the source revision and whether
+the tree had changes, a line naming the system files, a line for each stage and
+an overall last line. The second line reads
+`firmware=known|unknown chr=known|unknown|absent`, where `known` means the
+CRC-32 that the core expects. It changes no verdict: read it before counting a
+`PASS`.
+
+| Stage | What it passes on |
+| --- | --- |
+| `boot` | the private boot, with its figures at the default latency |
+| `frames` | both shots match their references |
+| `play` | no guest stop, at least 3600 frames after `play`, no 600 unchanged pictures in a row there (an assumed freeze threshold), silence, a run with no input that does not show the gameplay reference, and a run without directions that draws something else |
+| `replay` | a second run of the script gives the same frames and counts |
+| `ramff` | the play checks and both references again, with the CPU's RAM and the video RAM filled 0xFF after loading |
+
+A script for it has this shape, or `play` and `ramff` fail with `play-shape`:
+
+    hold 300              # anything may come before play
+    shot title
+    play                  # exactly once
+    hold 1800 p1-right    # at least 3600 frames after play must hold a
+    hold 600              # direction of either player; others may be mixed in
+    hold 1800 p1-left p1-t1
+    shot gameplay         # the last line
+
+The run without directions takes them out of the lines after `play` only.
+
+| Result | Reasons | Exit |
+| --- | --- | --- |
+| `PASS` | `none` | 0 |
+| `SKIPPED` | `no-files`, `cartridge-count`, `no-script`, or `no-reference` for a stage that needs a reference that was refused | 0 |
+| `FAIL` | those of the boot and frames tools, `video-unsupported` (any frame, not only a shot), `play-too-short`, `freeze`, `not-silent`, `play-shape`, `control-started`, `directions-no-effect`, `replay-differs` | 1 |
+| `ERROR` | `character-rom`, `script`, `tolerate`, `build`, `run`, `timeout`, `internal` or `log` | 2 |
+
+The last line is the worst of the stages in the order `FAIL`, `ERROR`,
+`SKIPPED`, `PASS`, so a stage that did not run never gives `PASS`.
+
+`play` also reports `play_frames`, `still_max` (the longest run of unchanged
+pictures in the window), counts of what the guest did that is not modelled, and
+`realtime_x10`, the guest time over the wall time of the run in tenths. That
+time includes drawing and digesting every frame, and nothing is required of it.
+
+The same lines are written to `.local/qualify/log.txt`, replacing the last
+run's. It holds fixed names, integers and the source revision, with no path,
+address, opcode or digest. Only this log is meant to be shared.
+
+Its limits:
+
+- It tests a build of the source tree, not the release archive, so acceptance
+  (QUAL-03) records the archive's digest separately.
+- The directions check shows that directions change the picture, not that an
+  object moves as commanded. The owner has to watch that.
+- MAME shares our geometry and palette.
+- No real run has been made.
 
 ## GCC gate
 

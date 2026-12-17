@@ -61,6 +61,8 @@ def find_inputs(owner):
     characters = os.path.join(roms, CHARACTER_ROM)
     if os.path.isfile(characters):
         sizes.append((characters, CHARACTER_SIZE))
+    elif os.path.lexists(characters):
+        raise Stop("ERROR", "character-rom")
     else:
         characters = "-"
     if any(os.path.getsize(path) != size for path, size in sizes):
@@ -75,8 +77,8 @@ def core_sources():
                          re.M).group(1).split()
 
 
-def build(binary):
-    command = [os.environ.get("CC", "cc"), *FLAGS, "tools/boot-run.c",
+def build(binary, source="tools/boot-run.c"):
+    command = [os.environ.get("CC", "cc"), *FLAGS, source,
                *core_sources(), "-o", binary]
     # Compiler output names paths, so it is never echoed.
     try:
@@ -90,7 +92,8 @@ def build(binary):
         raise Stop("ERROR", "build")
 
 
-def run(root):
+def report(root):
+    """The boot's exit status and the lines it prints."""
     inputs = find_inputs(os.path.join(root, "owner"))
     with tempfile.TemporaryDirectory(prefix="mappyhour-boot-") as work:
         binary = os.path.join(work, "boot-run")
@@ -104,8 +107,13 @@ def run(root):
             raise Stop("ERROR", "timeout")
     if result.returncode not in (0, 1):
         raise Stop("ERROR", "run")
-    sys.stdout.write(result.stdout.decode("ascii"))
-    return result.returncode
+    return result.returncode, result.stdout.decode("ascii")
+
+
+def run(root):
+    status, text = report(root)
+    sys.stdout.write(text)
+    return status
 
 
 class Parser(argparse.ArgumentParser):
