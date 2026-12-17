@@ -344,10 +344,15 @@ static void check_refusals(const Image *diag)
 {
     assert(!load(diag->bytes, 10));
     assert(strcmp(host.line, "content malformed") == 0);
+    unsigned lines = host.lines;
     assert(!core.retro_load_game(NULL));
+    assert(host.lines == lines + 1 && strcmp(host.line, "content missing") == 0);
     assert(!load(NULL, diag->size));
+    assert(host.lines == lines + 2 && strcmp(host.line, "content missing") == 0);
     host.refuse_format = 1;
     assert(!load(diag->bytes, diag->size));
+    assert(host.lines == lines + 3 &&
+           strcmp(host.line, "XRGB8888 unsupported") == 0);
     host.refuse_format = 0;
 }
 

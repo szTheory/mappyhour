@@ -280,11 +280,15 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
 
 bool retro_load_game(const struct retro_game_info *info)
 {
-    if (!info || !info->data)
+    if (!info || !info->data) {
+        core_log("content missing");
         return false;
+    }
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
-    if (!environment_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format))
+    if (!environment_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
+        core_log("XRGB8888 unsupported");
         return false;
+    }
     MappyLoad load = mappy_load(&game.machine, info->data, info->size);
     if (load != MAPPY_LOAD_OK) {
         core_log("%s", load == MAPPY_LOAD_MALFORMED ? "content malformed" :

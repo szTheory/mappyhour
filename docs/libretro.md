@@ -15,7 +15,8 @@ and it does not act on the controller type a frontend selects.
 A load is refused, with one path-free log line, when the content is not a
 well-formed image (`content malformed`) or names an unsupported format or
 profile (`content unsupported`). A load is also refused if the frontend passes
-no data or does not accept XRGB8888 pixels.
+no data (`content missing`) or does not accept XRGB8888 pixels
+(`XRGB8888 unsupported`).
 
 Each frame polls input once, runs one machine frame and submits one picture and
 one batch of audio.
