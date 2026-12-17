@@ -160,7 +160,8 @@ and output filtering.
 The evidence for the machine is replay evidence: `tools/check.sh` feeds input
 masks to it and inspects guest state, pixels and samples. The
 [libretro adapter](libretro.md#evidence) is checked by a test host in the same
-gate. No observed play, frontend launch or physical hardware is claimed.
+gate. No observed play or physical hardware is claimed. The one scripted
+frontend launch is recorded in the [adapter notes](libretro.md#qualification).
 
 The gate replays the cue against the `nosound` fixture variant, in which the
 five writes to `3600h` are replaced by NOPs: the screen still responds and every
