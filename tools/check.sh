@@ -127,7 +127,7 @@ case $("${CC:-cc}" --version) in
             $CORE_SOURCES src/libretro.c \
             tools/diagnostic.c tests/cpu.c tests/machine.c tests/fixture.c \
             tests/replay.c tests/retail.c tests/speed.c \
-            tests/libretro_smoke.c
+            tests/libretro_smoke.c tools/boot-run.c
         ;;
     *)
         for source in $CORE_SOURCES; do
@@ -135,6 +135,7 @@ case $("${CC:-cc}" --version) in
                 -o "$task_dir/$(basename "$source" .c).o"
         done
         cc_strict -fanalyzer -c tools/diagnostic.c -o "$task_dir/diagnostic.o"
+        cc_strict -fanalyzer -c tools/boot-run.c -o "$task_dir/boot-run.o"
         cc_strict -fanalyzer -c tests/cpu.c -o "$task_dir/cpu-tests.o"
         cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
         cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
@@ -220,6 +221,8 @@ python3 -I tests/private_content.py
 python3 -I tests/public_tree.py
 # The private trace, on a stand-in emulator and an authored trace.
 python3 -I tests/private_trace.py
+# The private boot, on authored stand-ins in temporary private directories.
+python3 -I tests/private_boot.py
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
