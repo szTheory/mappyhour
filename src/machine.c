@@ -4,8 +4,9 @@
 #include <string.h>
 
 /* The four bytes at the end of video memory are the video chip's registers.
- * PER is 48 3C, and INT2 enters at 0020h. */
-enum { VIDEO_REGISTERS = 0x3400, PER_OPCODE = 0x483c, INT2_VECTOR = 0x0020 };
+ * PER is 48 3C, INT2 enters at 0020h and port C bit 3 is the sound reset. */
+enum { VIDEO_REGISTERS = 0x3400, PER_OPCODE = 0x483c, INT2_VECTOR = 0x0020,
+       SOUND_RESET_PIN = 0x08 };
 
 enum { FRAME_LINES = 262, FIRST_BLANK_LINE = 240 };
 
@@ -240,6 +241,8 @@ static MappyCpuStatus bus_accepts(void *context, uint16_t address,
         return MAPPY_CPU_OK;
     if (address != MAPPY_SOUND_ADDRESS)
         return MAPPY_CPU_WRITE;
+    if (machine->retail) /* the handshake takes any byte */
+        return MAPPY_CPU_OK;
     /* Ask a copy of the sound model. One instruction writes distinct
      * addresses, so at most one of its bytes comes here. */
     MappySound probe = machine->sound;
@@ -263,6 +266,13 @@ static void bus_write(void *context, uint16_t address, uint8_t value)
     uint64_t *ignored = rom_write_counter(bus->machine, address);
     if (ignored) {
         ++*ignored;
+        return;
+    }
+    if (bus->machine->retail) {
+        MappyCounters *counters = &bus->machine->counters;
+        ++counters->sound_bytes;
+        if (!mappy_ack_write(&bus->machine->ack, value, bus->completion))
+            ++counters->sound_unknown;
         return;
     }
     if (bus->sink)
@@ -306,6 +316,19 @@ static MappyStop stop_of(MappyCpuStatus status)
     return MAPPY_STOP_OPCODE;
 }
 
+/* Set the retail board's pins for a guest time. They follow guest state and
+ * time alone, so a split run sees the same. */
+static void drive_pins(MappyMachine *machine)
+{
+    mappy_cpu_set_line(&machine->cpu, MAPPY_LINE_INT2,
+                       mappy_vblank(machine->cycles));
+    int was_high = machine->ack.high;
+    int high = mappy_ack_level(&machine->ack, machine->cycles);
+    if (high && !was_high)
+        ++machine->counters.sound_acks;
+    mappy_cpu_set_line(&machine->cpu, MAPPY_LINE_INT1, high);
+}
+
 /* Count what one successful retail step did. before is the CPU as it was. */
 static void observe(MappyMachine *machine, const MappyCpu *before,
                     const MappyCpuStep *step, uint16_t pc)
@@ -342,10 +365,8 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
     };
 
     while (budget > 0) {
-        /* The pins follow guest time alone, so a split run sees the same. */
         if (machine->retail)
-            mappy_cpu_set_line(&machine->cpu, MAPPY_LINE_INT2,
-                               mappy_vblank(machine->cycles));
+            drive_pins(machine);
         MappyCpuStep step;
         MappyCpuStatus status =
             mappy_cpu_decode(&machine->cpu, &bus, &step);
@@ -369,8 +390,13 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
         if (status != MAPPY_CPU_OK)
             return guest_fault(machine, stop_of(status), opcode, step.address);
 
-        if (machine->retail)
+        if (machine->retail) {
             observe(machine, &before, &step, pc);
+            /* PC3 drives its latch in port mode, else it reads low. */
+            unsigned reset = (unsigned)machine->cpu.pc_latch &
+                             machine->cpu.mc & SOUND_RESET_PIN;
+            mappy_ack_pc3(&machine->ack, reset != 0, context.completion);
+        }
         machine->cycles = context.completion;
         budget -= step.states;
     }
@@ -427,7 +453,10 @@ MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
     MappyRun run = execute(machine, budget, &sink);
     if (run.reason != MAPPY_STOP_BUDGET)
         return run;
-    render_until(machine, &sink, machine->frame_target);
+    if (machine->retail) /* no sound processor is modelled */
+        memset(audio, 0, sink.length * sizeof(*audio));
+    else
+        render_until(machine, &sink, machine->frame_target);
     *samples = sink.length;
     return run;
 }

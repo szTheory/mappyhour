@@ -188,7 +188,8 @@ int mappy_vblank(uint64_t cycles);
 /* Run complete instructions within the supplied CPU cycle budget. Guest
  * faults retain their first PC, cycle counter and access until reload. The
  * inputs of the last frame stay held. Sound writes are accepted, but no samples
- * are produced and the tone phase does not advance. A following
+ * are produced and the tone phase does not advance. The retail profile takes
+ * every sound byte and its samples are all zero. A following
  * mappy_run_frame runs a frame from where this call stopped. */
 MappyRun mappy_run(MappyMachine *machine, uint32_t budget);
 
