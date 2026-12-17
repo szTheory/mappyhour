@@ -32,9 +32,12 @@ CASE_SECONDS = 60
 
 # RetroPad button numbers of libretro.h.
 B = 0
+X = 9
+R = 11
 
 YELLOW = 0xFFFF00
 GREEN = 0x00FF00
+CYAN = 0x00FFFF
 UNLIT = 0xA1A09D
 BLACK = 0x000000
 
@@ -60,6 +63,9 @@ def cell(column, row):
 
 TRIGGER = cell(9, 4)
 MARKER = cell(23, 5)
+KEY_2 = cell(18, 3)
+KEY_5 = cell(18, 5)
+LAST_KEY = cell(18, 12)
 BACKGROUND = (96, 200)
 
 
@@ -299,6 +305,14 @@ class Run:
         datagram = struct.pack("<iiiiH2x", 0, 1, 0, identifier, int(held))
         self.socket.sendto(datagram, ("127.0.0.1", REMOTE_PORT))
 
+    def key(self, name, held):
+        with open(self.display_path) as stream:
+            display, authority = stream.read().split("\n")[:2]
+        subprocess.run(
+            ["xdotool", "keydown" if held else "keyup", name], check=True,
+            timeout=self.remaining(),
+            env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority))
+
     def screenshot(self, label):
         require(not os.listdir(self.shots), "screenshot directory not empty")
         self.command("SCREENSHOT")
@@ -391,9 +405,91 @@ def case_idle(install):
         run.expect_silence()
 
 
+def case_selector(install):
+    """R selects key 2 and X holds it, by pad alone."""
+    with Run(install, "selector", install.diag) as run:
+        run.ready()
+        run.screenshot("before").expect(KEY_2, UNLIT, "idle key 2 cell")
+        run.button(R, True)
+        run.pause(0.5)
+        run.button(R, False)
+        run.pause(0.5)
+        run.button(X, True)
+        # Long enough for the selection message to leave the picture.
+        run.pause(3.5)
+        held = run.screenshot("held")
+        held.expect(KEY_2, CYAN, "key 2 cell")
+        held.expect(LAST_KEY, GREEN, "last-key cell")
+        run.button(X, False)
+        run.pause(0.5)
+        run.quit()
+        run.expect_loaded()
+        run.expect_log("[INFO] [Environ] SET_MESSAGE_EXT: Keypad: 2")
+
+
+def case_keyboard(install):
+    """A keypad key from the X keyboard, with the remote pad off."""
+    settings = {"input_driver": "x", "network_remote_enable": "false"}
+    with Run(install, "keyboard", install.diag, settings) as run:
+        run.ready()
+        run.screenshot("before").expect(KEY_5, UNLIT, "idle key 5 cell")
+        run.key("KP_5", True)
+        run.pause(1)
+        run.screenshot("held").expect(KEY_5, CYAN, "key 5 cell")
+        run.key("KP_5", False)
+        run.pause(0.5)
+        run.quit()
+        run.expect_loaded()
+
+
+def case_bad_content(install):
+    with Run(install, "bad-content", install.truncated) as run:
+        while run.process.poll() is None:
+            run.remaining()
+            require(run.version() is None, "frontend ran with bad content")
+            time.sleep(0.1)
+        require(run.process.returncode == 1,
+                "exit status %d" % run.process.returncode)
+        run.expect_log("[libretro INFO] content malformed",
+                       "[ERROR] [Content] Failed to load content.")
+
+
+def case_no_sound(install):
+    """The same press lights the cell, but this image writes no sound."""
+    with Run(install, "no-sound", install.nosound) as run:
+        run.ready()
+        run.button(B, True)
+        run.pause(2)
+        run.screenshot("held").expect(TRIGGER, YELLOW, "held trigger cell")
+        run.button(B, False)
+        run.pause(0.5)
+        run.quit()
+        run.expect_loaded()
+        run.expect_silence()
+
+
+def case_input_off(install):
+    """The pad case's datagram with its delivery path off changes nothing."""
+    settings = {"network_remote_enable": "false"}
+    with Run(install, "input-off", install.diag, settings) as run:
+        run.ready()
+        run.button(B, True)
+        run.pause(2)
+        run.screenshot("held").expect(TRIGGER, UNLIT, "trigger cell")
+        run.button(B, False)
+        run.pause(0.5)
+        run.quit()
+        run.expect_loaded()
+
+
 CASES = (
     ("pad", case_pad),
     ("idle", case_idle),
+    ("selector", case_selector),
+    ("keyboard", case_keyboard),
+    ("bad-content", case_bad_content),
+    ("no-sound", case_no_sound),
+    ("input-off", case_input_off),
 )
 
 
