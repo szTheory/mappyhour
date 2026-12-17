@@ -149,8 +149,29 @@ static const struct {
     {0x7f, {[6] = {0x3130, 0x66, 0xcc}, [7] = {0x3134, 0x66, 0xdd}}}
 };
 
+/* What a held P1 trigger 1 does besides lighting its block, once pictures have
+ * been drawn: a write that stops the guest, or a video mode that is not
+ * rendered. */
+typedef enum { NO_TRAP, FAULT_TRAP, MODE_TRAP } Trap;
+
+/* A holds the column FEh read and is not changed. */
+static void trap(Program *program, Trap kind)
+{
+    if (kind == FAULT_TRAP) {
+        lxi_d(program, 0x0000);     /* nothing to write to */
+        emit2(program, 0x47, 0x04); /* ONI A,04h: skip the write if released */
+        emit(program, 0x3a);        /* STAX D */
+    } else if (kind == MODE_TRAP) {
+        emit2(program, 0x57, 0x04); /* OFFI A,04h: skip the jump while held */
+        size_t to_released = jmp_forward(program);
+        lxi_d(program, 0x3400);
+        mvix_d(program, 0x05);
+        land(program, to_released);
+    }
+}
+
 /* Block graphics over a black background. No character ROM is needed. */
-static void diagnostic_program(Program *program, int audible)
+static void diagnostic_program(Program *program, int audible, Trap kind)
 {
     lxi_d(program, 0x3400);
     mvix_d(program, 0x03);
@@ -163,6 +184,8 @@ static void diagnostic_program(Program *program, int audible)
     for (size_t column = 0; column < sizeof(columns) / sizeof(columns[0]);
          ++column) {
         select_column(program, columns[column].select);
+        if (columns[column].select == 0xfe)
+            trap(program, kind);
         for (unsigned row = 0; row < 8; ++row) {
             const Control *control = &columns[column].rows[row];
             uint8_t bit = (uint8_t)(1u << row);
@@ -204,7 +227,13 @@ int main(int argc, char **argv)
              strcmp(argv[1], "nosound") == 0) {
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
         Program program = {.code = image + MAPPY_HEADER_SIZE};
-        diagnostic_program(&program, strcmp(argv[1], "diag") == 0);
+        diagnostic_program(&program, strcmp(argv[1], "diag") == 0, NO_TRAP);
+    } else if (strcmp(argv[1], "latefault") == 0 ||
+               strcmp(argv[1], "latemode") == 0) {
+        memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
+        Program program = {.code = image + MAPPY_HEADER_SIZE};
+        diagnostic_program(&program, 1, strcmp(argv[1], "latefault") == 0 ?
+                                            FAULT_TRAP : MODE_TRAP);
     } else if (strcmp(argv[1], "badmode") == 0) {
         /* Selects a video mode that is not rendered, then loops. */
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);

@@ -149,7 +149,7 @@ cd "$work/first/source"
 gcc -std=c11 -O2 -Wall -Wextra -Wpedantic -Wconversion -Werror -Isrc \
     -isystem third_party/libretro tests/libretro_smoke.c \
     -o "$work/test/libretro_smoke" -ldl
-for variant in diag nosound fault badmode; do
+for variant in diag nosound fault badmode latefault latemode; do
     "$work/first/fixture" "$variant" >"$work/test/$variant.mhd"
 done
 cmp "$work/test/diag.mhd" "$installed/content/diag.mhd" ||
@@ -157,7 +157,8 @@ cmp "$work/test/diag.mhd" "$installed/content/diag.mhd" ||
 "$work/test/libretro_smoke" "$installed/cores/mappyhour_libretro.so" \
     "$installed/content/diag.mhd" "$work/test/nosound.mhd" \
     "$installed/info/mappyhour_libretro.info" \
-    "$work/test/fault.mhd" "$work/test/badmode.mhd"
+    "$work/test/fault.mhd" "$work/test/badmode.mhd" \
+    "$work/test/latefault.mhd" "$work/test/latemode.mhd"
 
 printf 'glibc-max %s\n' "$(sed -n 's/^glibc-max: //p' "$installed/BUILD-INFO.txt")"
 printf 'compiler %s\n' "$compiler"

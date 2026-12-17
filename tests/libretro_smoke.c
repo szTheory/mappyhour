@@ -826,6 +826,31 @@ static void check_unsupported_video(const Image *badmode)
     core.retro_unload_game();
 }
 
+/* Draw a picture, then press the trigger that makes this image stop or select
+ * an unsupported mode: that picture is submitted again, unchanged. */
+static void check_picture_is_kept(const Image *image, const char *line)
+{
+    host.pad[0] = 0;
+    assert(load(image->bytes, image->size));
+    step();
+    assert(cell_is(9, 4, GREY));
+    memcpy(idle, host.pixels, sizeof(idle));
+
+    host.pad[0] = PAD(B);
+    for (int i = 0; i < 3; ++i) {
+        step();
+        assert(strncmp(host.line, line, strlen(line)) == 0);
+        changed_only(NULL, 0);
+    }
+
+    /* Reset clears it, and the trigger still held allows no new picture. */
+    core.retro_reset();
+    step();
+    assert(picture_is_zero());
+    host.pad[0] = 0;
+    core.retro_unload_game();
+}
+
 enum { RECORDED = 4 };
 
 typedef struct {
@@ -962,16 +987,18 @@ static unsigned check_random(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 7) {
-        fputs("usage: libretro-smoke module diag nosound info fault badmode\n",
-              stderr);
+    if (argc != 9) {
+        fputs("usage: libretro-smoke module diag nosound info fault badmode "
+              "latefault latemode\n", stderr);
         return 2;
     }
-    static Image diag, nosound, fault, badmode;
+    static Image diag, nosound, fault, badmode, latefault, latemode;
     read_image(argv[2], &diag);
     read_image(argv[3], &nosound);
     read_image(argv[5], &fault);
     read_image(argv[6], &badmode);
+    read_image(argv[7], &latefault);
+    read_image(argv[8], &latemode);
 
     void *module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) {
@@ -1009,6 +1036,8 @@ int main(int argc, char **argv)
     check_wrong_magic(&diag);
     check_guest_stop(&diag, &fault);
     check_unsupported_video(&badmode);
+    check_picture_is_kept(&latefault, "guest write ");
+    check_picture_is_kept(&latemode, "video unsupported");
     check_reset_and_reload(&diag);
     unsigned random = check_random();
 
