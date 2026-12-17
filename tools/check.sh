@@ -72,7 +72,7 @@ check_diagnostic()
     fi
 }
 
-for variant in witness miss unsupported fault diag nosound; do
+for variant in witness miss unsupported fault diag nosound badmode; do
     "$task_dir/fixture" "$variant" > "$task_dir/$variant.mhd"
 done
 "$task_dir/replay-test" "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
@@ -84,7 +84,8 @@ cc_strict -fPIC -shared -fvisibility=hidden \
     -o "$task_dir/mappyhour_libretro.so"
 cc_strict tests/libretro_smoke.c -o "$task_dir/libretro-smoke"
 "$task_dir/libretro-smoke" "$task_dir/mappyhour_libretro.so" \
-    "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
+    "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
+    src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd"
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     -fPIC -shared -fvisibility=hidden \
     src/libretro.c src/machine.c src/sound.c src/video.c \
@@ -93,7 +94,8 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/libretro_smoke.c -o "$task_dir/libretro-smoke-sanitized"
 "$task_dir/libretro-smoke-sanitized" \
     "$task_dir/mappyhour_libretro-sanitized.so" \
-    "$task_dir/diag.mhd" "$task_dir/nosound.mhd"
+    "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
+    src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd"
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"

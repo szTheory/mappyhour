@@ -8,6 +8,7 @@
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef NDEBUG
@@ -71,9 +72,22 @@ static struct {
     unsigned polls, videos, batches;
     char line[256];
     unsigned lines;
+    char message[64];
+    unsigned messages, shutdowns;
     int refuse_format;
     int trigger;
+    /* Nonzero: answer every input query from the generator with this state. */
+    uint32_t noise;
 } host;
+
+static uint32_t next_random(uint32_t *state)
+{
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return *state = x;
+}
 
 static void host_log(enum retro_log_level level, const char *format, ...)
 {
@@ -95,6 +109,14 @@ static bool host_environment(unsigned command, void *data)
         assert(*(const enum retro_pixel_format *)data ==
                RETRO_PIXEL_FORMAT_XRGB8888);
         return !host.refuse_format;
+    case RETRO_ENVIRONMENT_SET_MESSAGE:
+        snprintf(host.message, sizeof(host.message), "%s",
+                 ((const struct retro_message *)data)->msg);
+        ++host.messages;
+        return true;
+    case RETRO_ENVIRONMENT_SHUTDOWN:
+        ++host.shutdowns;
+        return true;
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
         ((struct retro_log_callback *)data)->log = host_log;
         return true;
@@ -138,6 +160,8 @@ static int16_t host_input_state(unsigned port, unsigned device, unsigned index,
 {
     assert(host.polls > 0);
     (void)index;
+    if (host.noise)
+        return (int16_t)(next_random(&host.noise) & 1u);
     return port == 0 && device == RETRO_DEVICE_JOYPAD &&
            id == RETRO_DEVICE_ID_JOYPAD_B && host.trigger;
 }
@@ -278,15 +302,242 @@ static void check_refusals(const Image *diag)
     host.refuse_format = 0;
 }
 
+/* The value of one key = "value" line of the .info file. */
+static void info_value(const char *name, const char *key, char *value,
+                       size_t capacity)
+{
+    FILE *file = fopen(name, "r");
+    assert(file);
+    char line[256];
+    size_t key_length = strlen(key);
+    unsigned found = 0;
+    while (fgets(line, sizeof(line), file)) {
+        if (strncmp(line, key, key_length) != 0 ||
+            strncmp(line + key_length, " = \"", 4) != 0)
+            continue;
+        char *start = line + key_length + 4;
+        char *end = strchr(start, '"');
+        assert(end && (size_t)(end - start) < capacity);
+        memcpy(value, start, (size_t)(end - start));
+        value[end - start] = '\0';
+        ++found;
+    }
+    assert(fclose(file) == 0 && found == 1);
+}
+
+static void check_metadata(const char *name)
+{
+    struct retro_system_info info = {0};
+    core.retro_get_system_info(&info);
+    char value[128];
+    info_value(name, "corename", value, sizeof(value));
+    assert(strcmp(value, info.library_name) == 0);
+    info_value(name, "supported_extensions", value, sizeof(value));
+    assert(strcmp(value, info.valid_extensions) == 0);
+    info_value(name, "display_version", value, sizeof(value));
+    assert(strcmp(value, info.library_version) == 0);
+}
+
+static void check_absent_features(void)
+{
+    uint8_t byte = 0;
+    assert(core.retro_serialize_size() == 0);
+    assert(!core.retro_serialize(&byte, sizeof(byte)));
+    assert(!core.retro_unserialize(&byte, sizeof(byte)));
+    for (unsigned id = 0; id <= RETRO_MEMORY_VIDEO_RAM; ++id) {
+        assert(core.retro_get_memory_data(id) == NULL);
+        assert(core.retro_get_memory_size(id) == 0);
+    }
+    assert(!core.retro_load_game_special(0, NULL, 0));
+    assert(core.retro_get_region() == RETRO_REGION_NTSC);
+
+    host.polls = host.videos = host.batches = 0;
+    core.retro_run();
+    assert(host.polls == 0 && host.videos == 0 && host.batches == 0);
+}
+
+static int picture_is_zero(void)
+{
+    for (size_t i = 0; i < MAPPY_SCREEN_PIXELS; ++i)
+        if (host.pixels[i] != 0)
+            return 0;
+    return 1;
+}
+
+static void check_wrong_magic(const Image *diag)
+{
+    static Image wrong;
+    wrong = *diag;
+    wrong.bytes[0] = 'X';
+    assert(!load(wrong.bytes, wrong.size));
+    assert(strcmp(host.line, "content unsupported") == 0);
+    assert(load(diag->bytes, diag->size));
+    step();
+    assert(cell_is(9, 4, GREY));
+    core.retro_unload_game();
+}
+
+/* One frame of a stopped guest: nothing drawn and a whole frame of silence. */
+static void stopped_step(void)
+{
+    step();
+    assert(picture_is_zero());
+    assert(host.frames == MAPPY_AUDIO_MAX_SAMPLES - 1);
+    assert(sounding() == 0);
+}
+
+static void check_guest_stop(const Image *diag, const Image *fault)
+{
+    static const char stop[] =
+        "guest opcode pc=8005 opcode=01 address=8005 cycles=17";
+
+    /* An earlier game in the same module has drawn a picture. */
+    assert(load(diag->bytes, diag->size));
+    step();
+    assert(!picture_is_zero());
+
+    assert(load(fault->bytes, fault->size));
+    unsigned lines = host.lines, messages = host.messages;
+    stopped_step();
+    assert(host.lines == lines + 1 && strcmp(host.line, stop) == 0);
+    assert(host.messages == messages + 1);
+    assert(strcmp(host.message, "guest stopped (see log)") == 0);
+    for (int i = 0; i < 3; ++i)
+        stopped_step();
+    assert(host.lines == lines + 1 && host.messages == messages + 1);
+
+    /* Reset runs the guest again, and its stop is reported again. */
+    core.retro_reset();
+    lines = host.lines;
+    stopped_step();
+    assert(host.lines == lines + 1 && strcmp(host.line, stop) == 0);
+    assert(host.messages == messages + 2);
+    assert(host.shutdowns == 0);
+    core.retro_unload_game();
+}
+
+static void check_unsupported_video(const Image *badmode)
+{
+    assert(load(badmode->bytes, badmode->size));
+    unsigned lines = host.lines;
+    for (int i = 0; i < 4; ++i) {
+        step();
+        assert(picture_is_zero());
+        assert(host.lines == lines + 1);
+        assert(strcmp(host.line, "video unsupported") == 0);
+    }
+    core.retro_unload_game();
+}
+
+enum { RECORDED = 4 };
+
+typedef struct {
+    uint32_t pixels[RECORDED][MAPPY_SCREEN_PIXELS];
+    int16_t stereo[RECORDED][2 * MAPPY_AUDIO_MAX_SAMPLES];
+    size_t frames[RECORDED];
+} Recording;
+
+/* Idle, then trigger 1 held. */
+static void record(Recording *recording)
+{
+    memset(recording, 0, sizeof(*recording));
+    for (int i = 0; i < RECORDED; ++i) {
+        host.trigger = i > 0;
+        step();
+        memcpy(recording->pixels[i], host.pixels, sizeof(host.pixels));
+        memcpy(recording->stereo[i], host.stereo,
+               host.frames * 2 * sizeof(host.stereo[0]));
+        recording->frames[i] = host.frames;
+    }
+    host.trigger = 0;
+}
+
+static void check_reset_and_reload(const Image *diag)
+{
+    static Recording fresh, again;
+    char unloaded[32];
+    snprintf(unloaded, sizeof(unloaded), "unloaded frames=%d", RECORDED);
+
+    assert(load(diag->bytes, diag->size));
+    record(&fresh);
+    core.retro_reset();
+    record(&again);
+    assert(memcmp(&fresh, &again, sizeof(fresh)) == 0);
+    core.retro_unload_game();
+    assert(strcmp(host.line, unloaded) == 0);
+
+    for (int i = 0; i < 2; ++i) {
+        assert(load(diag->bytes, diag->size));
+        record(&again);
+        assert(memcmp(&fresh, &again, sizeof(fresh)) == 0);
+        core.retro_unload_game();
+        assert(strcmp(host.line, unloaded) == 0);
+    }
+}
+
+/* Random content and input through the loaded module, from a fixed seed. This
+ * is a bounded deterministic check; coverage-guided fuzzing (a fuzzer, corpus
+ * and CI budget) is deferred. The sanitized run finds reads past each image,
+ * which is allocated at its exact length. */
+static unsigned check_random(void)
+{
+    /* Implemented opcodes and operands that lead somewhere. Uniform bytes
+     * mostly stop at the first instruction. */
+    static const uint8_t likely[] = {
+        0x00, 0x24, 0x2a, 0x3a, 0x47, 0x4a, 0x4c, 0x4d, 0x54, 0x57, 0x69,
+        0x77, 0xc0, 0xc1, 0xc2, 0x30, 0x34, 0x36, 0x80, 0x01, 0x02, 0x03
+    };
+    static const uint8_t header[MAPPY_HEADER_SIZE] = {
+        'M', 'H', 'D', 'G', 1, 1, 0, 0
+    };
+    uint32_t state = 0x4d415050u;
+    unsigned cases = 0, accepted = 0;
+    host.noise = 0x534d4f4bu;
+    for (unsigned i = 0; i < 256; ++i) {
+        int valid = i % 2 == 0;
+        size_t size = valid ? (size_t)MAPPY_IMAGE_SIZE
+                            : next_random(&state) % (MAPPY_IMAGE_SIZE + 17);
+        uint8_t *image = malloc(size);
+        assert(image || size == 0);
+        for (size_t at = 0; at < size; ++at) {
+            uint32_t value = next_random(&state);
+            image[at] = i % 4 == 2
+                ? likely[value % sizeof(likely)] : (uint8_t)value;
+            if (at < MAPPY_HEADER_SIZE && (valid || value >> 8 & 7u))
+                image[at] = header[at];
+        }
+        if (load(image, size)) {
+            ++accepted;
+            for (int frame = 0; frame < 4; ++frame) {
+                host.polls = host.videos = host.batches = 0;
+                host.frames = 0;
+                core.retro_run();
+                assert(host.polls == 1 && host.videos == 1);
+                assert(host.batches <= 1);
+                assert(host.frames <= MAPPY_AUDIO_MAX_SAMPLES);
+            }
+            core.retro_unload_game();
+        }
+        free(image);
+        ++cases;
+    }
+    host.noise = 0;
+    assert(accepted > 0 && accepted < cases);
+    return cases;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 4) {
-        fputs("usage: libretro-smoke module diag nosound\n", stderr);
+    if (argc != 7) {
+        fputs("usage: libretro-smoke module diag nosound info fault badmode\n",
+              stderr);
         return 2;
     }
-    static Image diag, nosound;
+    static Image diag, nosound, fault, badmode;
     read_image(argv[2], &diag);
     read_image(argv[3], &nosound);
+    read_image(argv[5], &fault);
+    read_image(argv[6], &badmode);
 
     void *module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) {
@@ -309,9 +560,17 @@ int main(int argc, char **argv)
     unsigned inputs = check_trigger(&diag);
     check_silent_control(&nosound);
     check_refusals(&diag);
+    check_metadata(argv[4]);
+    check_absent_features();
+    check_wrong_magic(&diag);
+    check_guest_stop(&diag, &fault);
+    check_unsupported_video(&badmode);
+    check_reset_and_reload(&diag);
+    unsigned random = check_random();
 
     core.retro_deinit();
     assert(dlclose(module) == 0);
-    printf("libretro ok inputs=%u\n", inputs);
+    printf("libretro ok inputs=%u lifecycle=checked random=%u\n", inputs,
+           random);
     return 0;
 }

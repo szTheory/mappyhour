@@ -205,6 +205,15 @@ int main(int argc, char **argv)
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
         Program program = {.code = image + MAPPY_HEADER_SIZE};
         diagnostic_program(&program, strcmp(argv[1], "diag") == 0);
+    } else if (strcmp(argv[1], "badmode") == 0) {
+        /* Selects a video mode that is not rendered, then loops. */
+        memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
+        Program program = {.code = image + MAPPY_HEADER_SIZE};
+        lxi_d(&program, 0x3400);
+        mvix_d(&program, 0x05);
+        uint16_t loop = here(&program);
+        emit(&program, 0x54); /* JMP loop */
+        emit2(&program, (uint8_t)(loop & 0xff), (uint8_t)(loop >> 8));
     } else if (strcmp(argv[1], "witness") != 0)
         return 2;
     if (fwrite(image, 1, sizeof(image), stdout) != sizeof(image))
