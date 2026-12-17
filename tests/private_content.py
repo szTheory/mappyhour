@@ -361,6 +361,13 @@ def paired_dump(data):
         for at in range(0, len(data), 16))
 
 
+def od_dump(data, offset):
+    """As GNU od writes it: an offset, then one space."""
+    lines = [(offset + " %s\n") % (at, data[at:at + 16].hex(" "))
+             for at in range(0, len(data), 16)]
+    return "".join(lines) + offset % len(data) + "\n"
+
+
 def pasted(data):
     """The data as each kind of pasted text."""
     return {
@@ -376,6 +383,8 @@ def pasted(data):
         "xxd": xxd_dump(data),
         "hexdump-C": hexdump_dump(data),
         "paired": paired_dump(data),
+        "od-hex-offset": od_dump(data, "%06x"),
+        "od-octal-offset": od_dump(data, "%07o"),
         "paired-0x": "".join("0x" + line + "\n"
                              for line in paired_dump(data).splitlines()),
         "indented-C": "".join("    " + line + "\r\n"

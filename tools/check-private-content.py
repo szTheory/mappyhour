@@ -172,7 +172,10 @@ def expand(data, budget, members, depth=0, number=0):
 
 # A dump's offset column: with a colon, or as hexdump writes it.
 COLON_OFFSET = re.compile(rb"\s*(?:0[xX])?[0-9A-Fa-f]{4,16}:")
-BARE_OFFSET = re.compile(rb"\s*[0-9A-Fa-f]{7,8}(?=  |\r?$)")
+# No dump groups its data in six or seven digits; eight it may, so an
+# eight-digit column counts only before two spaces or at the end of a line.
+BARE_OFFSET = re.compile(
+    rb"\s*(?:[0-9A-Fa-f]{6,7}(?=\s|$)|[0-9A-Fa-f]{8}(?=  |\r?$))")
 SPACED_PAIRS = re.compile(rb"\s*[0-9A-Fa-f]{2}(?:\s+[0-9A-Fa-f]{2})*\s*")
 PREFIXED = re.compile(rb"(?:0|\\)[xX]([0-9A-Fa-f]+)")
 HEX_RUN = re.compile(rb"[0-9A-Fa-f]{32,}")
