@@ -10,6 +10,8 @@
 - Use the [maintainer workflow](docs/maintainer-workflow.md). If an authorized
   planning checkout is available, keep OpenGSD source commits disabled for
   planning and use its separate save command at workflow checkpoints.
+  Whenever a new milestone is being considered, follow
+  `.planning/MILESTONE-PROTOCOL.md` first, without being asked.
 - Run bounded tests in the background by default. Give refusals and the first
   guest stop path-free diagnostics. Distinguish guest progress, frame/PCM
   callbacks, actual frontend launch and observed play. Retain an authored
