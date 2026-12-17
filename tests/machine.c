@@ -503,23 +503,62 @@ static void check_mvi_a_chain(void)
            machine.cpu.reg[MAPPY_REG_A] == 0x05);
 }
 
+/* The machine serves no peripheral: the access stops by name before anything
+ * changes, and stays stopped. */
+static void check_peripheral_stop(const uint8_t *code, size_t size,
+                                  uint32_t setup, uint16_t opcode,
+                                  uint16_t address)
+{
+    static MappyMachine machine, expected;
+    load_program(&machine, code, size);
+    MappyRun run = mappy_run(&machine, setup);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == setup);
+    uint16_t pc = run.pc;
+    memcpy(&expected, &machine, sizeof(expected));
+
+    run = mappy_run(&machine, 100);
+    assert(run.reason == MAPPY_STOP_PERIPHERAL && run.opcode == opcode);
+    assert(run.pc == pc && run.address == address && run.cycles == setup);
+    expected.faulted = 1;
+    memcpy(&expected.fault, &machine.fault, sizeof(expected.fault));
+    assert(memcmp(&machine, &expected, sizeof(machine)) == 0);
+
+    MappyRun again = mappy_run(&machine, 100);
+    assert(again.reason == run.reason && again.opcode == run.opcode);
+    assert(again.pc == run.pc && again.address == run.address);
+    assert(again.cycles == run.cycles);
+    assert(memcmp(&machine, &expected, sizeof(machine)) == 0);
+}
+
+/* IN and OUT, after MVI A,5Ah and LXI B,1234h. */
+static void check_external_stops(void)
+{
+    static const uint8_t prefixes[] = {0x4c, 0x4d};
+    for (size_t i = 0; i < sizeof(prefixes); ++i) {
+        const uint8_t code[] = {0x69, 0x5a, 0x14, 0x34, 0x12,
+                                prefixes[i], 0x07};
+        check_peripheral_stop(code, sizeof(code), 17,
+                              (uint16_t)(prefixes[i] << 8 | 0x07), 0x1207);
+    }
+}
+
 static void check_prefix_and_read_faults(void)
 {
     MappyMachine machine = {0};
+    static const uint8_t illegal[] = {0x48, 0x05};
+    load_program(&machine, illegal, sizeof(illegal));
+    MappyRun stopped = mappy_run(&machine, 100);
+    assert(stopped.reason == MAPPY_STOP_OPCODE);
+    assert(stopped.opcode == 0x4805); /* both bytes */
+    assert(stopped.pc == 0x8000 && stopped.cycles == 0);
+
     static const uint8_t prefixes[] = {0x4c, 0x4d};
     for (size_t i = 0; i < sizeof(prefixes); ++i) {
-        const uint8_t code[] = {prefixes[i], 0x00};
-        load_program(&machine, code, sizeof(code));
-        MappyRun run = mappy_run(&machine, 100);
-        assert(run.reason == MAPPY_STOP_OPCODE);
-        assert(run.opcode == prefixes[i] << 8); /* both bytes: 4C00h, 4D00h */
-        assert(run.pc == 0x8000 && run.cycles == 0);
-
         uint8_t image[MAPPY_IMAGE_SIZE] = {'M', 'H', 'D', 'G', 1, 1, 0, 0,
                                            0x54, 0xff, 0x9f};
         image[sizeof(image) - 1] = prefixes[i];
         assert(mappy_load(&machine, image, sizeof(image)) == MAPPY_LOAD_OK);
-        run = mappy_run(&machine, 100);
+        MappyRun run = mappy_run(&machine, 100);
         assert(run.reason == MAPPY_STOP_FETCH && run.opcode == prefixes[i]);
         assert(run.pc == 0x9fff && run.address == 0xa000);
     }
@@ -942,11 +981,18 @@ static void check_prefix_second_bytes(void)
     }
 
     /* MVI A,01h; ONI A,01h skips the prefixed instruction after them. */
-    static const uint8_t skipped[] = {0x69, 0x01, 0x47, 0x01, 0x4c, 0x00};
+    static const uint8_t skipped[] = {0x69, 0x01, 0x47, 0x01, 0x48, 0x05};
     load_program(&machine, skipped, sizeof(skipped));
     MappyRun run = mappy_run(&machine, 100);
-    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x4c00);
+    assert(run.reason == MAPPY_STOP_OPCODE && run.opcode == 0x4805);
     assert(run.pc == 0x8004 && run.cycles == 14);
+
+    /* A skipped IN touches no peripheral. */
+    static const uint8_t passed[] = {0x69, 0x01, 0x47, 0x01, 0x4c, 0x00};
+    load_program(&machine, passed, sizeof(passed));
+    run = mappy_run(&machine, 22);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 22);
+    assert(run.pc == 0x8006);
 }
 
 static void check_frame_limits(void)
@@ -1015,6 +1061,7 @@ int main(void)
     check_port_a_read();
     check_mvi_a_chain();
     check_prefix_and_read_faults();
+    check_external_stops();
     check_key_matrix();
     check_pause_port();
     check_renderer_modes();

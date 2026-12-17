@@ -11,6 +11,8 @@
 #include <string.h>
 
 enum { PORT_A_PINS = 0xa1, PORT_B_PINS = 0xb1, PORT_C_PINS = 0xc1 };
+/* What the flat bus returns for an external read. */
+enum { EXTERNAL_DATA = 0x6e };
 
 typedef struct {
     uint8_t memory[0x10000];
@@ -21,6 +23,11 @@ typedef struct {
     int readonly; /* when set, a write to hole is refused */
     MappyCpuPort port;
     uint8_t latch;
+    int unserved; /* when set, no peripheral access is served */
+    unsigned accesses; /* peripheral accesses served, and the last of them */
+    MappyCpuPeripheral kind;
+    uint16_t external;
+    uint8_t value;
 } Flat;
 
 #define Z MAPPY_PSW_Z
@@ -68,8 +75,23 @@ static uint8_t flat_port_in(void *context, MappyCpuPort port, uint8_t latch)
            port == MAPPY_PORT_B ? PORT_B_PINS : PORT_C_PINS;
 }
 
+static int flat_peripheral(void *context, MappyCpuPeripheral kind,
+                           uint16_t address, uint8_t *value)
+{
+    Flat *bus = context;
+    if (bus->unserved)
+        return 0;
+    ++bus->accesses;
+    bus->kind = kind;
+    bus->external = address;
+    bus->value = *value;
+    if (kind == MAPPY_PERIPHERAL_IN)
+        *value = EXTERNAL_DATA;
+    return 1;
+}
+
 static const MappyBus bus = {
-    &flat, flat_read, flat_accepts, flat_write, flat_port_in
+    &flat, flat_read, flat_accepts, flat_write, flat_port_in, flat_peripheral
 };
 
 static int same_cpu(const MappyCpu *a, const MappyCpu *b)
@@ -731,6 +753,51 @@ static void check_port_arguments(void)
         assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
         assert(flat.port == cases[i].port && flat.latch == cases[i].latch);
         ++vectors;
+    }
+}
+
+/* IN and OUT put B and the second byte on the external bus. A bus that does
+ * not serve the access leaves everything as it was. */
+static void check_external(void)
+{
+    static const struct {
+        uint8_t prefix;
+        MappyCpuPeripheral kind;
+    } forms[] = {{0x4c, MAPPY_PERIPHERAL_IN}, {0x4d, MAPPY_PERIPHERAL_OUT}};
+    for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); ++i) {
+        for (unsigned low = 0; low < 0xc0; ++low) {
+            const uint8_t code[4] = {forms[i].prefix, (uint8_t)low};
+            const uint16_t address = (uint16_t)(0x1200 | low);
+            const MappyCpu before = {
+                .reg = {[MAPPY_REG_A] = 0x5a, [MAPPY_REG_B] = 0x12,
+                        [MAPPY_REG_C] = 0x34},
+                .pc = 0x0100
+            };
+            MappyCpu cpu = before;
+            MappyCpu want = before;
+            MappyCpuStep step;
+            want.pc = 0x0102;
+            if (forms[i].kind == MAPPY_PERIPHERAL_IN)
+                want.reg[MAPPY_REG_A] = EXTERNAL_DATA;
+
+            assert(place(&cpu, code, &step) == MAPPY_CPU_OK);
+            assert(step.length == 2 && step.states == 10);
+            tested[step.row] = 1;
+            assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
+            assert(same_cpu(&cpu, &want));
+            assert(flat.accesses == 1 && flat.kind == forms[i].kind);
+            assert(flat.external == address);
+            if (forms[i].kind == MAPPY_PERIPHERAL_OUT)
+                assert(flat.value == 0x5a);
+
+            cpu = before;
+            assert(place(&cpu, code, &step) == MAPPY_CPU_OK);
+            flat.unserved = 1;
+            assert(mappy_cpu_execute(&cpu, &bus, &step) ==
+                   MAPPY_CPU_PERIPHERAL);
+            assert(step.address == address && same_cpu(&cpu, &before));
+            ++vectors;
+        }
     }
 }
 
@@ -1767,7 +1834,8 @@ static void check_rows(void)
 int main(void)
 {
     check_vectors();
-    check_rows(); /* only the vectors count as tests of a row */
+    check_external();
+    check_rows(); /* only the checks above count as tests of a row */
     check_port_arguments();
     check_alu();
     check_forms();
