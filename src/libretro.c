@@ -37,23 +37,37 @@ static const struct {
     {1, RETRO_DEVICE_ID_JOYPAD_A, MAPPY_INPUT_P2_T2}
 };
 
-/* The console keys in the order L and R walk them. */
+/* The console keys in the order L and R walk them, each with its two keyboard
+ * keys. None is bound by the frontend's default hotkeys or pad keys. */
 static const struct {
     uint32_t bit;
     const char *message;
+    unsigned keys[2];
 } keypad[] = {
-    {MAPPY_INPUT_KEY_1, "Keypad: 1"},
-    {MAPPY_INPUT_KEY_2, "Keypad: 2"},
-    {MAPPY_INPUT_KEY_3, "Keypad: 3"},
-    {MAPPY_INPUT_KEY_4, "Keypad: 4"},
-    {MAPPY_INPUT_KEY_5, "Keypad: 5"},
-    {MAPPY_INPUT_KEY_6, "Keypad: 6"},
-    {MAPPY_INPUT_KEY_7, "Keypad: 7"},
-    {MAPPY_INPUT_KEY_8, "Keypad: 8"},
-    {MAPPY_INPUT_KEY_9, "Keypad: 9"},
-    {MAPPY_INPUT_KEY_CL, "Keypad: CL"},
-    {MAPPY_INPUT_KEY_0, "Keypad: 0"},
-    {MAPPY_INPUT_KEY_EN, "Keypad: EN"}
+    {MAPPY_INPUT_KEY_1, "Keypad: 1",
+     {RETROK_1, RETROK_KP1}},
+    {MAPPY_INPUT_KEY_2, "Keypad: 2",
+     {RETROK_2, RETROK_KP2}},
+    {MAPPY_INPUT_KEY_3, "Keypad: 3",
+     {RETROK_3, RETROK_KP3}},
+    {MAPPY_INPUT_KEY_4, "Keypad: 4",
+     {RETROK_4, RETROK_KP4}},
+    {MAPPY_INPUT_KEY_5, "Keypad: 5",
+     {RETROK_5, RETROK_KP5}},
+    {MAPPY_INPUT_KEY_6, "Keypad: 6",
+     {RETROK_6, RETROK_KP6}},
+    {MAPPY_INPUT_KEY_7, "Keypad: 7",
+     {RETROK_7, RETROK_KP7}},
+    {MAPPY_INPUT_KEY_8, "Keypad: 8",
+     {RETROK_8, RETROK_KP8}},
+    {MAPPY_INPUT_KEY_9, "Keypad: 9",
+     {RETROK_9, RETROK_KP9}},
+    {MAPPY_INPUT_KEY_CL, "Keypad: CL",
+     {RETROK_BACKSPACE, RETROK_KP_PERIOD}},
+    {MAPPY_INPUT_KEY_0, "Keypad: 0",
+     {RETROK_0, RETROK_KP0}},
+    {MAPPY_INPUT_KEY_EN, "Keypad: EN",
+     {RETROK_KP_ENTER, RETROK_EQUALS}}
 };
 
 enum { KEYS = sizeof(keypad) / sizeof(keypad[0]) };
@@ -319,9 +333,20 @@ static uint32_t selector_input(void)
     return x ? keypad[game.key].bit : 0;
 }
 
+/* Polled, so a press and release between two frames is not seen. */
+static uint32_t keyboard_input(void)
+{
+    uint32_t buttons = 0;
+    for (size_t i = 0; i < KEYS; ++i)
+        for (size_t n = 0; n < 2; ++n)
+            if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keypad[i].keys[n]))
+                buttons |= keypad[i].bit;
+    return buttons;
+}
+
 static uint32_t held_inputs(void)
 {
-    uint32_t buttons = selector_input();
+    uint32_t buttons = selector_input() | keyboard_input();
     for (size_t i = 0; i < sizeof(pad) / sizeof(pad[0]); ++i)
         if (pad_held(pad[i].port, pad[i].id))
             buttons |= pad[i].bit;
