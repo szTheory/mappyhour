@@ -50,6 +50,9 @@ PLAY_FIGURES = (
     "video_register_writes", "sound_bytes", "sound_unknown")
 DIRECTIONS = 0x3cf  # both players' left, up, down and right
 STATE_HZ = 2000000  # MAPPY_STATE_HZ of src/machine.h
+PLAY_FRAMES_MIN = 3600  # a minute of play
+# Assumed: about ten seconds of one unchanged picture is a hung game.
+FREEZE_FRAMES = 600
 
 
 def with_inputs(steps, change):
@@ -120,10 +123,25 @@ def same_run(first, second):
                for name in first if name != "elapsed_us")
 
 
-def judge(runs, shots):
+def play_fails(run):
+    """The first play check that a run fails, or None."""
+    reason = run_stops(run)
+    if reason:
+        return reason
+    if run["play_frames"] < PLAY_FRAMES_MIN:
+        return "play-too-short"
+    if run["still_max"] >= FREEZE_FRAMES:
+        return "freeze"
+    # The machine takes every sound byte silently.
+    return "not-silent" if run["nonzero_samples"] else None
+
+
+def judge(runs, shots, refused=None):
     """The result and reason of the frames, play, replay and ramff stages.
-    runs holds the full, replay and ramff runs; shots the comparison reason of
-    each shot of the full and ramff runs."""
+    runs holds the full, replay, nodir and ramff runs; shots the comparison
+    reason of each shot of the full, idle and ramff runs. Without usable
+    references shots is None, refused is the result and reason of the frames
+    stage and there is no idle run."""
     def verdict(reason):
         return ("PASS", "none") if reason is None else ("FAIL", reason)
 
@@ -132,13 +150,35 @@ def judge(runs, shots):
                      if reason != "none"), None)
 
     full, ramff = runs["full"], runs["ramff"]
-    return {
-        "frames": verdict(run_stops(full) or compared("full")),
-        "play": verdict(run_stops(full)),
+    controls = [runs[name] for name in ("idle", "nodir") if name in runs]
+    play = play_fails(full) or next(
+        (reason for reason in map(run_stops, controls) if reason), None)
+    if not play and shots and shots["idle"]["gameplay"] == "none":
+        play = "control-started"
+    if not play and runs["nodir"]["digest"] == full["digest"]:
+        play = "directions-no-effect"
+    verdicts = {
+        "frames": refused,
+        "play": verdict(play),
         "replay": verdict(None if same_run(full, runs["replay"])
                           else "replay-differs"),
-        "ramff": verdict(run_stops(ramff) or compared("ramff")),
+        "ramff": verdict(play_fails(ramff)),
     }
+    if shots:
+        verdicts["frames"] = verdict(run_stops(full) or compared("full"))
+        if not play_fails(ramff):
+            verdicts["ramff"] = verdict(compared("ramff"))
+    else:
+        for name in ("play", "ramff"):
+            if verdicts[name][0] == "PASS":
+                verdicts[name] = "SKIPPED", "no-reference"
+    return verdicts
+
+
+def overall(results):
+    """The one result of the stages': a skipped one never gives PASS."""
+    return next(kind for kind in ("FAIL", "ERROR", "SKIPPED", "PASS")
+                if kind in results)
 
 
 def play_figures(run):
@@ -157,29 +197,39 @@ def compare_shots(frames, references):
 
 
 def script_stages(inputs, root):
-    steps = frames_tool.read_script(root)
-    # Every reference is taken and checked before we draw anything.
-    references = frames_tool.read_references(root)
-    plans = {
-        "full": (steps, True, 0),
-        "replay": (steps, False, 0),
-        "idle": (with_inputs(steps, lambda mask: 0), True, 0),
-        "nodir": (with_inputs(steps, lambda mask: mask & ~DIRECTIONS),
-                  False, 0),
-        "ramff": (steps, True, 255),
-    }
-    runs, shots = {}, {}
-    with tempfile.TemporaryDirectory(prefix="mappyhour-qualify-") as work:
-        binary = os.path.join(work, "play-run")
-        boot.build(binary, "tools/play-run.c")
-        for name, (lines, drawn, fill) in plans.items():
-            folder = os.path.join(work, name)
-            os.mkdir(folder)
-            runs[name], frames = frames_tool.run_steps(
-                binary, inputs, lines, folder, drawn, fill)
-            if drawn:
-                shots[name] = compare_shots(frames, references)
-    verdicts = judge(runs, shots)
+    refused = references = None
+    try:
+        steps = frames_tool.read_script(root)
+        # Every reference is taken and checked before we draw anything.
+        try:
+            references = frames_tool.read_references(root)
+        except Stop as stop:
+            refused = stop.args
+        # Each run's steps, whether it writes frames and its RAM fill.
+        plans = {
+            "full": (steps, references is not None, 0),
+            "replay": (steps, False, 0),
+            "nodir": (with_inputs(steps, lambda mask: mask & ~DIRECTIONS),
+                      False, 0),
+            "ramff": (steps, references is not None, 255),
+        }
+        if references:
+            plans["idle"] = with_inputs(steps, lambda mask: 0), True, 0
+        runs, shots = {}, {}
+        with tempfile.TemporaryDirectory(
+                prefix="mappyhour-qualify-") as work:
+            binary = os.path.join(work, "play-run")
+            boot.build(binary, "tools/play-run.c")
+            for name, (lines, drawn, fill) in plans.items():
+                folder = os.path.join(work, name)
+                os.mkdir(folder)
+                runs[name], frames = frames_tool.run_steps(
+                    binary, inputs, lines, folder, drawn, fill)
+                if drawn:
+                    shots[name] = compare_shots(frames, references)
+    except Stop as stop:
+        return [(name, *stop.args, ()) for name in STAGES[1:]]
+    verdicts = judge(runs, shots or None, refused)
     return [(name, *verdicts[name],
              play_figures(runs["full"]) if name == "play" else ())
             for name in STAGES[1:]]
@@ -197,11 +247,9 @@ def qualify(root, emit):
     results.extend(script_stages(inputs, root))
     for result in results:
         emit(stage(*result))
-    found = {result[1] for result in results}
-    overall = next(kind for kind in ("FAIL", "ERROR", "SKIPPED", "PASS")
-                   if kind in found)
-    emit("private-qualify: %s" % overall)
-    return overall
+    verdict = overall([result[1] for result in results])
+    emit("private-qualify: %s" % verdict)
+    return verdict
 
 
 class Parser(boot.Parser):
@@ -226,11 +274,11 @@ def main():
         if os.path.lexists(log):
             os.remove(log)
         emit(revision())
-        overall = qualify(root, emit)
+        verdict = qualify(root, emit)
     except (Exception, KeyboardInterrupt):
         # A traceback would show paths.
         emit("private-qualify: ERROR reason=internal")
-        overall = "ERROR"
+        verdict = "ERROR"
     try:
         os.makedirs(os.path.dirname(log), exist_ok=True)
         with open(log, "w", encoding="ascii") as stream:
@@ -238,7 +286,7 @@ def main():
     except OSError:
         print("private-qualify: ERROR reason=log")
         return 2
-    return {"PASS": 0, "SKIPPED": 0, "FAIL": 1, "ERROR": 2}[overall]
+    return {"PASS": 0, "SKIPPED": 0, "FAIL": 1, "ERROR": 2}[verdict]
 
 
 if __name__ == "__main__":

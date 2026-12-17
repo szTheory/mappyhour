@@ -185,12 +185,12 @@ def check_verdicts(tool):
     matching = {"title": "none", "gameplay": "none"}
     differing = {"title": "none", "gameplay": "mismatch"}
 
-    def judged(idle=differing, **changed):
+    def judged(idle_shots=differing, **changed):
         runs = {name: a_run() for name in ("full", "replay", "idle", "ramff")}
         runs["nodir"] = a_run(digest="1" * 16)
         for name, changes in changed.items():
             runs[name].update(changes)
-        shots = {"full": matching, "ramff": matching, "idle": idle}
+        shots = {"full": matching, "ramff": matching, "idle": idle_shots}
         return tool.judge(runs, shots)
 
     passing = {name: ("PASS", "none") for name in STAGES[1:]}
@@ -214,7 +214,7 @@ def check_verdicts(tool):
     for name in ("idle", "nodir"):
         assert judged(**{name: {"stop": "opcode"}})["play"] == \
             ("FAIL", "guest-stop"), name
-    assert judged(idle=matching)["play"] == ("FAIL", "control-started")
+    assert judged(idle_shots=matching)["play"] == ("FAIL", "control-started")
     assert judged(nodir={"digest": "0" * 16})["play"] == \
         ("FAIL", "directions-no-effect")
 
