@@ -67,7 +67,11 @@ typedef enum {
     MAPPY_OP_MOV_S_A,
     MAPPY_OP_PEN,
     MAPPY_OP_PEX,
-    MAPPY_OP_PER
+    MAPPY_OP_PER,
+    MAPPY_OP_STM,
+    MAPPY_OP_RETI,
+    MAPPY_OP_EI,
+    MAPPY_OP_DI
 } MappyCpuMnemonic;
 
 typedef enum {
@@ -166,6 +170,11 @@ static const MappyCpuRow mappy_cpu_rows[] = {
     {0x00, 0x80, 0xbf, 1, MAPPY_OP_CALT, MAPPY_ARG_NONE, 1, 19, S, D},
     {0x00, 0x08, 0x08, 1, MAPPY_OP_RET, MAPPY_ARG_NONE, 1, 11, S, D},
     {0x00, 0x18, 0x18, 1, MAPPY_OP_RETS, MAPPY_ARG_NONE, 1, 11, S, D},
+    /* Timer and interrupts */
+    {0x00, 0x19, 0x19, 1, MAPPY_OP_STM, MAPPY_ARG_NONE, 1, 4, S, D},
+    {0x00, 0x62, 0x62, 1, MAPPY_OP_RETI, MAPPY_ARG_NONE, 1, 15, S, D},
+    {0x48, 0x20, 0x20, 1, MAPPY_OP_EI, MAPPY_ARG_NONE, 2, 8, S, D},
+    {0x48, 0x24, 0x24, 1, MAPPY_OP_DI, MAPPY_ARG_NONE, 2, 8, S, D},
     /* Bit test */
     {0x00, 0x58, 0x5f, 1, MAPPY_OP_BIT, MAPPY_ARG_BIT_WA, 2, 10, E, D},
     /* External bus */

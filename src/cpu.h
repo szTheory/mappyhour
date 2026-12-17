@@ -30,6 +30,23 @@ enum {
     MAPPY_PSW_CY = 0x01
 };
 
+/* Interrupt sources as bits of the request flags and of the mask register MK,
+ * highest priority first. A set MK bit masks its source. The positions of INT2
+ * and INTS are MAME's. */
+enum {
+    MAPPY_IRQ_INT0 = 0x01,
+    MAPPY_IRQ_INTT = 0x02,
+    MAPPY_IRQ_INT1 = 0x04,
+    MAPPY_IRQ_INT2 = 0x08,
+    MAPPY_IRQ_INTS = 0x10
+};
+
+/* Costs that no source gives. All are graded assumed. */
+enum {
+    MAPPY_TIMER_PRESCALE_STATES = 8, /* one timer count */
+    MAPPY_IRQ_STATES = 19            /* interrupt entry, as SOFTI takes */
+};
+
 /* The whole CPU state. It holds no pointers, so a copy is independent. */
 typedef struct {
     uint8_t reg[MAPPY_REG_COUNT];
@@ -44,8 +61,15 @@ typedef struct {
     uint8_t mk; /* interrupt mask register */
     uint8_t mb; /* port B and C mode registers, stored only */
     uint8_t mc;
-    uint8_t tm0; /* timer register, stored only */
-    uint8_t tm1;
+    uint8_t tm0; /* timer period: low 8 bits, */
+    uint8_t tm1; /* and high 4 */
+    uint8_t iff;      /* interrupts enabled */
+    uint8_t ei_delay; /* EI ran last: no interrupt before the next step */
+    uint8_t requests; /* MAPPY_IRQ_ flags, latched even while masked */
+    uint16_t timer;   /* 12-bit down counter */
+    uint8_t prescaler; /* states toward the next count */
+    uint8_t timer_running;
+    uint8_t timer_ff; /* set by STM, reset when the counter borrows */
 } MappyCpu;
 
 typedef enum {
@@ -96,9 +120,10 @@ typedef struct {
                       uint16_t address, uint8_t *value);
 } MappyBus;
 
-/* Interrupt entry and halt idle are not modelled yet. */
+/* What one step does. Halt idle is not modelled yet. */
 typedef enum {
-    MAPPY_CPU_STEP_INSTRUCTION
+    MAPPY_CPU_STEP_INSTRUCTION,
+    MAPPY_CPU_STEP_INTERRUPT /* take the highest pending source */
 } MappyCpuStepKind;
 
 enum { MAPPY_CPU_MAX_LENGTH = 4 };
@@ -114,13 +139,17 @@ typedef struct {
 } MappyCpuStep;
 
 /* cpu must be non-null. Both register sets, flags, PC, SP, TM0, TM1 and the
- * port B and C latches become zero. MK, MB and MC become FFh: every interrupt
- * masked and the ports inputs, which is assumed. The port A latch becomes FFh,
+ * port B and C latches become zero, interrupts are disabled with no request, and
+ * the timer is stopped at FFFh. MK, MB and MC become FFh: every interrupt masked
+ * and the ports inputs, which is assumed. The port A latch becomes FFh,
  * a MappyHour choice: no key column selected. */
 void mappy_cpu_reset(MappyCpu *cpu);
 
-/* Fetch and identify the instruction at PC. cpu, bus, bus->read and step must
- * be non-null. Changes only *step, which is filled as far as decoding got:
+/* Choose the next step from the state alone: interrupt entry if one is
+ * enabled, pending and unmasked, else the instruction at PC. cpu, bus,
+ * bus->read and step must be non-null. Changes only *step, which is filled as
+ * far as decoding got. An interrupt entry is MAPPY_CPU_OK and fetches nothing,
+ * so it has no bytes. For an instruction:
  * MAPPY_CPU_OK         every field but address
  * MAPPY_CPU_ILLEGAL    no table row has this encoding; address is PC
  * MAPPY_CPU_FETCH      address is the first unmapped byte
@@ -131,7 +160,7 @@ void mappy_cpu_reset(MappyCpu *cpu);
 MappyCpuStatus mappy_cpu_decode(const MappyCpu *cpu, const MappyBus *bus,
                                 MappyCpuStep *step);
 
-/* Run one decoded instruction. All pointers and bus callbacks must be
+/* Run one decoded step, then advance the timer by its states. All pointers and bus callbacks must be
  * non-null, and step must come from a successful mappy_cpu_decode of this
  * unchanged state on this bus. On any result but MAPPY_CPU_OK neither the CPU
  * state nor the bus changes, and step->address names the refused access. */

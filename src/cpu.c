@@ -1,17 +1,20 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* uPD7801 decode and execute over the rows of cpu_table.h.
  *
- * Modelled: the listed instructions, the skip flag, the two string effects and
- * each instruction's state count. A skipped instruction is read whole and costs
- * its fetch only.
+ * Modelled: the listed instructions, the skip flag, the two string effects,
+ * each instruction's state count, interrupt entry and return and the timer. A
+ * skipped instruction is read whole and costs its fetch only.
  *
- * Not modelled: interrupts, timer and halt. */
+ * Interrupts are sampled between steps, from the state alone, so any split of a
+ * run into budgets gives the same result.
+ *
+ * Not modelled: halt. */
 #include "cpu.h"
 #include "cpu_table.h"
 
 #include <string.h>
 
-/* No instruction stores more than three bytes. */
+/* No step stores more than three bytes. */
 enum { MAX_WRITES = 3 };
 
 /* What a skipped instruction costs: its fetch only. Grade: assumed, modelled on
@@ -132,6 +135,23 @@ void mappy_cpu_reset(MappyCpu *cpu)
     cpu->mk = 0xff;
     cpu->mb = 0xff;
     cpu->mc = 0xff;
+    cpu->timer = 0x0fff;
+}
+
+/* The datasheet's order, highest first: INT0, INTT, INT1, INT2, INTS, at 0004h,
+ * 0008h, 0010h, 0020h and 0040h. MAME takes the lowest first, against it. */
+enum { IRQ_COUNT = 5 };
+static const uint8_t priority[IRQ_COUNT] = {0, 1, 2, 3, 4};
+
+/* The source an entry would take, or IRQ_COUNT if none is unmasked. */
+static unsigned pending(const MappyCpu *cpu)
+{
+    unsigned open = (unsigned)cpu->requests & ~(unsigned)cpu->mk;
+    for (unsigned i = 0; i < IRQ_COUNT; ++i) {
+        if (open >> priority[i] & 1u)
+            return priority[i];
+    }
+    return IRQ_COUNT;
 }
 
 static int is_prefix(uint8_t byte)
@@ -179,6 +199,11 @@ MappyCpuStatus mappy_cpu_decode(const MappyCpu *cpu, const MappyBus *bus,
                                 MappyCpuStep *step)
 {
     memset(step, 0, sizeof(*step));
+    if (cpu->iff && !cpu->ei_delay && pending(cpu) < IRQ_COUNT) {
+        step->kind = MAPPY_CPU_STEP_INTERRUPT;
+        step->states = MAPPY_IRQ_STATES;
+        return MAPPY_CPU_OK;
+    }
     step->kind = MAPPY_CPU_STEP_INSTRUCTION;
     if (!fetch(bus, step, cpu->pc, 0))
         return MAPPY_CPU_FETCH;
@@ -588,6 +613,69 @@ static void write_port(MappyCpu *cpu, uint8_t second)
     *latches[second & 7u] = cpu->reg[MAPPY_REG_A];
 }
 
+/* STM: load the counter from TM1:TM0 and start a new prescaler period. */
+static void start_timer(MappyCpu *cpu)
+{
+    cpu->timer = (uint16_t)((cpu->tm1 & 0x0fu) << 8 | cpu->tm0);
+    cpu->prescaler = 0;
+    cpu->timer_running = 1;
+    cpu->timer_ff = 1;
+}
+
+/* Count the states of one step. A borrow requests INTT, reloads and counts on,
+ * so the period is (N + 1) counts, which is assumed. */
+static void advance_timer(MappyCpu *cpu, unsigned states)
+{
+    if (!cpu->timer_running)
+        return;
+    unsigned total = cpu->prescaler + states;
+    cpu->prescaler = (uint8_t)(total % MAPPY_TIMER_PRESCALE_STATES);
+    for (unsigned n = total / MAPPY_TIMER_PRESCALE_STATES; n > 0; --n) {
+        if (cpu->timer != 0) {
+            --cpu->timer;
+            continue;
+        }
+        cpu->requests |= MAPPY_IRQ_INTT;
+        cpu->timer_ff = 0;
+        cpu->timer = (uint16_t)((cpu->tm1 & 0x0fu) << 8 | cpu->tm0);
+    }
+}
+
+/* RETI: PCL, PCH and PSW. It does not enable interrupts. */
+static MappyCpuStatus interrupt_return(MappyCpu *cpu, const MappyBus *bus,
+                                       MappyCpuStep *step)
+{
+    uint8_t psw = 0;
+    MappyCpuStatus status = pop(cpu, bus, step, &cpu->pc);
+    if (status == MAPPY_CPU_OK)
+        status = load(bus, step, cpu->sp, &psw);
+    if (status != MAPPY_CPU_OK)
+        return status;
+    cpu->psw = psw & (MAPPY_PSW_Z | MAPPY_PSW_SK | MAPPY_PSW_HC |
+                      MAPPY_PSW_L1 | MAPPY_PSW_L0 | MAPPY_PSW_CY);
+    cpu->sp = (uint16_t)(cpu->sp + 1);
+    return MAPPY_CPU_OK;
+}
+
+/* PSW at SP-1, then the return address below it. */
+static void push_state(MappyCpu *cpu, Writes *writes, uint8_t psw)
+{
+    cpu->sp = (uint16_t)(cpu->sp - 1);
+    queue(writes, cpu->sp, psw);
+    push(cpu, writes, cpu->pc);
+}
+
+/* Interrupt entry. The pushed PSW keeps a pending skip for the return. */
+static void enter_interrupt(MappyCpu *cpu, Writes *writes)
+{
+    unsigned source = pending(cpu);
+    push_state(cpu, writes, cpu->psw);
+    cpu->iff = 0;
+    cpu->psw &= (uint8_t)~(MAPPY_PSW_SK | MAPPY_PSW_L1 | MAPPY_PSW_L0);
+    cpu->requests &= (uint8_t)~(1u << source);
+    cpu->pc = source == 0 ? 0x0004 : (uint16_t)(0x0008u << (source - 1));
+}
+
 /* The effects on a working copy of the state. Writes are only queued. */
 static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
                           MappyCpuStep *step, Writes *writes)
@@ -608,6 +696,18 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
     switch (mappy_cpu_rows[step->row].mnemonic) {
     case MAPPY_OP_NOP:
         break;
+    case MAPPY_OP_STM:
+        start_timer(cpu);
+        break;
+    case MAPPY_OP_EI: /* in effect after the following instruction */
+        cpu->iff = 1;
+        cpu->ei_delay = 1;
+        break;
+    case MAPPY_OP_DI:
+        cpu->iff = 0;
+        break;
+    case MAPPY_OP_RETI:
+        return interrupt_return(cpu, bus, step);
     case MAPPY_OP_LXI: /* LXI H is in the string of MVI L */
         if (opcode == 0x34) {
             if ((cpu->psw & MAPPY_PSW_L0) == 0)
@@ -778,23 +878,37 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
     return MAPPY_CPU_OK;
 }
 
+/* One instruction on a working copy, executed or skipped. */
+static MappyCpuStatus instruction(MappyCpu *next, const MappyBus *bus,
+                                  MappyCpuStep *step, Writes *writes)
+{
+    int skipped = (next->psw & MAPPY_PSW_SK) != 0;
+
+    next->pc = (uint16_t)(next->pc + step->length);
+    unsigned ended = (MAPPY_PSW_L1 | MAPPY_PSW_L0) &
+                     ~(unsigned)string_flags_kept(step->opcode);
+    next->psw &= (uint8_t)~(MAPPY_PSW_SK | ended);
+    next->ei_delay = 0;
+
+    /* A skipped instruction is consumed whole and has no other effect. */
+    return skipped ? MAPPY_CPU_OK : run(next, bus, step, writes);
+}
+
 MappyCpuStatus mappy_cpu_execute(MappyCpu *cpu, const MappyBus *bus,
                                  MappyCpuStep *step)
 {
     MappyCpu next = *cpu;
     Writes writes = {.count = 0};
-    int skipped = (cpu->psw & MAPPY_PSW_SK) != 0;
+    int starts_timer = 0;
 
-    next.pc = (uint16_t)(cpu->pc + step->length);
-    unsigned ended = (MAPPY_PSW_L1 | MAPPY_PSW_L0) &
-                     ~(unsigned)string_flags_kept(step->opcode);
-    next.psw &= (uint8_t)~(MAPPY_PSW_SK | ended);
-
-    /* A skipped instruction is consumed whole and has no other effect. */
-    if (!skipped) {
-        MappyCpuStatus status = run(&next, bus, step, &writes);
+    if (step->kind == MAPPY_CPU_STEP_INTERRUPT) {
+        enter_interrupt(&next, &writes);
+    } else {
+        MappyCpuStatus status = instruction(&next, bus, step, &writes);
         if (status != MAPPY_CPU_OK)
             return status;
+        starts_timer = mappy_cpu_rows[step->row].mnemonic == MAPPY_OP_STM &&
+                       (cpu->psw & MAPPY_PSW_SK) == 0;
     }
 
     for (unsigned i = 0; i < writes.count; ++i) {
@@ -807,6 +921,9 @@ MappyCpuStatus mappy_cpu_execute(MappyCpu *cpu, const MappyBus *bus,
     }
     for (unsigned i = 0; i < writes.count; ++i)
         bus->write(bus->context, writes.address[i], writes.value[i]);
+    /* The timer started by STM does not count STM's own states. */
+    if (!starts_timer)
+        advance_timer(&next, step->states);
     *cpu = next;
     return MAPPY_CPU_OK;
 }

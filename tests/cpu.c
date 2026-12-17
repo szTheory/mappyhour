@@ -945,7 +945,8 @@ static void check_reset(void)
     MappyCpu cpu;
     memset(&cpu, 0x5a, sizeof(cpu));
     mappy_cpu_reset(&cpu);
-    const MappyCpu want = {.pa = 0xff, .mk = 0xff, .mb = 0xff, .mc = 0xff};
+    const MappyCpu want = {.pa = 0xff, .mk = 0xff, .mb = 0xff, .mc = 0xff,
+                           .timer = 0x0fff};
     assert(same_cpu(&cpu, &want));
 }
 
