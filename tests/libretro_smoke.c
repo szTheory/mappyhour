@@ -85,6 +85,7 @@ static struct {
     int refuse_format;
     /* Held RetroPad buttons of each port, one bit per button id. */
     unsigned pad[PADS];
+    bool keyboard[RETROK_LAST];
     /* Nonzero: answer every input query from the generator with this state. */
     uint32_t noise;
 } host;
@@ -198,6 +199,8 @@ static int16_t host_input_state(unsigned port, unsigned device, unsigned index,
     (void)index;
     if (host.noise)
         return (int16_t)(next_random(&host.noise) & 1u);
+    if (device == RETRO_DEVICE_KEYBOARD)
+        return port == 0 && id < RETROK_LAST && host.keyboard[id];
     return device == RETRO_DEVICE_JOYPAD && port < PADS && id < 16 &&
            (host.pad[port] >> id & 1u);
 }
@@ -572,6 +575,77 @@ static void check_selector(const Image *diag, unsigned message_version)
     host.message_version = 0;
 }
 
+/* Both host keys of each console key, in the order of the keypad entries of
+ * controls. */
+static const unsigned bindings[KEYS][2] = {
+    {RETROK_1, RETROK_KP1}, {RETROK_2, RETROK_KP2}, {RETROK_3, RETROK_KP3},
+    {RETROK_4, RETROK_KP4}, {RETROK_5, RETROK_KP5}, {RETROK_6, RETROK_KP6},
+    {RETROK_7, RETROK_KP7}, {RETROK_8, RETROK_KP8}, {RETROK_9, RETROK_KP9},
+    {RETROK_BACKSPACE, RETROK_KP_PERIOD}, {RETROK_0, RETROK_KP0},
+    {RETROK_KP_ENTER, RETROK_EQUALS}
+};
+
+static unsigned check_keyboard(const Image *diag)
+{
+    unsigned bound = 0;
+    for (size_t i = 0; i < KEYS; ++i) {
+        const Control *key = &controls[FIRST_KEY + i];
+        const int cells[2][2] = {
+            {key->column, key->row}, {LAST_KEY_X, LAST_KEY_Y}
+        };
+        for (int n = 0; n < 2; ++n) {
+            start_idle(diag);
+            host.keyboard[bindings[i][n]] = true;
+            step();
+            assert(cell_is(key->column, key->row, CYAN));
+            assert(cell_is(LAST_KEY_X, LAST_KEY_Y, latch_colors[key->number]));
+            changed_only(cells, 2);
+            host.keyboard[bindings[i][n]] = false;
+            step();
+            changed_only(cells + 1, 1);
+            core.retro_unload_game();
+            ++bound;
+        }
+    }
+    return bound;
+}
+
+/* Keys that a frontend binds to its own actions or pad buttons. */
+static void check_unbound_keys(const Image *diag)
+{
+    static const unsigned unbound[] = {
+        RETROK_p, RETROK_RETURN, RETROK_x, RETROK_z
+    };
+    start_idle(diag);
+    for (size_t i = 0; i < sizeof(unbound) / sizeof(unbound[0]); ++i) {
+        host.keyboard[unbound[i]] = true;
+        step();
+        changed_only(NULL, 0);
+        host.keyboard[unbound[i]] = false;
+    }
+    core.retro_unload_game();
+}
+
+static void check_key_with_direction(const Image *diag)
+{
+    const Control *left = &controls[0];
+    const Control *five = &controls[FIRST_KEY + 4];
+    const int cells[3][2] = {
+        {left->column, left->row}, {five->column, five->row},
+        {LAST_KEY_X, LAST_KEY_Y}
+    };
+    start_idle(diag);
+    host.pad[0] = left->button;
+    host.keyboard[RETROK_5] = true;
+    step();
+    assert(cell_is(left->column, left->row, left->color));
+    assert(cell_is(five->column, five->row, CYAN));
+    changed_only(cells, 3);
+    host.pad[0] = 0;
+    host.keyboard[RETROK_5] = false;
+    core.retro_unload_game();
+}
+
 static void check_descriptors(const Image *diag)
 {
     static const struct {
@@ -898,6 +972,9 @@ int main(int argc, char **argv)
     unsigned keypad = 0;
     unsigned inputs = check_controls(&diag, &keypad);
     check_unused_buttons(&diag);
+    unsigned keyboard = check_keyboard(&diag);
+    check_unbound_keys(&diag);
+    check_key_with_direction(&diag);
     check_selector(&diag, 0);
     check_selector(&diag, 1);
     check_descriptors(&diag);
@@ -914,7 +991,7 @@ int main(int argc, char **argv)
 
     core.retro_deinit();
     assert(dlclose(module) == 0);
-    printf("libretro ok inputs=%u keypad=%u lifecycle=checked random=%u\n",
-           inputs, keypad, random);
+    printf("libretro ok inputs=%u keypad=%u keyboard=%u lifecycle=checked "
+           "random=%u\n", inputs, keypad, keyboard, random);
     return 0;
 }
