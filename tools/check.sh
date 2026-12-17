@@ -178,6 +178,8 @@ python3 -I tests/package_instructions.py \
 python3 -I tests/private_content.py
 # The reserved-path check, on planted temporary repositories.
 python3 -I tests/public_tree.py
+# The private trace, on a stand-in emulator and an authored trace.
+python3 -I tests/private_trace.py
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
