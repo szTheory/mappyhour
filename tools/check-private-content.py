@@ -179,6 +179,17 @@ BARE_OFFSET = re.compile(
 SPACED_PAIRS = re.compile(rb"\s*[0-9A-Fa-f]{2}(?:\s+[0-9A-Fa-f]{2})*\s*")
 PREFIXED = re.compile(rb"(?:0|\\)[xX]([0-9A-Fa-f]+)")
 HEX_RUN = re.compile(rb"[0-9A-Fa-f]{32,}")
+# What notes and source files put around bytes.
+QUOTE = re.compile(rb"\s*(?:>\s*)+")
+COMMENT = re.compile(rb"/\*.*?(?:\*/|$)|//.*|;.*")
+DIRECTIVE = re.compile(rb"\s*(?:\.?byte|\.?db|defb|dc\.b)(?=\s)", re.IGNORECASE)
+# $0A, 0Ah and 0AAh.
+ASSEMBLER = re.compile(rb"\$([0-9A-Fa-f]{1,2})(?![0-9A-Za-z])|"
+                       rb"(?<![0-9A-Za-z])0?([0-9A-Fa-f]{1,2})[hH](?![0-9A-Za-z])")
+# An offset column of any usual width: a byte follows it.
+FIRST_COLUMN = re.compile(
+    rb"\s*(?:0[xX])?[0-9A-Fa-f]{4,8}[ \t]+"
+    rb"(?=(?:0[xX])?[0-9A-Fa-f]{2}(?![0-9A-Fa-f]))")
 
 
 def bare_hex(line):
@@ -196,16 +207,43 @@ def bare_hex(line):
     return line
 
 
+def plain_hex(line):
+    """bare_hex, on a line without its markup."""
+    quote = QUOTE.match(line)
+    if quote:
+        line = line[quote.end():]
+    line = COMMENT.sub(b" ", line)
+    directive = DIRECTIVE.match(line)
+    if directive:
+        line = line[directive.end():]
+    offset = FIRST_COLUMN.match(line)
+    if offset:
+        line = line[offset.end():].partition(b"|")[0]
+    else:
+        line = bare_hex(line)
+    line = ASSEMBLER.sub(lambda m: (m[1] or m[2]).rjust(2, b"0"), line)
+    # The space keeps a 0x literal at the end apart from the next line's.
+    return line.replace(b":", b"") + b" "
+
+
 def decoded(data):
     """The bytes of each long hex run in text, at both digit alignments."""
-    text = b"".join(bare_hex(line) for line in data.split(b"\n"))
-    text = PREFIXED.sub(
-        lambda m: m[1] if len(m[1]) > 1 else b"0" + m[1], text)
-    text = text.translate(None, b",\"'\\ \t\r\n\v\f")
-    for run in HEX_RUN.finditer(text):
-        for start in (0, 1):
-            digits = run[0][start:]
-            yield bytes.fromhex(digits[:len(digits) & ~1].decode())
+    lines = data.split(b"\n")
+    seen = set()
+    # Stripping offsets and markup is guesswork, so the text is also read
+    # without it: a wrong guess only adds candidates.
+    for strip in (bare_hex, None, plain_hex):
+        text = b"".join(map(strip, lines) if strip else lines)
+        text = PREFIXED.sub(
+            lambda m: m[1] if len(m[1]) > 1 else b"0" + m[1], text)
+        text = text.translate(None, b",\"'\\ \t\r\n\v\f")
+        if text in seen:
+            continue
+        seen.add(text)
+        for run in HEX_RUN.finditer(text):
+            for start in (0, 1):
+                digits = run[0][start:]
+                yield bytes.fromhex(digits[:len(digits) & ~1].decode())
 
 
 def informative(window):

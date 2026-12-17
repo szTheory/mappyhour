@@ -368,6 +368,50 @@ def od_dump(data, offset):
     return "".join(lines) + offset % len(data) + "\n"
 
 
+def rows(data, width):
+    return [(at, data[at:at + width]) for at in range(0, len(data), width)]
+
+
+def short_lines(data):
+    """Short groups on each line, which can look like an offset column."""
+    return {
+        "xxd-c3": "".join(row.hex() + "\n" for _, row in rows(data, 3)),
+        "xxd-c4": "".join(row.hex() + "\n" for _, row in rows(data, 4)),
+        "two-words": "".join("%s  %s\n" % (row[:4].hex(), row[4:].hex())
+                             for _, row in rows(data, 8)),
+    }
+
+
+def marked_up(data):
+    """Bytes with what a note or a source file puts around them."""
+    lines = rows(data, 8)
+
+    def each(form):
+        return "".join(form(at, row) + "\n" for at, row in lines)
+
+    def listed(form, row):
+        return ",".join(form % byte for byte in row)
+
+    return {
+        "offset-4": each(lambda at, row: "%04x  %s" % (at, row.hex(" "))),
+        "offset-8": each(lambda at, row: "%08x %s" % (at, row.hex(" "))),
+        "offset-0x": each(lambda at, row: "0x%04x %s" % (
+            at, " ".join("0x%02x" % byte for byte in row))),
+        "c-line-comment": each(lambda at, row: "    %s, // %04x" % (
+            listed("0x%02x", row), at)),
+        "c-block-comment": each(lambda at, row: "    /* %04x */ %s," % (
+            at, listed("0x%02x", row))),
+        "asm-dollar": each(lambda at, row: "    db " + listed("$%02X", row)),
+        "asm-suffix": each(lambda at, row: "    DB " + listed("0%02Xh", row)),
+        "asm-byte": each(lambda at, row: "    .byte %s ; %04x" % (
+            listed("$%02x", row), at)),
+        "colons": each(lambda at, row: row.hex(":")),
+        "quoted": each(lambda at, row: "> " + row.hex(" ")),
+        "quoted-xxd": "".join("> " + line + "\n"
+                              for line in xxd_dump(data).splitlines()),
+    }
+
+
 def pasted(data):
     """The data as each kind of pasted text."""
     return {
@@ -389,6 +433,8 @@ def pasted(data):
                              for line in paired_dump(data).splitlines()),
         "indented-C": "".join("    " + line + "\r\n"
                               for line in hexdump_dump(data).splitlines()),
+        **short_lines(data),
+        **marked_up(data),
     }
 
 
