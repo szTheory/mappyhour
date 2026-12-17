@@ -122,6 +122,7 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 # Every tracked C file is analyzed. The one exemption needs libfuturo, which
 # the gate does not have.
 analyzed="$CORE_SOURCES src/libretro.c tools/diagnostic.c tools/boot-run.c
+    tools/play-run.c
     tests/cpu.c tests/machine.c tests/fixture.c tests/replay.c tests/retail.c
     tests/speed.c tests/libretro_smoke.c"
 exempt=tools/native-probe/probe.c
@@ -241,6 +242,8 @@ python3 -I tests/public_tree.py
 python3 -I tests/private_trace.py
 # The private boot, on authored stand-ins in temporary private directories.
 python3 -I tests/private_boot.py
+# The private frame comparison, on authored images and stand-ins only.
+python3 -I tests/private_frames.py
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"

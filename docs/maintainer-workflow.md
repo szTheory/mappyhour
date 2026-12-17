@@ -109,6 +109,49 @@ interrupt handler sets, or in HLT for that interrupt, is **not detected**, and
 neither is a wait that begins too late to reach 256 polls after acknowledges in
 the same frames.
 
+## Private frames
+
+`python3 -I tools/private-frames.py` runs a scripted input on the files of
+`.local/owner/` (as for the private boot) and compares two frames with
+reference images of your own. `--root` names another directory than `.local`.
+It writes nothing under the root and prints fixed names and integers only.
+
+The references are screenshots rather than inputs, so they sit beside `owner/`,
+in `.local/reference/`:
+
+- `script.txt`
+- `title.png` and `gameplay.png`
+- optionally `title.tolerate` and `gameplay.tolerate`
+
+A script line is `hold N [button ...]`, which holds those buttons for N frames;
+`shot title` or `shot gameplay`, each exactly once; or `play`, which this tool
+ignores and qualification uses. `#` starts a comment. The buttons are `p1-` and
+`p2-` with `left`, `up`, `down`, `right`, `t1` or `t2`, and `key0` to `key9`,
+`cl`, `en` and `pause`. A script holds at most 36,000 frames and 64 KiB.
+
+Capture a reference before looking at our picture of the same scene: the tool
+draws nothing until every reference is present and valid. It is an 8-bit RGB or
+RGBA, non-interlaced PNG of the 192 by 222 native pixels in the adapter's
+sixteen colours, under 4 MiB, with at least two colours outside its tolerated
+pixels. A tolerate line is `x y w h` in pixels, and one list may cover at most
+2664 pixels, a sixteenth of the screen. MAME shares our geometry and palette,
+so also compare one photograph or footage of real hardware by eye.
+
+Each shot has a line with `differing`, the pixels that do not match, and
+`tolerated`, those excused by the list.
+
+| Last line | Meaning | Exit |
+| --- | --- | --- |
+| `PASS` | both shots match their references outside tolerated pixels | 0 |
+| `SKIPPED reason=` | `no-files`, `cartridge-count` or `no-script`: nothing was run | 0 |
+| `FAIL reason=` | `wrong-size`, `reference-missing`, `reference-format`, `reference-size`, `reference-colour`, `reference-uniform`, `guest-stop`, `video-unsupported` or `mismatch` | 1 |
+| `ERROR reason=` | `script`, `tolerate`, `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
+
+SKIPPED is not a pass. So far no reference has been captured and no real run has
+been made. How MAME's frame count lines up with a script frame is not yet known:
+guest cycle 0 is taken as the start of blanking (A5 in
+[the retail profile](retail.md)).
+
 ## GCC gate
 
 CI builds with GCC, which finds things Apple clang accepts. On a Mac, run the
