@@ -9,15 +9,24 @@
 #include <io.h>
 #endif
 
-/* A minimal assembler for the instructions the diagnostic uses. */
+/* A minimal assembler for the instructions the authored programs use. */
 typedef struct {
     uint8_t *code;
     size_t at;
+    uint16_t base;  /* the guest address of code[0] */
+    size_t limit;   /* bytes that code holds */
 } Program;
+
+/* A program in cartridge space, which starts skip bytes into it. */
+static Program cartridge_program(uint8_t *code, size_t skip)
+{
+    return (Program){.code = code, .at = skip, .base = MAPPY_CART_BASE,
+                     .limit = MAPPY_CART_SIZE};
+}
 
 static void emit(Program *program, uint8_t byte)
 {
-    assert(program->at < MAPPY_CART_SIZE);
+    assert(program->at < program->limit);
     program->code[program->at++] = byte;
 }
 
@@ -29,13 +38,19 @@ static void emit2(Program *program, uint8_t first, uint8_t second)
 
 static uint16_t here(const Program *program)
 {
-    return (uint16_t)(MAPPY_CART_BASE + program->at);
+    return (uint16_t)(program->base + program->at);
 }
 
 static void lxi_d(Program *program, uint16_t word)
 {
     emit(program, 0x24);
     emit2(program, (uint8_t)(word & 0xff), (uint8_t)(word >> 8));
+}
+
+static void jmp(Program *program, uint16_t address)
+{
+    emit(program, 0x54);
+    emit2(program, (uint8_t)(address & 0xff), (uint8_t)(address >> 8));
 }
 
 static void mvix_d(Program *program, uint8_t value)
@@ -211,6 +226,47 @@ static void diagnostic_program(Program *program, int audible, Trap kind)
     emit2(program, (uint8_t)(loop & 0xff), (uint8_t)(loop >> 8));
 }
 
+/* Stand-in firmware, authored here: it sets SP and two video registers, leaves
+ * a marker in RAM and enters a cartridge whose first byte is 'H'. */
+static void firmware_program(Program *program)
+{
+    emit(program, 0x04);            /* LXI SP,FFE0h */
+    emit2(program, 0xe0, 0xff);
+    lxi_d(program, 0x3400);
+    mvix_d(program, 0x03);
+    lxi_d(program, 0x3401);
+    mvix_d(program, 0x01);
+    lxi_d(program, MAPPY_RAM_BASE);
+    mvix_d(program, 0xa5);
+    lxi_d(program, MAPPY_CART_BASE);
+    emit(program, 0x2a);            /* LDAX D */
+    emit2(program, 0x77, 0x48);     /* EQI A,'H': skip the spin if equal */
+    jmp(program, here(program));    /* spin */
+    jmp(program, MAPPY_CART_BASE + 1);
+}
+
+/* Stand-in cartridge: 'H', a marker cell in video RAM, then a loop. */
+static void cartridge_stand_in(Program *program)
+{
+    emit(program, 'H');
+    lxi_d(program, MAPPY_VIDEO_BASE);
+    mvix_d(program, 0x5a);
+    jmp(program, here(program));
+}
+
+/* Write one image to standard output. */
+static int put(const uint8_t *bytes, size_t size)
+{
+#ifdef _WIN32
+    /* The image is binary; text mode would rewrite its 0Ah bytes. */
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+        return 1;
+#endif
+    if (fwrite(bytes, 1, size, stdout) != size)
+        return 1;
+    return fclose(stdout) == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     uint8_t image[MAPPY_IMAGE_SIZE] = {
@@ -223,11 +279,18 @@ int main(int argc, char **argv)
 
     if (argc != 2)
         return 2;
-#ifdef _WIN32
-    /* The image is binary; text mode would rewrite its 0Ah bytes. */
-    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
-        return 1;
-#endif
+    if (strcmp(argv[1], "firmware") == 0) {
+        uint8_t firmware[MAPPY_FIRMWARE_SIZE] = {0};
+        Program program = {.code = firmware, .limit = sizeof(firmware)};
+        firmware_program(&program);
+        return put(firmware, sizeof(firmware));
+    }
+    if (strcmp(argv[1], "cart") == 0) {
+        uint8_t cart[MAPPY_CART_SIZE] = {0};
+        Program program = cartridge_program(cart, 0);
+        cartridge_stand_in(&program);
+        return put(cart, sizeof(cart));
+    }
     if (strcmp(argv[1], "miss") == 0)
         image[MAPPY_HEADER_SIZE + 4] = 0x59;
     else if (strcmp(argv[1], "unsupported") == 0)
@@ -237,18 +300,21 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "diag") == 0 ||
              strcmp(argv[1], "nosound") == 0) {
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
-        Program program = {.code = image + MAPPY_HEADER_SIZE};
+        Program program =
+            cartridge_program(image + MAPPY_HEADER_SIZE, 0);
         diagnostic_program(&program, strcmp(argv[1], "diag") == 0, NO_TRAP);
     } else if (strcmp(argv[1], "latefault") == 0 ||
                strcmp(argv[1], "latemode") == 0) {
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
-        Program program = {.code = image + MAPPY_HEADER_SIZE};
+        Program program =
+            cartridge_program(image + MAPPY_HEADER_SIZE, 0);
         diagnostic_program(&program, 1, strcmp(argv[1], "latefault") == 0 ?
                                             FAULT_TRAP : MODE_TRAP);
     } else if (strcmp(argv[1], "badmode") == 0) {
         /* Selects a video mode that is not rendered, then loops. */
         memset(image + MAPPY_HEADER_SIZE, 0, MAPPY_CART_SIZE);
-        Program program = {.code = image + MAPPY_HEADER_SIZE};
+        Program program =
+            cartridge_program(image + MAPPY_HEADER_SIZE, 0);
         lxi_d(&program, 0x3400);
         mvix_d(&program, 0x05);
         uint16_t loop = here(&program);
@@ -256,7 +322,5 @@ int main(int argc, char **argv)
         emit2(&program, (uint8_t)(loop & 0xff), (uint8_t)(loop >> 8));
     } else if (strcmp(argv[1], "witness") != 0)
         return 2;
-    if (fwrite(image, 1, sizeof(image), stdout) != sizeof(image))
-        return 1;
-    return fclose(stdout) == 0 ? 0 : 1;
+    return put(image, sizeof(image));
 }

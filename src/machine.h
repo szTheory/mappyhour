@@ -13,6 +13,8 @@ enum {
     MAPPY_STATE_HZ = 2000000,
     MAPPY_CART_BASE = 0x8000,
     MAPPY_CART_SIZE = 8192,
+    MAPPY_FIRMWARE_SIZE = 4096, /* the CPU's internal ROM, at 0000h */
+    MAPPY_CHR_SIZE = 1024,
     MAPPY_HEADER_SIZE = 8,
     MAPPY_IMAGE_SIZE = MAPPY_HEADER_SIZE + MAPPY_CART_SIZE,
     MAPPY_VIDEO_BASE = 0x2000,
@@ -64,7 +66,11 @@ enum {
 typedef enum {
     MAPPY_LOAD_OK,
     MAPPY_LOAD_MALFORMED,
-    MAPPY_LOAD_UNSUPPORTED
+    MAPPY_LOAD_UNSUPPORTED,
+    MAPPY_LOAD_FIRMWARE_MISSING,
+    MAPPY_LOAD_FIRMWARE_SIZE,
+    MAPPY_LOAD_CHR_SIZE,
+    MAPPY_LOAD_CART_SIZE
 } MappyLoad;
 
 typedef enum {
@@ -112,6 +118,10 @@ typedef struct {
     uint8_t cart[MAPPY_CART_SIZE];
     uint8_t video[MAPPY_VIDEO_SIZE];
     uint8_t ram[MAPPY_RAM_SIZE];
+    uint8_t firmware[MAPPY_FIRMWARE_SIZE];
+    uint8_t chr[MAPPY_CHR_SIZE]; /* kept for the renderer; not yet drawn */
+    int retail; /* loaded by mappy_load_retail */
+    int chr_present;
     uint64_t cycles;
     /* State target of the last frame and the fraction carried to the next. */
     uint64_t frame_target;
@@ -130,6 +140,15 @@ typedef struct {
  * Zero-initialize once. Admission copies the image and resets guest state.
  * A refused load preserves the instance. Image storage must not overlap it. */
 MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size);
+
+/* Load firmware and an unbanked 8 KiB cartridge and reset to the firmware's
+ * first byte. chr may be NULL with chr_size 0. Every input is validated before
+ * the machine changes; a refusal preserves the session. No buffer may overlap
+ * machine. machine must be non-null. */
+MappyLoad mappy_load_retail(MappyMachine *machine,
+                            const uint8_t *firmware, size_t firmware_size,
+                            const uint8_t *chr, size_t chr_size,
+                            const uint8_t *cart, size_t cart_size);
 
 /* Run complete instructions within the supplied CPU cycle budget. Guest
  * faults retain their first PC, cycle counter and access until reload. The

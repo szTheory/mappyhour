@@ -52,6 +52,21 @@ MappyLoad mappy_load(MappyMachine *machine, const uint8_t *image, size_t size)
     return MAPPY_LOAD_OK;
 }
 
+MappyLoad mappy_load_retail(MappyMachine *machine,
+                            const uint8_t *firmware, size_t firmware_size,
+                            const uint8_t *chr, size_t chr_size,
+                            const uint8_t *cart, size_t cart_size)
+{
+    (void)machine;
+    (void)firmware;
+    (void)firmware_size;
+    (void)chr;
+    (void)chr_size;
+    (void)cart;
+    (void)cart_size;
+    return MAPPY_LOAD_UNSUPPORTED;
+}
+
 static MappyRun guest_fault(MappyMachine *machine, MappyStop reason,
                             uint16_t opcode, uint16_t address)
 {
