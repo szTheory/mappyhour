@@ -100,6 +100,20 @@ static uint32_t next_random(uint32_t *state)
     return *state = x;
 }
 
+/* Keypad notices are short; refusals, guest stops and unsupported video stay
+ * long enough to read. The kind decides what each must be sent with. */
+static int keypad_notice(const char *text)
+{
+    return strncmp(text, "Keypad: ", 8) == 0;
+}
+
+static void keep_message(const char *text)
+{
+    assert(strlen(text) < sizeof(host.message));
+    snprintf(host.message, sizeof(host.message), "%s", text);
+    ++host.messages;
+}
+
 static void host_log(enum retro_log_level level, const char *format, ...)
 {
     va_list arguments;
@@ -126,9 +140,9 @@ static bool host_environment(unsigned command, void *data)
         return !host.refuse_format;
     case RETRO_ENVIRONMENT_SET_MESSAGE: {
         const struct retro_message *message = data;
-        assert(host.message_version == 0 && message->frames == 90);
-        snprintf(host.message, sizeof(host.message), "%s", message->msg);
-        ++host.messages;
+        assert(host.message_version == 0);
+        assert(message->frames == (keypad_notice(message->msg) ? 90 : 600));
+        keep_message(message->msg);
         return true;
     }
     case RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION:
@@ -139,13 +153,15 @@ static bool host_environment(unsigned command, void *data)
     case RETRO_ENVIRONMENT_SET_MESSAGE_EXT: {
         const struct retro_message_ext *message = data;
         assert(host.message_version >= 1);
-        assert(message->duration == 1500 && message->priority == 1);
-        assert(message->level == RETRO_LOG_INFO);
+        int notice = keypad_notice(message->msg);
+        assert(message->duration == (notice ? 1500 : 10000));
+        assert(message->priority == (notice ? 1 : 3));
+        assert(message->level ==
+               (notice ? RETRO_LOG_INFO : RETRO_LOG_ERROR));
         assert(message->target == RETRO_MESSAGE_TARGET_ALL);
         assert(message->type == RETRO_MESSAGE_TYPE_NOTIFICATION);
         assert(message->progress == -1);
-        snprintf(host.message, sizeof(host.message), "%s", message->msg);
-        ++host.messages;
+        keep_message(message->msg);
         return true;
     }
     case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: {
@@ -344,20 +360,28 @@ static void check_silent_control(const Image *nosound)
     core.retro_unload_game();
 }
 
-static void check_refusals(const Image *diag)
+/* The last load sent exactly one more log line and one message, both this. */
+static void refused(unsigned lines, unsigned messages, const char *text)
 {
+    assert(host.lines == lines + 1 && strcmp(host.line, text) == 0);
+    assert(host.messages == messages + 1 && strcmp(host.message, text) == 0);
+}
+
+static void check_refusals(const Image *diag, unsigned message_version)
+{
+    host.message_version = message_version;
+    unsigned lines = host.lines, messages = host.messages;
     assert(!load(diag->bytes, 10));
-    assert(strcmp(host.line, "content malformed") == 0);
-    unsigned lines = host.lines;
+    refused(lines++, messages++, "content malformed");
     assert(!core.retro_load_game(NULL));
-    assert(host.lines == lines + 1 && strcmp(host.line, "content missing") == 0);
+    refused(lines++, messages++, "content missing");
     assert(!load(NULL, diag->size));
-    assert(host.lines == lines + 2 && strcmp(host.line, "content missing") == 0);
+    refused(lines++, messages++, "content missing");
     host.refuse_format = 1;
     assert(!load(diag->bytes, diag->size));
-    assert(host.lines == lines + 3 &&
-           strcmp(host.line, "XRGB8888 unsupported") == 0);
+    refused(lines, messages, "XRGB8888 unsupported");
     host.refuse_format = 0;
+    host.message_version = 0;
 }
 
 /* Every control: the button that holds it, its cell and lit colour. A keypad
@@ -807,8 +831,9 @@ static void check_wrong_magic(const Image *diag)
     static Image wrong;
     wrong = *diag;
     wrong.bytes[0] = 'X';
+    unsigned lines = host.lines, messages = host.messages;
     assert(!load(wrong.bytes, wrong.size));
-    assert(strcmp(host.line, "content unsupported") == 0);
+    refused(lines, messages, "content unsupported");
     assert(load(diag->bytes, diag->size));
     step();
     assert(cell_is(9, 4, GREY));
@@ -856,10 +881,16 @@ static void stopped_step(void)
     assert(sounding() == 0);
 }
 
-static void check_guest_stop(const Image *diag, const Image *fault)
+static void check_guest_stop(const Image *diag, const Image *fault,
+                             unsigned message_version)
 {
     static const char stop[] =
         "guest opcode pc=8005 opcode=01 address=8005 cycles=17";
+    /* The message has to carry the reason: a frontend that is not logging
+     * has nothing else to show. */
+    static const char shown[] =
+        "guest stopped: opcode pc=8005 opcode=01 address=8005";
+    host.message_version = message_version;
 
     /* An earlier game in the same module has drawn a picture. */
     assert(load(diag->bytes, diag->size));
@@ -871,7 +902,7 @@ static void check_guest_stop(const Image *diag, const Image *fault)
     stopped_step();
     assert(host.lines == lines + 1 && strcmp(host.line, stop) == 0);
     assert(host.messages == messages + 1);
-    assert(strcmp(host.message, "guest stopped (see log)") == 0);
+    assert(strcmp(host.message, shown) == 0);
     for (int i = 0; i < 3; ++i)
         stopped_step();
     assert(host.lines == lines + 1 && host.messages == messages + 1);
@@ -882,21 +913,28 @@ static void check_guest_stop(const Image *diag, const Image *fault)
     stopped_step();
     assert(host.lines == lines + 1 && strcmp(host.line, stop) == 0);
     assert(host.messages == messages + 2);
+    assert(strcmp(host.message, shown) == 0);
     assert(host.shutdowns == 0);
     core.retro_unload_game();
+    host.message_version = 0;
 }
 
-static void check_unsupported_video(const Image *badmode)
+static void check_unsupported_video(const Image *badmode,
+                                    unsigned message_version)
 {
+    host.message_version = message_version;
     assert(load(badmode->bytes, badmode->size));
-    unsigned lines = host.lines;
+    unsigned lines = host.lines, messages = host.messages;
     for (int i = 0; i < 4; ++i) {
         step();
         assert(picture_is_zero());
         assert(host.lines == lines + 1);
         assert(strcmp(host.line, "video unsupported") == 0);
+        assert(host.messages == messages + 1);
+        assert(strcmp(host.message, "video unsupported") == 0);
     }
     core.retro_unload_game();
+    host.message_version = 0;
 }
 
 /* Draw a picture, then press the trigger that makes this image stop or select
@@ -1130,13 +1168,16 @@ int main(int argc, char **argv)
     check_selection_is_host_only(&diag);
     check_audio_total(&diag);
     check_silent_control(&nosound);
-    check_refusals(&diag);
+    check_refusals(&diag, 0);
+    check_refusals(&diag, 1);
     check_metadata(argv[4], &diag);
     check_absent_features();
     check_wrong_magic(&diag);
     check_refused_load_keeps_game(&diag);
-    check_guest_stop(&diag, &fault);
-    check_unsupported_video(&badmode);
+    check_guest_stop(&diag, &fault, 0);
+    check_guest_stop(&diag, &fault, 1);
+    check_unsupported_video(&badmode, 0);
+    check_unsupported_video(&badmode, 1);
     check_picture_is_kept(&latefault, "guest write ");
     check_picture_is_kept(&latemode, "video unsupported");
     check_reset_and_reload(&diag);

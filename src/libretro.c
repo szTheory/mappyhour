@@ -133,26 +133,36 @@ static void core_log(enum retro_log_level level, const char *format, ...)
         fprintf(stderr, "%s\n", line);
 }
 
-/* A short on-screen notice through whichever message call the frontend has. */
-static void show_message(const char *text)
+/* An on-screen message through whichever message call the frontend has. An
+ * error stays long enough to read; a notice is brief. */
+static void show_message(enum retro_log_level level, const char *text)
 {
+    bool error = level == RETRO_LOG_ERROR;
     unsigned version = 0;
     if (environment_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
                        &version) && version >= 1) {
         struct retro_message_ext message = {
             .msg = text,
-            .duration = 1500,
-            .priority = 1,
-            .level = RETRO_LOG_INFO,
+            .duration = error ? 10000 : 1500,
+            .priority = error ? 3 : 1,
+            .level = level,
             .target = RETRO_MESSAGE_TARGET_ALL,
             .type = RETRO_MESSAGE_TYPE_NOTIFICATION,
             .progress = -1
         };
         environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message);
     } else {
-        struct retro_message message = {text, 90};
+        struct retro_message message = {text, error ? 600 : 90};
         environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
     }
+}
+
+/* The log may be off, so a problem is also shown on screen, in words that need
+ * no log. */
+static void report_error(const char *text)
+{
+    core_log(RETRO_LOG_ERROR, "%s", text);
+    show_message(RETRO_LOG_ERROR, text);
 }
 
 static const char *guest_stop(MappyStop reason)
@@ -177,11 +187,17 @@ static void report_stop(const MappyRun *run)
     if (game.stop_reported)
         return;
     game.stop_reported = 1;
+    const char *reason = guest_stop(run->reason);
+    unsigned pc = run->pc, opcode = run->opcode, address = run->address;
     core_log(RETRO_LOG_ERROR,
              "guest %s pc=%04x opcode=%02x address=%04x cycles=%" PRIu64,
-             guest_stop(run->reason), (unsigned)run->pc,
-             (unsigned)run->opcode, (unsigned)run->address, run->cycles);
-    show_message("guest stopped (see log)");
+             reason, pc, opcode, address, run->cycles);
+    /* The cycle count is left to the log, to keep the message short. */
+    char message[80];
+    snprintf(message, sizeof(message),
+             "guest stopped: %s pc=%04x opcode=%02x address=%04x",
+             reason, pc, opcode, address);
+    show_message(RETRO_LOG_ERROR, message);
 }
 
 /* Clear what belongs to one run of the guest. */
@@ -284,19 +300,18 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
 bool retro_load_game(const struct retro_game_info *info)
 {
     if (!info || !info->data) {
-        core_log(RETRO_LOG_ERROR, "content missing");
+        report_error("content missing");
         return false;
     }
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
     if (!environment_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
-        core_log(RETRO_LOG_ERROR, "XRGB8888 unsupported");
+        report_error("XRGB8888 unsupported");
         return false;
     }
     MappyLoad load = mappy_load(&game.machine, info->data, info->size);
     if (load != MAPPY_LOAD_OK) {
-        core_log(RETRO_LOG_ERROR, "%s",
-                 load == MAPPY_LOAD_MALFORMED ? "content malformed" :
-                                                "content unsupported");
+        report_error(load == MAPPY_LOAD_MALFORMED ? "content malformed" :
+                                                    "content unsupported");
         return false;
     }
     /* mappy_load accepts only an image of exactly this size. */
@@ -338,7 +353,7 @@ static uint32_t selector_input(void)
     game.previous_r = r;
     if (!x && back != forward) {
         game.key = (game.key + (forward ? 1u : KEYS - 1u)) % KEYS;
-        show_message(keypad[game.key].message);
+        show_message(RETRO_LOG_INFO, keypad[game.key].message);
     }
     return x ? keypad[game.key].bit : 0;
 }
@@ -372,7 +387,7 @@ static void draw_frame(void)
             game.xrgb[i] = palette[game.indices[i] & 0x0f];
     } else if (!game.video_reported) {
         game.video_reported = 1;
-        core_log(RETRO_LOG_ERROR, "video unsupported");
+        report_error("video unsupported");
     }
 }
 
