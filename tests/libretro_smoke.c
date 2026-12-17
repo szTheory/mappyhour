@@ -83,6 +83,7 @@ static struct {
     struct retro_input_descriptor descriptors[MAX_DESCRIPTORS];
     unsigned descriptor_count;
     int refuse_format;
+    int refuse_log;
     /* Held RetroPad buttons of each port, one bit per button id. */
     unsigned pad[PADS];
     bool keyboard[RETROK_LAST];
@@ -155,11 +156,21 @@ static bool host_environment(unsigned command, void *data)
         ++host.shutdowns;
         return true;
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+        if (host.refuse_log)
+            return false;
         ((struct retro_log_callback *)data)->log = host_log;
         return true;
     default:
         return false;
     }
+}
+
+/* What a frontend passes while it only asks a loaded core about itself. */
+static bool ignoring_environment(unsigned command, void *data)
+{
+    (void)command;
+    (void)data;
+    return false;
 }
 
 static void host_video(const void *data, unsigned width, unsigned height,
@@ -884,6 +895,18 @@ static void check_reset_and_reload(const Image *diag)
         core.retro_unload_game();
         assert(strcmp(host.line, unloaded) == 0);
     }
+
+    /* RetroArch sets the environment again while a game runs and answers
+     * nothing for a moment. The logger it gave earlier must be kept. */
+    assert(load(diag->bytes, diag->size));
+    core.retro_set_environment(ignoring_environment);
+    host.refuse_log = 1;
+    core.retro_set_environment(host_environment);
+    host.refuse_log = 0;
+    record(&again);
+    assert(memcmp(&fresh, &again, sizeof(fresh)) == 0);
+    core.retro_unload_game();
+    assert(strcmp(host.line, unloaded) == 0);
 }
 
 /* Random content and input through the loaded module, from a fixed seed. This

@@ -197,8 +197,10 @@ void retro_set_environment(retro_environment_t cb)
 {
     struct retro_log_callback logging = {0};
     environment_cb = cb;
-    log_cb = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging) ? logging.log
-                                                               : NULL;
+    /* A frontend may set the environment again while a game runs and refuse
+     * the query then, so an earlier logger is kept. */
+    if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging))
+        log_cb = logging.log;
 }
 
 void retro_set_video_refresh(retro_video_refresh_t cb)
