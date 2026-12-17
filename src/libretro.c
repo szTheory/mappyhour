@@ -4,6 +4,7 @@
 #include "libretro.h"
 #include "machine.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -310,26 +311,30 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
     (void)device;
 }
 
+typedef enum { FILE_ABSENT, FILE_READ, FILE_UNREADABLE } SystemFile;
+
 /* Read at most capacity bytes of one file of the frontend's system directory.
- * Returns zero if there is no directory or no such file, or the path does not
- * fit. */
-static int read_system_file(const char *name, uint8_t *bytes, size_t capacity,
-                            size_t *size)
+ * It is absent only if there is no directory or no such file. A path that does
+ * not fit, or a file that cannot be opened or read, is unreadable. */
+static SystemFile read_system_file(const char *name, uint8_t *bytes,
+                                   size_t capacity, size_t *size)
 {
     const char *directory = NULL;
     if (!environment_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &directory) ||
         !directory || !*directory)
-        return 0;
+        return FILE_ABSENT;
     char path[4096];
     int length = snprintf(path, sizeof(path), "%s/%s", directory, name);
     if (length < 0 || (size_t)length >= sizeof(path))
-        return 0;
+        return FILE_UNREADABLE;
     FILE *file = fopen(path, "rb");
     if (!file)
-        return 0;
+        return errno == ENOENT ? FILE_ABSENT : FILE_UNREADABLE;
     *size = fread(bytes, 1, capacity, file);
-    fclose(file);
-    return 1;
+    int failed = ferror(file);
+    if (fclose(file) != 0 || failed)
+        return FILE_UNREADABLE;
+    return FILE_READ;
 }
 
 static bool load_image(const void *data, size_t size)
@@ -366,13 +371,19 @@ static bool load_cartridge(const uint8_t *cart)
     uint8_t firmware[MAPPY_FIRMWARE_SIZE + 1];
     uint8_t chr[MAPPY_CHR_SIZE + 1];
     size_t firmware_size = 0, chr_size = 0;
-    if (!read_system_file("upd7801g.s01", firmware, sizeof(firmware),
-                          &firmware_size)) {
-        report_error("firmware missing");
+    SystemFile found = read_system_file("upd7801g.s01", firmware,
+                                        sizeof(firmware), &firmware_size);
+    if (found != FILE_READ) {
+        report_error(found == FILE_ABSENT ? "firmware missing" :
+                                            "firmware unreadable");
         return false;
     }
-    int has_chr =
-        read_system_file("epochtv.chr.s02", chr, sizeof(chr), &chr_size);
+    found = read_system_file("epochtv.chr.s02", chr, sizeof(chr), &chr_size);
+    if (found == FILE_UNREADABLE) {
+        report_error("character ROM unreadable");
+        return false;
+    }
+    int has_chr = found == FILE_READ;
     MappyLoad load = mappy_load_retail(
         &game.machine, firmware, firmware_size, has_chr ? chr : NULL,
         chr_size, cart, MAPPY_CART_SIZE);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* A small libretro host. It loads the built module as a frontend would and
  * checks only what crosses the libretro interface. */
+#define _POSIX_C_SOURCE 200809L /* symlink */
 #include "libretro.h"
 #include "machine.h"
 
@@ -10,6 +11,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #ifdef NDEBUG
 #error "the smoke host needs its assertions"
@@ -1202,6 +1205,70 @@ static void refuse_load(const void *data, size_t size, const char *text)
     refused(lines, messages, text);
 }
 
+/* The work directory padded with slashes to this length, which names the same
+ * directory. */
+static const char *padded_directory(size_t length)
+{
+    static char padded[4096];
+    size_t used = strlen(work_directory);
+    assert(used < length && length < sizeof(padded));
+    memset(padded, '/', length);
+    memcpy(padded, work_directory, used);
+    padded[length] = '\0';
+    return padded;
+}
+
+/* A system file that is there and cannot be read is not taken for absent: a
+ * directory in its place opens and does not read, and a link to itself does
+ * not open. */
+static void refuse_unreadable(const char *name, const void *cart,
+                              const char *text)
+{
+    char path[1024];
+    work_path(name, path, sizeof(path));
+    system_file(name, NULL, 0);
+    assert(mkdir(path, 0700) == 0);
+    refuse_load(cart, MAPPY_CART_SIZE, text);
+    system_file(name, NULL, 0);
+    assert(symlink(name, path) == 0);
+    refuse_load(cart, MAPPY_CART_SIZE, text);
+    system_file(name, NULL, 0);
+}
+
+/* A path that does not fit is a file that cannot be read. */
+static void check_long_paths(const void *cart)
+{
+    static char long_directory[5000];
+    memset(long_directory, 'a', sizeof(long_directory) - 1);
+    host.system_directory = long_directory;
+    refuse_load(cart, MAPPY_CART_SIZE, "firmware unreadable");
+
+    /* Cut at 4095 characters, this firmware path names "u" in the work
+     * directory, which holds a loadable firmware: only the length check
+     * refuses it. That needs a host whose paths reach 4095 characters; on a
+     * shorter one the open fails either way. */
+    system_file("u", stand_in_firmware, sizeof(stand_in_firmware));
+    host.system_directory = padded_directory(4093);
+    refuse_load(cart, MAPPY_CART_SIZE, "firmware unreadable");
+    system_file("u", NULL, 0);
+
+    /* Here the firmware's path fits and the longer character ROM's does not.
+     * A host with shorter paths cannot open the firmware either. */
+    system_file(CHR_NAME, known_chr, sizeof(known_chr));
+    host.system_directory = padded_directory(4080);
+    char path[4200];
+    int length = snprintf(path, sizeof(path), "%s/%s", host.system_directory,
+                          FIRMWARE_NAME);
+    assert(length == 4093);
+    FILE *file = fopen(path, "rb");
+    refuse_load(cart, MAPPY_CART_SIZE,
+                file ? "character ROM unreadable" : "firmware unreadable");
+    if (file)
+        assert(fclose(file) == 0);
+    system_file(CHR_NAME, NULL, 0);
+    host.system_directory = work_directory;
+}
+
 /* Every retail refusal while this content runs with trigger 1 held: each is
  * one fixed line and message, and the game keeps its picture and what reset
  * loads. */
@@ -1210,8 +1277,11 @@ static void check_retail_refusals(const void *running, size_t running_size,
 {
     /* One byte more than each file, to make it too long. */
     static const uint8_t zeros[MAPPY_CART_SIZE + 1];
-    static char long_directory[5000];
-    memset(long_directory, 'a', sizeof(long_directory) - 1);
+    /* The cartridge of every refused load differs from the running one: had
+     * one been retained, reset would show it. */
+    static uint8_t other_cart[MAPPY_CART_SIZE];
+    memcpy(other_cart, stand_in_cart, sizeof(other_cart));
+    other_cart[0] = 'h';
 
     host.message_version = message_version;
     offer_firmware();
@@ -1223,29 +1293,31 @@ static void check_retail_refusals(const void *running, size_t running_size,
     memcpy(idle, host.pixels, sizeof(idle));
 
     system_file(FIRMWARE_NAME, NULL, 0);
-    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware missing");
+    refuse_load(other_cart, sizeof(other_cart), "firmware missing");
     system_file(FIRMWARE_NAME, stand_in_firmware, sizeof(stand_in_firmware));
     host.answer_directory = 0;
-    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware missing");
+    refuse_load(other_cart, sizeof(other_cart), "firmware missing");
     host.answer_directory = 1;
     host.system_directory = NULL;
-    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware missing");
-    host.system_directory = long_directory;
-    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware missing");
+    refuse_load(other_cart, sizeof(other_cart), "firmware missing");
     host.system_directory = work_directory;
+    check_long_paths(other_cart);
+    refuse_unreadable(FIRMWARE_NAME, other_cart, "firmware unreadable");
+    system_file(FIRMWARE_NAME, stand_in_firmware, sizeof(stand_in_firmware));
+    refuse_unreadable(CHR_NAME, other_cart, "character ROM unreadable");
 
     system_file(FIRMWARE_NAME, zeros, MAPPY_FIRMWARE_SIZE - 1);
-    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware wrong size");
+    refuse_load(other_cart, sizeof(other_cart), "firmware wrong size");
     system_file(FIRMWARE_NAME, zeros, MAPPY_FIRMWARE_SIZE + 1);
-    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware wrong size");
+    refuse_load(other_cart, sizeof(other_cart), "firmware wrong size");
     /* Another firmware of the right size: had the refused load retained it,
      * reset would show it. */
     system_file(FIRMWARE_NAME, zeros, MAPPY_FIRMWARE_SIZE);
     system_file(CHR_NAME, zeros, MAPPY_CHR_SIZE - 1);
-    refuse_load(stand_in_cart, sizeof(stand_in_cart),
+    refuse_load(other_cart, sizeof(other_cart),
                 "character ROM wrong size");
     system_file(CHR_NAME, zeros, MAPPY_CHR_SIZE + 1);
-    refuse_load(stand_in_cart, sizeof(stand_in_cart),
+    refuse_load(other_cart, sizeof(other_cart),
                 "character ROM wrong size");
 
     static const size_t sizes[] = {

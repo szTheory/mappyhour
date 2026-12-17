@@ -162,7 +162,11 @@ Refusal: a file that cannot be started is refused with one of these messages:
   content unsupported        an unsupported image format or profile
   cartridge wrong size       neither a .mhd image nor 8192 bytes
   firmware missing           upd7801g.s01 was not found
+  firmware unreadable        upd7801g.s01 cannot be opened or read, or its
+                             path is too long
   firmware wrong size        upd7801g.s01 is not 4096 bytes
+  character ROM unreadable   epochtv.chr.s02 is there and cannot be opened or
+                             read, or its path is too long
   character ROM wrong size   epochtv.chr.s02 is there but not 1024 bytes
 
 When content is given on the command line, RetroArch exits, so the message may

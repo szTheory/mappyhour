@@ -36,9 +36,11 @@ A load is refused, with one path-free log line and message, when the content is 
 well-formed image (`content malformed`), names an unsupported format or
 profile (`content unsupported`), or is neither an image nor 8192 bytes
 (`cartridge wrong size`). For a cartridge it is refused when `upd7801g.s01`
-cannot be found (`firmware missing`) or has another size
-(`firmware wrong size`), or when `epochtv.chr.s02` is there with another size
-(`character ROM wrong size`). A load is also refused if the frontend passes no
+cannot be found (`firmware missing`), cannot be read (`firmware unreadable`)
+or has another size (`firmware wrong size`), or when `epochtv.chr.s02` is there
+and cannot be read (`character ROM unreadable`) or has another size
+(`character ROM wrong size`). A file cannot be read when it cannot be opened or
+read, or its path is 4096 characters or more. A load is also refused if the frontend passes no
 data (`content missing`) or does not accept XRGB8888 pixels
 (`XRGB8888 unsupported`). A refused load leaves a running game as it was.
 
