@@ -190,6 +190,16 @@ was opened and reads `guest stopped: opcode pc=8005 opcode=01 address=8005`.
 That is one screenshot inspection, not play. The check itself asserts only that
 something bright is drawn and then disappears.
 
+### Steam Deck load check
+
+Reported by a separate Deck QA pass on the archive above, not by these scripts:
+the archive digest and every member checksum matched, and on a Steam Deck the
+packaged core loaded `diag.mhd` in an isolated RetroArch Flatpak and unloaded
+cleanly after a bounded run. The receipt is kept outside the source tree. The
+Flatpak version was not reported here. This covers archive integrity and the
+load and unload path only, not the picture, sound, controls, the guest-stop
+message or ES-DE.
+
 ### Not verified
 
 - ES-DE dispatch not observed.
@@ -197,7 +207,7 @@ something bright is drawn and then disappears.
 - Observed or audible play.
 - A physical controller.
 - Native x86-64 hardware.
-- Flatpak or Steam RetroArch.
+- Flatpak RetroArch beyond the Deck load and unload above, or Steam RetroArch.
 - The launch command and `--appendconfig` isolation in the package's
   `README.txt`, as written.
 - RetroArch's default keyboard binds (arrows, `z`, `x`, `s`, `q`, `w`, Return,
