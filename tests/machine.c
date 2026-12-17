@@ -1154,6 +1154,18 @@ static void check_timer_interrupt(void)
     assert(machine.cpu.requests == MAPPY_IRQ_INTT);
 }
 
+/* A guest halted with every source masked is not a fault: it uses up its
+ * budget in idle steps. */
+static void check_halt(void)
+{
+    static const uint8_t code[] = {0x01}; /* HLT */
+    static MappyMachine machine;
+    load_program(&machine, code, sizeof(code));
+    MappyRun run = mappy_run(&machine, 1000);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 998);
+    assert(run.pc == 0x8001 && machine.cpu.halted && !machine.faulted);
+}
+
 static void check_frame_limits(void)
 {
     static const uint8_t spin[] = {0x54, 0x00, 0x80};
@@ -1234,6 +1246,7 @@ int main(void)
     check_sound_address();
     check_prefix_second_bytes();
     check_timer_interrupt();
+    check_halt();
     check_frame_limits();
     check_random_frames();
     return 0;

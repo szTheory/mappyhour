@@ -412,6 +412,7 @@ static void same_state(const MappyMachine *a, const MappyMachine *b)
     assert(a->cpu.prescaler == b->cpu.prescaler);
     assert(a->cpu.timer_running == b->cpu.timer_running);
     assert(a->cpu.timer_ff == b->cpu.timer_ff);
+    assert(a->cpu.lines == b->cpu.lines && a->cpu.halted == b->cpu.halted);
     assert(a->buttons == b->buttons);
     assert(a->frame_target == b->frame_target);
     assert(a->frame_remainder == b->frame_remainder);

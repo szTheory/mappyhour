@@ -36,6 +36,19 @@ MUTANTS = [
      "return 0; /* every other instruction ends both strings */",
      "return MAPPY_PSW_L1 | MAPPY_PSW_L0;",
      "Assertion"),
+    ("interrupt priority reversed", "src/cpu.c",
+     "{0, 1, 2, 3, 4};", "{4, 3, 2, 1, 0};", "Assertion"),
+    ("EI takes effect without delay", "src/cpu.c",
+     "cpu->ei_delay = 1;", "cpu->ei_delay = 0;", "Assertion"),
+    ("pending skip lost on interrupt entry", "src/cpu.c",
+     "push_state(cpu, writes, cpu->psw);\n    cpu->iff = 0;",
+     "push_state(cpu, writes, (uint8_t)(cpu->psw & ~MAPPY_PSW_SK));\n"
+     "    cpu->iff = 0;",
+     "Assertion"),
+    ("pending skip lost on RETI", "src/cpu.c",
+     "MAPPY_PSW_Z | MAPPY_PSW_SK | MAPPY_PSW_HC |",
+     "MAPPY_PSW_Z | MAPPY_PSW_HC |",
+     "Assertion"),
 ]
 
 

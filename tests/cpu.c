@@ -105,7 +105,8 @@ static int same_cpu(const MappyCpu *a, const MappyCpu *b)
            a->ei_delay == b->ei_delay && a->requests == b->requests &&
            a->timer == b->timer && a->prescaler == b->prescaler &&
            a->timer_running == b->timer_running &&
-           a->timer_ff == b->timer_ff;
+           a->timer_ff == b->timer_ff && a->lines == b->lines &&
+           a->halted == b->halted;
 }
 
 /* One instruction: the whole state before and after, and at most three bytes of
@@ -748,7 +749,33 @@ static const Vector table[] = {
      .address = 0x1ffd, .preset = 0x01, .result = 0x01,
      .address2 = 0x1ffe, .preset2 = 0x13, .result2 = 0x13,
      .address3 = 0x1fff, .preset3 = 0x71, .result3 = 0x71,
-     .states = 15}
+     .states = 15},
+    /* HLT */
+    {.code = {0x01},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x0101, .halted = 1},
+     .states = 6},
+    /* SOFTI runs with a skip pending, keeps it on the stack, and leaves IFF.
+     * Its own fetch ends the strings. */
+    {.code = {0x72},
+     .before = {.pc = 0x0100, .sp = 0x2000, .psw = Z | SK | L1, .iff = 1},
+     .after = {.pc = 0x0060, .sp = 0x1ffd, .psw = Z, .iff = 1},
+     .address = 0x1fff, .result = Z | SK, .address2 = 0x1ffe, .result2 = 0x01,
+     .address3 = 0x1ffd, .result3 = 0x01, .states = 19},
+    /* SKIT FT skips on the set flag and clears it, and no other. */
+    {.code = {0x48, 0x01},
+     .before = {.pc = 0x0100, .requests = MAPPY_IRQ_INTT | MAPPY_IRQ_INT1},
+     .after = {.pc = 0x0102, .psw = SK, .requests = MAPPY_IRQ_INT1},
+     .states = 8},
+    /* SKNIT FT: set, so no skip, and cleared. SKNIT FS: clear, so it skips. */
+    {.code = {0x48, 0x11},
+     .before = {.pc = 0x0100, .requests = MAPPY_IRQ_INTT},
+     .after = {.pc = 0x0102},
+     .states = 8},
+    {.code = {0x48, 0x14},
+     .before = {.pc = 0x0100},
+     .after = {.pc = 0x0102, .psw = SK},
+     .states = 8}
 };
 
 #undef AR
@@ -1928,6 +1955,370 @@ static void check_interrupt_entry(void)
     ++vectors;
 }
 
+/* Sources in the datasheet's order, with their vectors. */
+static const struct {
+    uint8_t flag;
+    uint16_t vector;
+} sources[] = {
+    {MAPPY_IRQ_INT0, 0x0004}, {MAPPY_IRQ_INTT, 0x0008},
+    {MAPPY_IRQ_INT1, 0x0010}, {MAPPY_IRQ_INT2, 0x0020},
+    {MAPPY_IRQ_INTS, 0x0040}
+};
+enum { SOURCE_COUNT = sizeof(sources) / sizeof(sources[0]) };
+
+/* Of every pair of pending sources the higher is taken first. INT0 is a level,
+ * so its flag stays. */
+static void check_priority(void)
+{
+    memset(&flat, 0, sizeof(flat));
+    for (size_t high = 0; high < SOURCE_COUNT; ++high) {
+        for (size_t low = high + 1; low < SOURCE_COUNT; ++low) {
+            const uint8_t both =
+                (uint8_t)(sources[high].flag | sources[low].flag);
+            MappyCpu cpu = {.pc = 0x0100, .sp = 0x2000, .iff = 1,
+                            .requests = both};
+            step_of(&cpu, MAPPY_CPU_STEP_INTERRUPT, 19);
+            assert(cpu.pc == sources[high].vector);
+            assert(cpu.requests == (high == 0 ? both : sources[low].flag));
+            if (high != 0) {
+                cpu.iff = 1;
+                step_of(&cpu, MAPPY_CPU_STEP_INTERRUPT, 19);
+                assert(cpu.pc == sources[low].vector && cpu.requests == 0);
+            }
+            ++vectors;
+        }
+    }
+}
+
+/* A mask bit holds back its own source only, and the flag still latches. */
+static void check_masks(void)
+{
+    memset(&flat, 0, sizeof(flat));
+    for (size_t i = 0; i < SOURCE_COUNT; ++i) {
+        const uint8_t flag = sources[i].flag;
+        MappyCpu cpu = {.pc = 0x0100, .sp = 0x2000, .iff = 1, .mk = flag,
+                        .requests = flag};
+        step_of(&cpu, MAPPY_CPU_STEP_INSTRUCTION, 4);
+        assert(cpu.requests == flag && cpu.pc == 0x0101);
+
+        cpu.requests = 0x1f;
+        step_of(&cpu, MAPPY_CPU_STEP_INTERRUPT, 19);
+        assert(cpu.pc == sources[i == 0 ? 1 : 0].vector);
+        assert((cpu.requests & flag) != 0);
+
+        cpu = (MappyCpu){.pc = 0x0100, .sp = 0x2000, .iff = 1,
+                         .mk = (uint8_t)~flag, .requests = 0x1f};
+        step_of(&cpu, MAPPY_CPU_STEP_INTERRUPT, 19);
+        assert(cpu.pc == sources[i].vector);
+
+        /* Disabled interrupts leave the request waiting. */
+        cpu = (MappyCpu){.pc = 0x0100, .requests = flag};
+        step_of(&cpu, MAPPY_CPU_STEP_INSTRUCTION, 4);
+        assert(cpu.requests == flag);
+        ++vectors;
+    }
+}
+
+static void check_lines(void)
+{
+    MappyCpu cpu = {.mk = 0xff};
+
+    /* INT0 is a level: F0 follows the pin, through entry and SKIT F0. */
+    mappy_cpu_set_line(&cpu, MAPPY_LINE_INT0, 1);
+    assert(cpu.requests == MAPPY_IRQ_INT0);
+    memset(&flat, 0, sizeof(flat));
+    cpu.pc = 0x0100;
+    cpu.sp = 0x2000;
+    cpu.mk = 0;
+    cpu.iff = 1;
+    step_of(&cpu, MAPPY_CPU_STEP_INTERRUPT, 19);
+    assert(cpu.requests == MAPPY_IRQ_INT0);
+    run_one(&cpu, 0x48, 0x00, 0); /* SKIT F0 */
+    assert((cpu.psw & SK) != 0 && cpu.requests == MAPPY_IRQ_INT0);
+    mappy_cpu_set_line(&cpu, MAPPY_LINE_INT0, 0);
+    assert(cpu.requests == 0);
+
+    /* INT1 and INTS latch a rising edge. */
+    static const struct {
+        MappyCpuLine line;
+        uint8_t flag;
+    } rising[] = {
+        {MAPPY_LINE_INT1, MAPPY_IRQ_INT1}, {MAPPY_LINE_INTS, MAPPY_IRQ_INTS}
+    };
+    for (size_t i = 0; i < sizeof(rising) / sizeof(rising[0]); ++i) {
+        cpu = (MappyCpu){.mk = 0xff};
+        mappy_cpu_set_line(&cpu, rising[i].line, 1);
+        assert(cpu.requests == rising[i].flag);
+        cpu.requests = 0;
+        mappy_cpu_set_line(&cpu, rising[i].line, 1);
+        mappy_cpu_set_line(&cpu, rising[i].line, 0);
+        assert(cpu.requests == 0);
+        mappy_cpu_set_line(&cpu, rising[i].line, 5); /* any nonzero is high */
+        assert(cpu.requests == rising[i].flag);
+    }
+
+    /* INT2 latches the edge that MK bit 20h selects. */
+    for (unsigned rising_edge = 0; rising_edge < 2; ++rising_edge) {
+        cpu = (MappyCpu){.mk = (uint8_t)(rising_edge ? 0x20 : 0)};
+        mappy_cpu_set_line(&cpu, MAPPY_LINE_INT2, 1);
+        assert(cpu.requests == (rising_edge ? MAPPY_IRQ_INT2 : 0));
+        cpu.requests = 0;
+        mappy_cpu_set_line(&cpu, MAPPY_LINE_INT2, 0);
+        assert(cpu.requests == (rising_edge ? 0 : MAPPY_IRQ_INT2));
+    }
+    ++vectors;
+}
+
+/* SKIT skips on a set flag, SKNIT on a clear one; both leave it clear, except
+ * F0. No other flag changes. */
+static void check_flag_tests(void)
+{
+    memset(&flat, 0, sizeof(flat));
+    for (unsigned i = 0; i < SOURCE_COUNT; ++i) {
+        for (unsigned set = 0; set < 2; ++set) {
+            for (unsigned negated = 0; negated < 2; ++negated) {
+                MappyCpu cpu = distinct(Z | HC | CY);
+                cpu.requests =
+                    (uint8_t)(set ? 0x1f : 0x1f & ~sources[i].flag);
+                MappyCpu want = cpu;
+                if (set != negated)
+                    want.psw |= SK;
+                if (i != 0)
+                    want.requests &= (uint8_t)~sources[i].flag;
+                want.pc += 2;
+                run_one(&cpu, 0x48, (uint8_t)(negated << 4 | i), 0);
+                assert(same_cpu(&cpu, &want));
+            }
+        }
+    }
+}
+
+/* SOFTI over a pending skip: the handler returns and the skip then applies. */
+static void check_softi_return(void)
+{
+    static const uint8_t handler[] = {0x42, 0x62}; /* INR B; RETI */
+    static const uint8_t code[] = {0x72, 0x41};    /* SOFTI; INR A */
+    memset(&flat, 0, sizeof(flat));
+    poke(0x0060, handler, sizeof(handler));
+    poke(0x0100, code, sizeof(code));
+    MappyCpu cpu = {.pc = 0x0100, .sp = 0x2000, .psw = SK};
+    assert(step_states(&cpu) == 19);
+    assert(step_states(&cpu) == 4 && cpu.reg[MAPPY_REG_B] == 1);
+    assert(step_states(&cpu) == 15 && cpu.psw == SK && cpu.pc == 0x0101);
+    assert(step_states(&cpu) == 4 && cpu.reg[MAPPY_REG_A] == 0);
+    ++vectors;
+}
+
+/* A halted CPU idles with the timer running until an unmasked request. */
+static void check_halt(void)
+{
+    for (unsigned enabled = 0; enabled < 2; ++enabled) {
+        memset(&flat, 0, sizeof(flat));
+        flat.memory[0x0101] = 0x41; /* INR A, after the HLT */
+        MappyCpu cpu = {.pc = 0x0101, .sp = 0x2000, .halted = 1,
+                        .iff = (uint8_t)enabled, .mk = 0xfd,
+                        .requests = MAPPY_IRQ_INT1, /* masked */
+                        .timer = 2, .timer_running = 1};
+        /* Three counts of 8 states until the borrow. */
+        for (unsigned n = 0; n < 6; ++n) {
+            assert(cpu.requests == MAPPY_IRQ_INT1);
+            step_of(&cpu, MAPPY_CPU_STEP_IDLE, MAPPY_HALT_IDLE_STATES);
+            assert(cpu.halted && cpu.pc == 0x0101);
+        }
+        assert(cpu.requests == (MAPPY_IRQ_INT1 | MAPPY_IRQ_INTT));
+        if (enabled) {
+            step_of(&cpu, MAPPY_CPU_STEP_INTERRUPT, 19);
+            assert(cpu.pc == 0x0008 && flat.memory[0x1ffd] == 0x01);
+        } else {
+            step_of(&cpu, MAPPY_CPU_STEP_INSTRUCTION, 4);
+            assert(cpu.pc == 0x0102 && cpu.reg[MAPPY_REG_A] == 1);
+            assert(cpu.requests == (MAPPY_IRQ_INT1 | MAPPY_IRQ_INTT));
+        }
+        assert(!cpu.halted);
+        ++vectors;
+    }
+
+    /* With nothing to wake it, a halted CPU stays as it is. */
+    MappyCpu cpu = {.pc = 0x0101, .halted = 1, .iff = 1, .mk = 0xff,
+                    .requests = 0x1f};
+    const MappyCpu before = cpu;
+    for (unsigned n = 0; n < 1000; ++n)
+        step_of(&cpu, MAPPY_CPU_STEP_IDLE, 4);
+    assert(same_cpu(&cpu, &before));
+}
+
+/* STM to a borrow is (N + 1) counts of 8 states, and so is each borrow after. */
+static void check_timer_periods(void)
+{
+    static const unsigned periods[] = {0, 1, 0x0fff};
+    for (size_t i = 0; i < sizeof(periods) / sizeof(periods[0]); ++i) {
+        const unsigned n = periods[i];
+        memset(&flat, 0, sizeof(flat));
+        flat.memory[0x0100] = 0x19; /* STM, then NOPs of 4 states */
+        MappyCpu cpu = {.pc = 0x0100, .tm0 = (uint8_t)n,
+                        .tm1 = (uint8_t)(n >> 8)};
+        assert(step_states(&cpu) == 4);
+        for (unsigned period = 0; period < 2; ++period) {
+            unsigned states = 0;
+            while (cpu.requests == 0)
+                states += step_states(&cpu);
+            assert(cpu.requests == MAPPY_IRQ_INTT && !cpu.timer_ff);
+            assert(states == (n + 1) * 8);
+            cpu.requests = 0;
+        }
+        ++vectors;
+    }
+
+    /* Stopped from reset until STM. */
+    memset(&flat, 0, sizeof(flat));
+    MappyCpu cpu;
+    mappy_cpu_reset(&cpu);
+    for (unsigned n = 0; n < 20000; ++n)
+        (void)step_states(&cpu);
+    assert(cpu.timer == 0x0fff && cpu.requests == 0 && !cpu.timer_running);
+}
+
+/* With MC bit 4 clear, port C bit 4 reads the timer F/F. */
+static void check_timer_output(void)
+{
+    memset(&flat, 0, sizeof(flat));
+    for (unsigned high = 0; high < 2; ++high) {
+        for (unsigned input = 0; input < 2; ++input) {
+            MappyCpu cpu = distinct(0);
+            cpu.timer_ff = (uint8_t)high;
+            cpu.mc = (uint8_t)(input ? 0x10 : 0);
+            const uint8_t pins = (uint8_t)(input || !high ?
+                                           PORT_C_PINS : PORT_C_PINS | 0x10);
+            run_one(&cpu, 0x4c, 0xc2, 0); /* MOV A,PC */
+            assert(cpu.reg[MAPPY_REG_A] == pins);
+            run_one(&cpu, 0x64, 0x9a, 0x00); /* ORI PC,00h reads it too */
+            assert(cpu.pc_latch == pins);
+            ++vectors;
+        }
+    }
+}
+
+/* What a run took, so that a split proves something. */
+typedef struct {
+    unsigned states;
+    unsigned taken[SOURCE_COUNT];
+    unsigned softi, idle_enabled, idle_disabled, block_interrupted;
+} Taken;
+
+enum { SPLIT_MAIN = 0x0200, SPLIT_BLOCK = 0x0219 };
+
+/* The machine's loop on the flat bus: whole steps within the budget. */
+static void run_budget(MappyCpu *cpu, unsigned budget, Taken *taken)
+{
+    for (;;) {
+        MappyCpuStep step;
+        assert(mappy_cpu_decode(cpu, &bus, &step) == MAPPY_CPU_OK);
+        if (step.states > budget)
+            return;
+        const MappyCpu before = *cpu;
+        assert(mappy_cpu_execute(cpu, &bus, &step) == MAPPY_CPU_OK);
+        budget -= step.states;
+        taken->states += step.states;
+        if (step.kind == MAPPY_CPU_STEP_INTERRUPT) {
+            for (size_t i = 0; i < SOURCE_COUNT; ++i)
+                taken->taken[i] += cpu->pc == sources[i].vector;
+            taken->block_interrupted += before.pc == SPLIT_BLOCK;
+        } else if (step.kind == MAPPY_CPU_STEP_IDLE) {
+            taken->idle_enabled += before.iff;
+            taken->idle_disabled += !before.iff;
+        } else {
+            taken->softi += step.opcode == 0x72;
+        }
+    }
+}
+
+/* Every source pending or coming, a long BLOCK, SOFTI, and a HLT released with
+ * interrupts enabled and one with them disabled. Each handler counts itself in
+ * the working page 30h and returns. */
+static void split_program(MappyCpu *cpu)
+{
+    static const uint8_t code[] = {
+        0x04, 0x00, 0x40,       /* LXI SP,4000h */
+        0x68, 0x30,             /* MVI V,30h */
+        0x69, 0x0f, 0x4d, 0xc6, /* MVI A,0Fh; MOV TM0,A: 128 states */
+        0x69, 0x00, 0x4d, 0xc3, /* MVI A,00h; MOV MK,A: all unmasked */
+        0x24, 0x00, 0x20,       /* LXI D,2000h */
+        0x34, 0x00, 0x01,       /* LXI H,0100h */
+        0x6b, 0x1f,             /* MVI C,1Fh: 32 bytes */
+        0x19,                   /* STM */
+        0x48, 0x20,             /* EI */
+        0x00,                   /* NOP */
+        0x31,                   /* BLOCK, at SPLIT_BLOCK */
+        0x72,                   /* SOFTI */
+        0x01,                   /* HLT, enabled */
+        0x48, 0x24,             /* DI */
+        0x48, 0x11, 0x00,       /* SKNIT FT; NOP: drop an old request */
+        0x01,                   /* HLT, disabled */
+        0x42,                   /* INR B */
+        0xff                    /* JR itself */
+    };
+    static const uint8_t int0_vector[] = {0x54, 0x80, 0x00};
+    static const uint8_t int0[] = {
+        0x20, 0x04, 0x64, 0x9b, 0x01, /* INRW 04h; ORI MK,01h */
+        0x48, 0x20, 0x62
+    };
+    memset(&flat, 0, sizeof(flat));
+    poke(SPLIT_MAIN, code, sizeof(code));
+    poke(0x0004, int0_vector, sizeof(int0_vector));
+    poke(0x0080, int0, sizeof(int0));
+    static const uint16_t counting[] = {0x0008, 0x0010, 0x0020, 0x0040, 0x0060};
+    for (size_t i = 0; i < sizeof(counting) / sizeof(counting[0]); ++i) {
+        const uint8_t handler[] = {
+            0x20, (uint8_t)counting[i], 0x48, 0x20, 0x62
+        };
+        poke(counting[i], handler, sizeof(handler));
+    }
+    for (unsigned i = 0; i < 32; ++i)
+        flat.memory[0x0100 + i] = (uint8_t)(0xc0 + i);
+
+    mappy_cpu_reset(cpu);
+    cpu->pc = SPLIT_MAIN;
+    mappy_cpu_set_line(cpu, MAPPY_LINE_INT0, 1);
+    mappy_cpu_set_line(cpu, MAPPY_LINE_INT1, 1);
+    mappy_cpu_set_line(cpu, MAPPY_LINE_INT2, 1);
+    mappy_cpu_set_line(cpu, MAPPY_LINE_INTS, 1);
+}
+
+static void check_split_interrupts(void)
+{
+    enum { BUDGET = 4000 };
+    MappyCpu whole, split;
+    Taken taken = {0};
+    split_program(&whole);
+    run_budget(&whole, BUDGET, &taken);
+    memcpy(expected_memory, flat.memory, sizeof(expected_memory));
+
+    for (size_t i = 0; i < SOURCE_COUNT; ++i)
+        assert(taken.taken[i] > 0);
+    assert(taken.softi == 1 && flat.memory[0x3060] == 1);
+    assert(flat.memory[0x3004] == 1 && flat.memory[0x3008] > 1);
+    assert(flat.memory[0x3010] == 1 && flat.memory[0x3020] == 1);
+    assert(flat.memory[0x3040] == 1 && taken.block_interrupted > 0);
+    assert(taken.idle_enabled > 0 && taken.idle_disabled > 0);
+    assert(memcmp(flat.memory + 0x2000, flat.memory + 0x0100, 32) == 0);
+    assert(whole.reg[MAPPY_REG_B] == 1 && !whole.halted && whole.sp == 0x4000);
+
+    for (unsigned step = 32; step <= 96; ++step) {
+        Taken parts = {0};
+        unsigned previous;
+        split_program(&split);
+        do {
+            previous = parts.states;
+            unsigned left = BUDGET - parts.states;
+            run_budget(&split, left < step ? left : step, &parts);
+        } while (parts.states != previous);
+        assert(parts.states == taken.states && same_cpu(&split, &whole));
+        assert(memcmp(flat.memory, expected_memory,
+                      sizeof(expected_memory)) == 0);
+    }
+    ++vectors;
+}
+
 /* The prefix bytes of the instruction set, each opening a second page. */
 static const uint8_t pages[] = {0x48, 0x4c, 0x4d, 0x60, 0x64, 0x70, 0x74};
 
@@ -1964,6 +2355,7 @@ static int transfers(MappyCpuMnemonic mnemonic)
     case MAPPY_OP_JRE:
     case MAPPY_OP_BLOCK:
     case MAPPY_OP_RETI:
+    case MAPPY_OP_SOFTI:
         return 1;
     default:
         return 0;
@@ -1972,7 +2364,8 @@ static int transfers(MappyCpuMnemonic mnemonic)
 
 /* One encoding: legal exactly when a row covers it. Run, it moves PC by the
  * row's length. With a skip pending, only PC and the skip and string flags
- * change. Nothing here counts as a test of a row. */
+ * change, except for SOFTI, which is never skipped. Nothing here counts as a
+ * test of a row. */
 static void sweep_encoding(uint8_t page, uint8_t opcode)
 {
     enum { AT = 0x0100 };
@@ -2007,6 +2400,13 @@ static void sweep_encoding(uint8_t page, uint8_t opcode)
                  MAPPY_PSW_L0 | MAPPY_PSW_CY;
     cpu = before;
     assert(place(&cpu, code, &step) == MAPPY_CPU_OK);
+    if (page == 0 && opcode == 0x72) { /* SOFTI, the one exception */
+        assert(step.states == 19);
+        assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
+        assert(cpu.pc == 0x0060 && cpu.sp == before.sp - 3);
+        assert((cpu.psw & SK) == 0);
+        return;
+    }
     /* Skipped: 4 states per opcode byte and 3 per operand byte. */
     unsigned opcode_bytes = page != 0 ? 2 : 1;
     assert(step.states == 4 * opcode_bytes + 3 * (length - opcode_bytes));
@@ -2031,9 +2431,9 @@ static void check_page_counts(void)
         uint8_t page;
         unsigned legal;
     } pages_done[] = {
-        /* The first byte has 246 instructions; HLT and SOFTI have no row yet.
-         * Page 48 has 39; the five SKIT and five SKNIT have none. */
-        {0x00, 244}, {0x48, 29}, {0x4c, 197}, {0x4d, 201}, {0x60, 224},
+        /* The first byte has 246 instructions, seven prefixes and the three
+         * illegal bytes 06, 40 and 50. */
+        {0x00, 246}, {0x48, 39}, {0x4c, 197}, {0x4d, 201}, {0x60, 224},
         {0x64, 180}, {0x70, 129}, {0x74, 15}
     };
     for (size_t i = 0; i < sizeof(pages_done) / sizeof(pages_done[0]); ++i) {
@@ -2046,6 +2446,12 @@ static void check_page_counts(void)
         }
         assert(legal == pages_done[i].legal);
     }
+    static const uint8_t illegal[] = {0x06, 0x40, 0x50};
+    for (size_t i = 0; i < sizeof(illegal); ++i)
+        assert(rows_covering(0, illegal[i]) == 0);
+    for (size_t i = 0; i < sizeof(pages); ++i)
+        assert(rows_covering(0, pages[i]) == 0);
+    assert(246 + sizeof(pages) + sizeof(illegal) == 256);
 }
 
 /* All 8 pages by 256 opcode bytes. */
@@ -2099,6 +2505,15 @@ int main(void)
     check_refused_stack();
     check_timer_interrupt();
     check_interrupt_entry();
+    check_priority();
+    check_masks();
+    check_lines();
+    check_flag_tests();
+    check_softi_return();
+    check_halt();
+    check_timer_periods();
+    check_timer_output();
+    check_split_interrupts();
     check_sweep();
     printf("cpu ok rows=%u vectors=%u\n", (unsigned)MAPPY_CPU_ROW_COUNT,
            vectors);
