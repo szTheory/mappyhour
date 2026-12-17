@@ -63,7 +63,8 @@ BSD-3-Clause. Only the colour values are used; no code is copied.
 
 A pad reaches the 12 console keys through a selector. L and R step through
 `1 2 3 4 5 6 7 8 9 CL 0 EN`, wrapping, once per press. The selection starts at
-1 and returns to 1 on load and reset. Each change is shown as a frontend message
+1 and returns to 1 on load and reset; L or R already held then does nothing
+until pressed again. Each change is shown as a frontend message
 such as `Keypad: 5`; it changes neither the guest's picture nor its sound.
 Holding X holds the selected key. L and R do nothing while X is held, and
 pressing both in the same frame changes nothing.

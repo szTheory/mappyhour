@@ -587,6 +587,28 @@ static void check_selector(const Image *diag, unsigned message_version)
     core.retro_unload_game();
     start_idle(diag);
     press_selected(one);
+
+    /* L or R already held at reset or load is not a new press. */
+    static const unsigned held[] = {PAD(L), PAD(R)};
+    for (size_t i = 0; i < sizeof(held) / sizeof(held[0]); ++i) {
+        for (int reload = 0; reload < 2; ++reload) {
+            host.pad[0] = held[i];
+            step();
+            if (reload) {
+                core.retro_unload_game();
+                assert(load(diag->bytes, diag->size));
+            } else {
+                core.retro_reset();
+            }
+            messages = host.messages;
+            step();
+            step();
+            host.pad[0] = 0;
+            step();
+            assert(host.messages == messages);
+            press_selected(one);
+        }
+    }
     core.retro_unload_game();
     host.message_version = 0;
 }
@@ -936,7 +958,7 @@ static void check_audio_total(const Image *diag)
 static void check_selection_is_host_only(const Image *diag)
 {
     static Recording idle_run, selecting;
-    static const unsigned buttons[RECORDED] = {PAD(R), 0, PAD(L), PAD(R)};
+    static const unsigned buttons[RECORDED] = {0, PAD(R), PAD(L), PAD(R)};
     Recording *runs[] = {&idle_run, &selecting};
     for (int run = 0; run < 2; ++run) {
         memset(runs[run], 0, sizeof(*runs[run]));

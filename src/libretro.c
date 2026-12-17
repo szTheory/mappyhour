@@ -190,7 +190,8 @@ static void start_session(void)
     game.video_reported = 0;
     game.frames = 0;
     game.key = 0;
-    game.previous_l = game.previous_r = false;
+    /* L or R held from before this run must be released before it counts. */
+    game.previous_l = game.previous_r = true;
 }
 
 void retro_set_environment(retro_environment_t cb)
