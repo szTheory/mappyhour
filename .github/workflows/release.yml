@@ -1,0 +1,116 @@
+# Builds and checks the Linux package, and leaves a draft release. Publishing
+# the draft stays a manual decision. A pull request that changes the release or
+# platform workflows rehearses everything except the draft.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, v<display_version>
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/platforms.yml
+      - .github/workflows/package.yml
+      - tools/check-portable.sh
+      - tools/sources.sh
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  # Every job below uses this one commit, so a moved tag or a branch with the
+  # tag's name cannot change what is tested.
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -n "$TAG" ]; then
+            sha=$(gh api "repos/$REPO/commits/refs/tags/$TAG" --jq .sha)
+          else
+            sha=$GITHUB_SHA
+          fi
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+
+  linux:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: tools/check.sh
+
+  platforms:
+    needs: resolve
+    uses: ./.github/workflows/platforms.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+
+  package:
+    needs: resolve
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+
+  # A skipped job would otherwise skip the draft without failing the run.
+  release-gate:
+    if: always()
+    needs: [resolve, linux, platforms, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
+
+  draft:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [resolve, release-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          archive=mappyhour-${TAG#v}-linux-x86_64.tar.gz
+          test -f "$archive"
+          test -f "$archive.sha256"
+          sha256sum -c "$archive.sha256"
+          now=$(gh api "repos/$REPO/commits/refs/tags/$TAG" --jq .sha)
+          [ "$now" = "$SHA" ] || { echo 'the tag moved' >&2; exit 1; }
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo 'a release for this tag already exists' >&2
+            exit 1
+          fi
+          prerelease=
+          case $TAG in *-*) prerelease=--prerelease ;; esac
+          gh release create "$TAG" --repo "$REPO" --verify-tag --draft \
+            $prerelease --title "MappyHour ${TAG#v}" \
+            --notes "Draft. Commit $SHA. $(cat "$archive.sha256")" \
+            "$archive" "$archive.sha256"

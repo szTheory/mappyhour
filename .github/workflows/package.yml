@@ -1,0 +1,39 @@
+# Builds the Linux package and runs it in RetroArch. Called by ci.yml and
+# release.yml.
+name: Package
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    # Measured 4m40s on 2026-12-17.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: command -v xmllint || { sudo apt-get update && sudo apt-get install -y libxml2-utils; }
+      - run: tools/package-linux.sh
+      - run: tools/retroarch-check.sh dist/mappyhour-*-linux-x86_64.tar.gz
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: retroarch-captures
+          path: dist/retroarch-check/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package
+          path: dist/mappyhour-*-linux-x86_64.tar.gz*
+          if-no-files-found: error

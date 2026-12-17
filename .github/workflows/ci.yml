@@ -1,0 +1,75 @@
+# Pull requests are gated on Linux only. macOS and Windows run in
+# platforms.yml and, before a release, in release.yml.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: tools/check.sh
+
+  # Skips the package job only when every changed file is a public document
+  # that is neither packaged nor read by a check. Any doubt runs it.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      package: ${{ steps.classify.outputs.package }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: classify
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          package=true
+          if [ -n "$BASE" ] && files=$(git diff --no-renames --name-only "$BASE...HEAD") &&
+              [ -n "$files" ] &&
+              ! printf '%s\n' "$files" | grep -qvE '^(docs/[^/]+\.md|README\.md|AGENTS\.md|CLAUDE\.md)$'; then
+            package=false
+          fi
+          echo "package=$package" | tee -a "$GITHUB_OUTPUT"
+
+  package:
+    needs: changes
+    if: needs.changes.outputs.package == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ github.sha }}
+
+  # The one check for branch protection to require. Add new jobs to needs.
+  ci-gate:
+    if: always()
+    needs: [linux, changes, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          LINUX: ${{ needs.linux.result }}
+          CHANGES: ${{ needs.changes.result }}
+          WANTED: ${{ needs.changes.outputs.package }}
+          PACKAGE: ${{ needs.package.result }}
+        run: |
+          [ "$LINUX" = success ]
+          [ "$CHANGES" = success ]
+          if [ "$WANTED" = false ]; then
+            [ "$PACKAGE" = skipped ]
+          else
+            [ "$PACKAGE" = success ]
+          fi
