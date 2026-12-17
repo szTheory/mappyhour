@@ -102,10 +102,11 @@ second byte after `4C` or `4D`, is a guest fault.
 | `69 nn` | MVI A,nn | 7 | A takes `nn`; ignored directly after another MVI A |
 | `77 nn` | EQI A,nn | 7 | skip the next instruction if `A == nn` |
 
-A skipped instruction is read whole, has no effect and costs the same states as
-an executed one. The hex encodings and that skipped-instruction cost rest on the
-pinned MAME table alone, so treat them as medium confidence: no hardware or
-second source was checked. Stores go to video RAM (`2000h` to `3403h`) or the
+A skipped instruction is read whole, has no effect and costs its fetch only: 4
+states for each opcode byte and 3 for each operand byte. That cost is assumed,
+not verified on hardware. The hex encodings rest on the pinned MAME table alone,
+so treat them as medium confidence: no hardware or second source was checked.
+Stores go to video RAM (`2000h` to `3403h`) or the
 sound address `3600h`; anything else is a guest fault. Instruction fetches and
 data reads take the cartridge (`8000h` to `9FFFh`) or video RAM; the sound
 address is write-only.

@@ -3,7 +3,7 @@
  *
  * Modelled: the listed instructions, the skip flag, the MVI A string effect and
  * each instruction's state count. A skipped instruction is read whole and costs
- * the same states as an executed one.
+ * its fetch only.
  *
  * Not modelled: Z, CY and HC are never changed, and there are no interrupts,
  * timer or halt. */
@@ -14,6 +14,17 @@
 
 /* No instruction stores more than three bytes. */
 enum { MAX_WRITES = 3 };
+
+/* What a skipped instruction costs: its fetch only. Grade: assumed, modelled on
+ * MAME's cost tables for the sibling uPD7810 family. MAME's uPD7801 table
+ * charges the full cost instead, and no NEC figure was found. */
+enum { MAPPY_SKIP_OPCODE_STATES = 4, MAPPY_SKIP_OPERAND_STATES = 3 };
+
+static uint8_t skip_states(unsigned opcode_bytes, unsigned length)
+{
+    return (uint8_t)(opcode_bytes * MAPPY_SKIP_OPCODE_STATES +
+                     (length - opcode_bytes) * MAPPY_SKIP_OPERAND_STATES);
+}
 
 typedef struct {
     uint16_t address[MAX_WRITES];
@@ -83,13 +94,14 @@ MappyCpuStatus mappy_cpu_decode(const MappyCpu *cpu, const MappyBus *bus,
     if (!fetch(bus, step, cpu->pc, 0))
         return MAPPY_CPU_FETCH;
 
+    int skipped = (cpu->psw & MAPPY_PSW_SK) != 0;
     uint8_t page = 0;
     unsigned fetched = 1;
     step->opcode = step->bytes[0];
     if (is_prefix(step->bytes[0])) {
         page = step->bytes[0];
         if (!fetch(bus, step, cpu->pc, 1)) {
-            step->states = cheapest(page);
+            step->states = skipped ? skip_states(2, 2) : cheapest(page);
             return MAPPY_CPU_FETCH;
         }
         fetched = 2;
@@ -98,13 +110,14 @@ MappyCpuStatus mappy_cpu_decode(const MappyCpu *cpu, const MappyBus *bus,
 
     step->row = find_row(page, step->bytes[fetched - 1]);
     if (step->row == MAPPY_CPU_ROW_COUNT) {
-        step->states = page != 0 ? cheapest(page) : 0;
+        if (page != 0)
+            step->states = skipped ? skip_states(2, 2) : cheapest(page);
         step->address = cpu->pc;
         return MAPPY_CPU_ILLEGAL;
     }
     const MappyCpuRow *row = &mappy_cpu_rows[step->row];
     step->length = row->length;
-    step->states = row->states; /* skipped or not */
+    step->states = skipped ? skip_states(fetched, row->length) : row->states;
     for (unsigned i = fetched; i < row->length; ++i) {
         if (!fetch(bus, step, cpu->pc, i))
             return MAPPY_CPU_FETCH;

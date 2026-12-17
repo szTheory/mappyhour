@@ -295,8 +295,8 @@ static void check_skip_compares(void)
         0x47, 0x01, 0x4d, 0xc0, 0x47, 0x01, 0x4a, 0x77
     };
     load_program(&machine, store, sizeof(store));
-    MappyRun run = mappy_run(&machine, 65);
-    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 65);
+    MappyRun run = mappy_run(&machine, 57);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 57);
     assert(run.pc == 0x8010 && machine.video[0] == 0 && machine.cpu.pa == 0xff);
 
     static const uint8_t unimplemented[] = {0x69, 0x01, 0x47, 0x01, 0x06};
@@ -311,6 +311,36 @@ static void check_skip_compares(void)
     load_program(&machine, immediate, sizeof(immediate));
     assert(mappy_run(&machine, 27).cycles == 27);
     assert(machine.video[0] == 0x11 && machine.cpu.reg[MAPPY_REG_A] == 0x5a);
+}
+
+/* A skipped instruction needs only its skip cost in the budget: 4 states per
+ * opcode byte and 3 per operand byte. */
+static void check_skip_budget(void)
+{
+    static const struct {
+        uint8_t code[3];
+        unsigned states;
+        uint16_t next;
+    } cases[] = {
+        {{0x3a}, 4, 0x8005},             /* STAX D */
+        {{0x4a, 0x77}, 7, 0x8006},       /* MVIX D,byte */
+        {{0x54, 0x00, 0x80}, 10, 0x8007}, /* JMP */
+        {{0x4d, 0xc0}, 8, 0x8006}        /* MOV PA,A */
+    };
+    MappyMachine machine = {0};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint8_t code[] = {
+            0x69, 0x01, 0x47, 0x01, /* ONI skips what follows */
+            cases[i].code[0], cases[i].code[1], cases[i].code[2]
+        };
+        load_program(&machine, code, sizeof(code));
+        assert(mappy_run(&machine, 14).cycles == 14);
+        MappyRun run = mappy_run(&machine, cases[i].states - 1);
+        assert(run.cycles == 14 && run.pc == 0x8004);
+        run = mappy_run(&machine, cases[i].states);
+        assert(run.reason == MAPPY_STOP_BUDGET);
+        assert(run.cycles == 14 + cases[i].states && run.pc == cases[i].next);
+    }
 }
 
 static void check_mvi_a_chain(void)
@@ -837,6 +867,7 @@ int main(void)
     check_reset_and_budget_properties();
     check_varied_content();
     check_skip_compares();
+    check_skip_budget();
     check_mvi_a_chain();
     check_prefix_and_read_faults();
     check_key_matrix();

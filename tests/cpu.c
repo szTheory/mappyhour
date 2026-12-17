@@ -308,7 +308,9 @@ static void sweep_encoding(uint8_t page, uint8_t opcode)
                  MAPPY_PSW_L0 | MAPPY_PSW_CY;
     cpu = before;
     assert(place(&cpu, code, &step) == MAPPY_CPU_OK);
-    assert(step.states == mappy_cpu_rows[step.row].states);
+    /* Skipped: 4 states per opcode byte and 3 per operand byte. */
+    unsigned opcode_bytes = page != 0 ? 2 : 1;
+    assert(step.states == 4 * opcode_bytes + 3 * (length - opcode_bytes));
     memcpy(expected_memory, flat.memory, sizeof(expected_memory));
     assert(mappy_cpu_execute(&cpu, &bus, &step) == MAPPY_CPU_OK);
     before.pc = (uint16_t)(AT + length);

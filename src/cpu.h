@@ -98,7 +98,8 @@ void mappy_cpu_reset(MappyCpu *cpu);
  * MAPPY_CPU_FETCH      address is the first unmapped byte
  * On a failure, states is what the caller's budget must cover before the
  * failure counts: the row's cost if the row is known, the cheapest row of a
- * known prefix page, otherwise zero. */
+ * known prefix page, otherwise zero. With a skip pending, states is the skip
+ * cost instead. */
 MappyCpuStatus mappy_cpu_decode(const MappyCpu *cpu, const MappyBus *bus,
                                 MappyCpuStep *step);
 
