@@ -132,10 +132,20 @@ class Picture:
     def __init__(self, path):
         self.width, self.height, self.rows = read_png(path)
 
+    def lit(self):
+        """The pixels that are far from black."""
+        return {(x // 3, y) for y, row in enumerate(self.rows)
+                for x in range(0, len(row), 3) if max(row[x:x + 3]) > 128}
+
     def bright(self):
         """How many pixels are far from black."""
-        return sum(max(row[x:x + 3]) > 128 for row in self.rows
-                   for x in range(0, len(row), 3))
+        return len(self.lit())
+
+    def changed(self, other):
+        """How many pixels are lit in one of two pictures only."""
+        require((self.width, self.height) == (other.width, other.height),
+                "screenshots differ in size")
+        return len(self.lit() ^ other.lit())
 
     def colour(self, pixel):
         x = int((pixel[0] + 0.5) * self.width / 192)
@@ -202,16 +212,19 @@ class Install:
         self.fault = os.path.join(controls, "fault.mhd")
         self.cart = os.path.join(controls, "cart.bin")
         self.firmware = os.path.join(controls, "firmware-known.bin")
+        self.chr_short = os.path.join(controls, "chr-short.bin")
+        self.stop_cart = os.path.join(controls, "stop.bin")
         self.output = output
         self.work = work
 
 
 class Run:
     """One RetroArch process with its own home, configuration and capture.
-    System maps a name in the system directory to the file copied there."""
+    System maps a name in the system directory to the file copied there.
+    Arguments go to the command line; without content none is named."""
 
     def __init__(self, install, name, content, settings=None, verbose=True,
-                 system=None):
+                 system=None, arguments=()):
         self.name = name
         self.output = install.output
         self.core = install.core
@@ -278,8 +291,9 @@ class Run:
              "sh", "-c",
              'printf "%s\\n%s\\n" "$DISPLAY" "$XAUTHORITY" >"$0"; exec "$@"',
              self.display_path, RETROARCH,
-             *(["--verbose"] if verbose else []), "--config", config_path,
-             "-L", self.core, content],
+             *(["--verbose"] if verbose else []), *arguments,
+             "--config", config_path, "-L", self.core,
+             *([] if content is None else [content])],
             env=dict(os.environ, HOME=directories["home"]),
             stdin=subprocess.DEVNULL, stdout=self.log_file,
             stderr=subprocess.STDOUT, start_new_session=True)
@@ -513,24 +527,29 @@ def case_guest_stop(install):
                 "the core log level was not applied")
 
 
+def quiet_stop(run):
+    """A message while it is shown, then a black picture alone. Returns how
+    many pixels the message lit."""
+    run.ready()
+    # Well past the 1.5 seconds a brief notice would last.
+    run.pause(3)
+    drawn = run.screenshot("shown").bright()
+    require(drawn > 200, "no message on screen: %d bright pixels" % drawn)
+    # Past the message's ten seconds: the picture alone is black.
+    run.pause(12)
+    left = run.screenshot("after").bright()
+    require(left == 0, "%d bright pixels after the message" % left)
+    run.end()
+    return drawn
+
+
 def case_quiet_stop(install):
     """Without --verbose this frontend logs no core line, errors included, but
     still draws the message. The faulting image draws nothing, so anything
     bright is the frontend's. The text itself is left to a reader of the saved
     screenshot."""
     with Run(install, "quiet-stop", install.fault, verbose=False) as run:
-        run.ready()
-        # Well past the 1.5 seconds a brief notice would last.
-        run.pause(3)
-        drawn = run.screenshot("shown").bright()
-        require(drawn > 200, "no message on screen: %d bright pixels" % drawn)
-        # Past the message's ten seconds: the picture alone is black.
-        run.pause(12)
-        left = run.screenshot("after").bright()
-        require(left == 0, "%d bright pixels after the message" % left)
-        run.command("QUIT")
-        status = run.process.wait(timeout=run.remaining())
-        require(status == 0, "exit status %d" % status)
+        drawn = quiet_stop(run)
         require(STOP not in run.log() and SHOWN not in run.log(),
                 "the stop was logged without --verbose")
         print("quiet-stop message bright pixels %d" % drawn)
@@ -586,6 +605,66 @@ def case_retail(install):
                 "a core line was logged without --verbose")
 
 
+def refusal_pictures(install, name, content, system=None):
+    """Screenshots of a frontend that stays up after a load, logging off: one
+    after its own notice has gone and one after the core's ten seconds."""
+    settings = {"menu_driver": "rgui", "menu_timedate_enable": "false",
+                "menu_battery_level_enable": "false",
+                "rgui_particle_effect": "0"}
+    with Run(install, name, content, settings, verbose=False, system=system,
+             arguments=["--load-menu-on-error"]) as run:
+        run.ready()
+        # About 8 and 18 seconds after the start. The frontend's own notice was
+        # measured gone by 6, and the core's asks for ten from the load.
+        run.pause(4)
+        early = run.screenshot("early")
+        run.pause(10)
+        late = run.screenshot("late")
+        require(run.process.poll() is None and run.version() == VERSION,
+                "frontend did not stay up")
+        run.end()
+        log = run.log()
+        require("firmware missing" not in log
+                and "character ROM wrong size" not in log,
+                "a refusal was logged without --verbose")
+    return early, late
+
+
+def case_quiet_refusal(install):
+    """A refused load is drawn when the frontend stays up. These screenshots hold
+    the frontend's notices over its picture, without the menu layer; the text is
+    left to a reader of the saved files. Measured with no core message: no lit
+    pixel changes."""
+    short = {"upd7801g.s01": install.firmware,
+             "epochtv.chr.s02": install.chr_short}
+    drawn = []
+    for name, system in (("quiet-refusal-firmware", None),
+                         ("quiet-refusal-chr", short)):
+        early, late = refusal_pictures(install, name, install.cart, system)
+        count = early.changed(late)
+        require(count > 500, "%s drew no message: %d pixels" % (name, count))
+        print("%s message pixels %d" % (name, count))
+        drawn.append(early)
+    between = drawn[0].changed(drawn[1])
+    require(between > 200, "two reasons draw alike: %d pixels" % between)
+    print("quiet-refusal pixels between reasons %d" % between)
+    early, late = refusal_pictures(install, "quiet-refusal-none", None)
+    idle = early.changed(late)
+    require(idle == 0, "%d pixels change with nothing refused" % idle)
+
+
+def case_quiet_retail_stop(install):
+    """A stand-in cartridge that stops the guest, logging off."""
+    system = {"upd7801g.s01": install.firmware}
+    with Run(install, "quiet-retail-stop", install.stop_cart, verbose=False,
+             system=system) as run:
+        drawn = quiet_stop(run)
+        log = run.log()
+        require("guest opcode" not in log and "guest stopped" not in log,
+                "the stop was logged without --verbose")
+        print("quiet-retail-stop message bright pixels %d" % drawn)
+
+
 CASES = (
     ("pad", case_pad),
     ("idle", case_idle),
@@ -597,6 +676,8 @@ CASES = (
     ("no-sound", case_no_sound),
     ("input-off", case_input_off),
     ("retail", case_retail),
+    ("quiet-refusal", case_quiet_refusal),
+    ("quiet-retail-stop", case_quiet_retail_stop),
 )
 
 

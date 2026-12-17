@@ -55,6 +55,11 @@ dd if="$work/witness.mhd" of="$work/controls/truncated.mhd" bs=1 count=10 2>/dev
 # the recognized one, so no warning covers the picture.
 "$work/fixture" firmware-known >"$work/controls/firmware-known.bin"
 "$work/fixture" cart >"$work/controls/cart.bin"
+# A character ROM one byte short, and a cartridge the stand-in firmware enters
+# that stops at its second byte: 'H', opcode 06h, then zeros.
+dd if=/dev/zero of="$work/controls/chr-short.bin" bs=1 count=1023 2>/dev/null
+{ printf 'H\006'; dd if=/dev/zero bs=1 count=8190 2>/dev/null; } \
+    >"$work/controls/stop.bin"
 
 rm -rf -- dist/retroarch-check
 mkdir dist/retroarch-check
