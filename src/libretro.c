@@ -17,6 +17,65 @@ static const uint32_t palette[16] = {
     0xa1a09d, 0xffffff
 };
 
+/* The pad controls that hold a machine input, per port. */
+static const struct {
+    unsigned port, id;
+    uint32_t bit;
+} pad[] = {
+    {0, RETRO_DEVICE_ID_JOYPAD_LEFT, MAPPY_INPUT_P1_LEFT},
+    {0, RETRO_DEVICE_ID_JOYPAD_UP, MAPPY_INPUT_P1_UP},
+    {0, RETRO_DEVICE_ID_JOYPAD_DOWN, MAPPY_INPUT_P1_DOWN},
+    {0, RETRO_DEVICE_ID_JOYPAD_RIGHT, MAPPY_INPUT_P1_RIGHT},
+    {0, RETRO_DEVICE_ID_JOYPAD_B, MAPPY_INPUT_P1_T1},
+    {0, RETRO_DEVICE_ID_JOYPAD_A, MAPPY_INPUT_P1_T2},
+    {0, RETRO_DEVICE_ID_JOYPAD_START, MAPPY_INPUT_PAUSE},
+    {1, RETRO_DEVICE_ID_JOYPAD_LEFT, MAPPY_INPUT_P2_LEFT},
+    {1, RETRO_DEVICE_ID_JOYPAD_UP, MAPPY_INPUT_P2_UP},
+    {1, RETRO_DEVICE_ID_JOYPAD_DOWN, MAPPY_INPUT_P2_DOWN},
+    {1, RETRO_DEVICE_ID_JOYPAD_RIGHT, MAPPY_INPUT_P2_RIGHT},
+    {1, RETRO_DEVICE_ID_JOYPAD_B, MAPPY_INPUT_P2_T1},
+    {1, RETRO_DEVICE_ID_JOYPAD_A, MAPPY_INPUT_P2_T2}
+};
+
+/* The console keys in the order L and R walk them. */
+static const struct {
+    uint32_t bit;
+    const char *message;
+} keypad[] = {
+    {MAPPY_INPUT_KEY_1, "Keypad: 1"},
+    {MAPPY_INPUT_KEY_2, "Keypad: 2"},
+    {MAPPY_INPUT_KEY_3, "Keypad: 3"},
+    {MAPPY_INPUT_KEY_4, "Keypad: 4"},
+    {MAPPY_INPUT_KEY_5, "Keypad: 5"},
+    {MAPPY_INPUT_KEY_6, "Keypad: 6"},
+    {MAPPY_INPUT_KEY_7, "Keypad: 7"},
+    {MAPPY_INPUT_KEY_8, "Keypad: 8"},
+    {MAPPY_INPUT_KEY_9, "Keypad: 9"},
+    {MAPPY_INPUT_KEY_CL, "Keypad: CL"},
+    {MAPPY_INPUT_KEY_0, "Keypad: 0"},
+    {MAPPY_INPUT_KEY_EN, "Keypad: EN"}
+};
+
+enum { KEYS = sizeof(keypad) / sizeof(keypad[0]) };
+
+#define DESCRIPTOR(port, button, name) \
+    {port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_##button, name}
+#define CONTROLLER(port) \
+    DESCRIPTOR(port, LEFT, "Left"), DESCRIPTOR(port, UP, "Up"), \
+    DESCRIPTOR(port, DOWN, "Down"), DESCRIPTOR(port, RIGHT, "Right"), \
+    DESCRIPTOR(port, B, "Trigger 1"), DESCRIPTOR(port, A, "Trigger 2")
+
+/* The frontend keeps these pointers while the game is loaded. */
+static const struct retro_input_descriptor descriptors[] = {
+    CONTROLLER(0),
+    DESCRIPTOR(0, START, "Pause"),
+    DESCRIPTOR(0, L, "Previous keypad key"),
+    DESCRIPTOR(0, R, "Next keypad key"),
+    DESCRIPTOR(0, X, "Press keypad key"),
+    CONTROLLER(1),
+    {0, 0, 0, 0, NULL}
+};
+
 /* libretro allows one instance per loaded module, so the frontend callbacks
  * and the one game live in file statics. */
 static retro_environment_t environment_cb;
@@ -32,6 +91,10 @@ static struct {
     int loaded;
     int stop_reported;
     int video_reported;
+    /* Host state of the gamepad keypad selector: an index into keypad and
+     * the L and R buttons of the previous frame. */
+    unsigned key;
+    bool previous_l, previous_r;
     /* retro_run calls since the last load or reset. */
     uint64_t frames;
     uint8_t indices[MAPPY_SCREEN_PIXELS];
@@ -53,6 +116,28 @@ static void core_log(const char *format, ...)
         log_cb(RETRO_LOG_INFO, "%s\n", line);
     else
         fprintf(stderr, "%s\n", line);
+}
+
+/* A short on-screen notice through whichever message call the frontend has. */
+static void show_message(const char *text)
+{
+    unsigned version = 0;
+    if (environment_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
+                       &version) && version >= 1) {
+        struct retro_message_ext message = {
+            .msg = text,
+            .duration = 1500,
+            .priority = 1,
+            .level = RETRO_LOG_INFO,
+            .target = RETRO_MESSAGE_TARGET_ALL,
+            .type = RETRO_MESSAGE_TYPE_NOTIFICATION,
+            .progress = -1
+        };
+        environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message);
+    } else {
+        struct retro_message message = {text, 90};
+        environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+    }
 }
 
 static const char *guest_stop(MappyStop reason)
@@ -80,8 +165,7 @@ static void report_stop(const MappyRun *run)
     core_log("guest %s pc=%04x opcode=%02x address=%04x cycles=%" PRIu64,
              guest_stop(run->reason), (unsigned)run->pc,
              (unsigned)run->opcode, (unsigned)run->address, run->cycles);
-    struct retro_message message = {"guest stopped (see log)", 180};
-    environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+    show_message("guest stopped (see log)");
 }
 
 /* Clear what belongs to one run of the guest. */
@@ -91,6 +175,8 @@ static void start_session(void)
     game.stop_reported = 0;
     game.video_reported = 0;
     game.frames = 0;
+    game.key = 0;
+    game.previous_l = game.previous_r = false;
 }
 
 void retro_set_environment(retro_environment_t cb)
@@ -193,6 +279,9 @@ bool retro_load_game(const struct retro_game_info *info)
     memcpy(game.image, info->data, sizeof(game.image));
     start_session();
     game.loaded = 1;
+    /* The frontend only reads the list; the API type is not const. */
+    environment_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
+                   (void *)descriptors);
     core_log("content loaded");
     return true;
 }
@@ -206,11 +295,36 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info *info,
     return false;
 }
 
+static bool pad_held(unsigned port, unsigned id)
+{
+    return input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, id) != 0;
+}
+
+/* L and R move the selection on their press edge; X holds the selected key.
+ * The selection cannot move while X is down, so the held key is the one
+ * selected when X went down. */
+static uint32_t selector_input(void)
+{
+    bool l = pad_held(0, RETRO_DEVICE_ID_JOYPAD_L);
+    bool r = pad_held(0, RETRO_DEVICE_ID_JOYPAD_R);
+    bool x = pad_held(0, RETRO_DEVICE_ID_JOYPAD_X);
+    bool back = l && !game.previous_l;
+    bool forward = r && !game.previous_r;
+    game.previous_l = l;
+    game.previous_r = r;
+    if (!x && back != forward) {
+        game.key = (game.key + (forward ? 1u : KEYS - 1u)) % KEYS;
+        show_message(keypad[game.key].message);
+    }
+    return x ? keypad[game.key].bit : 0;
+}
+
 static uint32_t held_inputs(void)
 {
-    uint32_t buttons = 0;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B))
-        buttons |= (uint32_t)MAPPY_INPUT_P1_T1;
+    uint32_t buttons = selector_input();
+    for (size_t i = 0; i < sizeof(pad) / sizeof(pad[0]); ++i)
+        if (pad_held(pad[i].port, pad[i].id))
+            buttons |= pad[i].bit;
     return buttons;
 }
 
