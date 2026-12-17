@@ -184,7 +184,7 @@ def check_no_files(top):
     assert result.stderr == "", result.stderr
 
 
-def check_stand_in(top):
+def plant_stand_in(top):
     owner = os.path.join(top, "local", "owner")
     for name, size in FIRMWARE.items():
         write(os.path.join(owner, "roms", "scv", name), b"F" * size)
@@ -194,6 +194,11 @@ def check_stand_in(top):
         "python": sys.executable, "cart": CART_NAME,
         "full": FULL, "blank": BLANK}).encode())
     os.chmod(os.path.join(stubs, "mame"), 0o755)
+    return stubs
+
+
+def check_stand_in(top):
+    stubs = plant_stand_in(top)
     before = files(top)
     # Twice: the second run has to cope with the first one's work files.
     for _ in range(2):
@@ -212,8 +217,25 @@ def check_stand_in(top):
         assert planted not in result.stdout + result.stderr, planted
 
 
+def check_tracked_root(top):
+    """Traces are never written where Git would offer to commit them."""
+    check_git = ["git", "init", "-q", top]
+    subprocess.run(check_git, check=True, timeout=60)
+    stubs = plant_stand_in(top)
+    before = files(top)
+    result = run(top, stubs + ":/usr/bin:/bin")
+    assert result.returncode == 1, (result.returncode, result.stdout)
+    assert result.stdout == \
+        "private-trace: ERROR reason=root-not-ignored\n", result.stdout
+    assert result.stderr == "", result.stderr
+    assert files(top) == before, sorted(files(top) - before)
+    write(os.path.join(top, ".gitignore"), b"/local/\n")
+    result = run(top, stubs + ":/usr/bin:/bin")
+    assert result.returncode == 0, (result.returncode, result.stdout)
+
+
 def main():
-    for check in (check_no_files, check_stand_in):
+    for check in (check_no_files, check_stand_in, check_tracked_root):
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top))
     print("private trace ok")

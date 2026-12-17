@@ -4,7 +4,8 @@
 Traces the owner's firmware and cartridge under MAME and prints names and
 counts only. DIR is the repository's .local directory by default. Inputs are
 read from DIR/owner and every file written lands under DIR/trace; traces are
-firmware-derived and stay there.
+firmware-derived and stay there. Inside a Git work tree, DIR/trace must be
+ignored.
 
 Exit status: 0 summary, 1 ERROR, 2 usage, 3 OUTSTANDING.
 """
@@ -92,6 +93,24 @@ def find_inputs(owner):
            for path, size in sizes + [(cart, CART_SIZE)]):
         raise Stop("OUTSTANDING", "wrong-size")
     return paths, cart
+
+
+def check_ignored(trace):
+    """Refuses a trace directory that Git would offer to commit."""
+    real = os.path.realpath(trace)
+    top = os.path.dirname(real)
+    while not os.path.exists(os.path.join(top, ".git")):
+        if os.path.dirname(top) == top:
+            return
+        top = os.path.dirname(top)
+    environment = {name: value for name, value in os.environ.items()
+                   if not name.startswith("GIT_")}
+    result = subprocess.run(
+        ["git", "-C", top, "check-ignore", "-q", "--", real + os.sep],
+        env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL)
+    if result.returncode != 0:
+        raise Stop("ERROR", "root-not-ignored")
 
 
 def fresh_work(trace):
@@ -232,7 +251,9 @@ def run(root):
     if mame is None:
         raise Stop("OUTSTANDING", "no-emulator")
     mame = os.path.abspath(mame)
-    work = fresh_work(os.path.join(root, "trace"))
+    trace = os.path.join(root, "trace")
+    check_ignored(trace)
+    work = fresh_work(trace)
     roms = os.path.join(root, "owner", "roms")
     firmware = verify(mame, work, roms)
 
