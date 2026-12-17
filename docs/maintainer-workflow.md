@@ -92,13 +92,22 @@ writes nothing under the root. What it assumes is in
 
 | Last line | Meaning | Exit |
 | --- | --- | --- |
-| `PASS` | the cartridge was entered, vblank interrupts kept arriving and no sound command stalled | 0 |
+| `PASS` | the cartridge was entered, vblank interrupts kept arriving, no sound command was left unfinished without new bytes and no unanswered poll of INT1 was seen waiting (see below) | 0 |
 | `SKIPPED reason=` | `no-files` or `cartridge-count`: nothing was run | 0 |
-| `FAIL reason=` | `wrong-size`, `guest-stop`, `not-entered`, `no-vblank`, `vblank-stopped` or `sound-stalled` | 1 |
+| `FAIL reason=` | `wrong-size`, `guest-stop`, `not-entered`, `no-vblank`, `vblank-stopped`, `sound-stalled` or `sound-wait` | 1 |
 | `ERROR reason=` | `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
 
 SKIPPED is not a pass. A PASS says that the guest kept running, not that the
-picture or the sound is right.
+picture or the sound is right, and not that it is free of every wait for sound.
+
+The last 60 frames are watched for `SKIT F1` and `SKNIT F1` finding no request
+(`polls_last`). With no acknowledge pending at the end, the run is `sound-wait`
+if there was such a poll and no acknowledge arrived in those frames, or if 256
+or more of them in a row ended the run. So a guest that only looks at INT1 now
+and then while no sound plays also fails. A wait on a flag that an INT1
+interrupt handler sets, or in HLT for that interrupt, is **not detected**, and
+neither is a wait that begins too late to reach 256 polls after acknowledges in
+the same frames.
 
 ## GCC gate
 

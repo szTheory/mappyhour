@@ -28,6 +28,75 @@ NO_VBLANK = b"H" + b"\x48\x24" + b"\x00\x00\x00" + SPIN
 # 'H', HLT until one vblank interrupt, then DI: they stop arriving.
 VBLANK_STOPS = b"H" + b"\x01" + b"\x48\x24" + b"\x00\x00" + SPIN
 
+SKIT_F1 = b"\x48\x02"
+SKNIT_F1 = b"\x48\x12"
+HLT = b"\x01"
+ILLEGAL_BYTE = b"\x06"
+SOUND = b"\x24\x00\x36"  # LXI D,3600h
+TONE = (0x02, 0x00, 0x17, 0x10)
+
+
+def jmp(offset):
+    """JMP to this offset in the cartridge."""
+    return b"\x54" + (0x8000 + offset).to_bytes(2, "little")
+
+
+def send(byte):
+    return bytes((0x4a, byte))  # MVIX D,byte
+
+
+def wait(code):
+    """code and then a poll of INT1 until it has been requested."""
+    return code + SKIT_F1 + jmp(len(code))
+
+
+def wait_inverse(code):
+    """The same wait written with SKNIT."""
+    loop = len(code)
+    return code + SKNIT_F1 + jmp(loop + 8) + jmp(loop)
+
+
+def waits_forever(byte, waiting=wait):
+    """'H', the acknowledge of the sound reset, one byte that ends with no
+    acknowledge, and a wait for one."""
+    return waiting(wait(b"H") + SOUND + send(byte))
+
+
+def stalls_late():
+    """As above, but over 500 frames pass before the first byte, so that the
+    last frames hold acknowledges too: of a tone command, whose last byte is
+    then waited for."""
+    code = wait(b"H") + b"\x6a\x04" + b"\x6b\x69"  # MVI B,4; MVI C,105
+    loop = len(code)
+    code += HLT + b"\x53" + jmp(loop) + b"\x52" + jmp(loop) + SOUND
+    for byte in TONE:
+        code = wait(code + send(byte))
+    return code
+
+
+def busy():
+    """A tone command after each vblank interrupt, waited for byte by byte."""
+    code = wait(b"H")
+    loop = len(code)
+    code += HLT + SOUND
+    for byte in TONE[:-1]:
+        code = wait(code + send(byte))
+    return code + send(TONE[-1]) + jmp(loop)
+
+
+def looks_once(turns):
+    """'H', a tone's first byte and, after turns of a delay loop, one look for
+    its acknowledge: in time it goes on, else it stops the guest."""
+    code = wait(b"H") + SOUND + send(TONE[0]) + bytes((0x6b, turns))
+    loop = len(code)
+    code += b"\x53" + jmp(loop) + SKIT_F1
+    bad = len(code) + 6  # the illegal byte, after two jumps
+    code += jmp(bad) + jmp(bad + 1) + ILLEGAL_BYTE
+    for byte in TONE[1:-1]:
+        code = wait(code + send(byte))
+    code += send(TONE[-1])
+    return code + jmp(len(code))
+
 
 def write(path, content):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -163,6 +232,34 @@ def check_fail(top, firmware, cart):
             assert stops == [], lines
 
 
+def check_sound_wait(top, firmware, cart):
+    """A guest that polls INT1 and gets no answer must not pass."""
+    cases = (("silence", waits_forever(0x00)),
+             ("unknown", waits_forever(0x7f)),
+             ("inverse", waits_forever(0x00, wait_inverse)),
+             ("late", stalls_late()))
+    for name, patched in cases:
+        lines = failing(os.path.join(top, name), firmware, patched,
+                        "sound-wait", "entered")
+        for values in results(lines).values():
+            assert values["result"] == "FAIL", (name, values)
+            assert values["reason"] == "sound-wait", (name, values)
+            assert int(values["polls_last"]) > 0, (name, values)
+            # The late one is told by its unanswered polls alone.
+            assert (int(values["acks_last"]) > 0) == (name == "late"), \
+                (name, values)
+
+
+def check_answered_polls(top, firmware, cart):
+    """Waits in the last frames that are answered pass."""
+    plant(top, firmware=firmware, cart=busy().ljust(8192, b"\x00"))
+    lines = run(top, 0)
+    for values in results(lines).values():
+        assert values["result"] == "PASS", values
+        assert int(values["acks_last"]) > 100, values
+        assert int(values["polls_last"]) > 256, values
+
+
 def check_build_failure(top, firmware, cart):
     """A runner that cannot run is neither a pass nor a fail."""
     plant(top, firmware=firmware, cart=cart)
@@ -175,6 +272,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         firmware, cart = stand_ins(work)
     for check in (check_skipped, check_wrong_size, check_pass, check_fail,
+                  check_sound_wait, check_answered_polls,
                   check_build_failure):
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), firmware, cart)

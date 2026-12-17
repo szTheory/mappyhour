@@ -12,7 +12,10 @@
 enum {
     FRAMES = 600,
     LAST_FRAMES = 60, /* the window the verdict looks at */
-    VERDICT_LATENCY = 170
+    VERDICT_LATENCY = 170,
+    /* Unanswered polls of INT1 in a row that no once-a-frame look reaches in
+     * the window. */
+    SPIN_POLLS = 256
 };
 
 /* What one run showed. */
@@ -23,6 +26,8 @@ typedef struct {
     uint64_t window_bytes; /* sound bytes and acknowledges then */
     uint64_t window_acks;
     uint64_t distinct; /* addresses executed in the last frames */
+    uint64_t polls;    /* polls of INT1 there that found no request */
+    uint64_t streak;   /* and how many of those ended the run */
 } Boot;
 
 static int running(const MappyMachine *machine)
@@ -42,6 +47,42 @@ static const Checkpoint checkpoints[] = {
 
 enum { CHECKPOINTS = sizeof(checkpoints) / sizeof(checkpoints[0]) };
 
+/* The byte the CPU would fetch at this address, or 0 where the retail board
+ * has none. */
+static uint8_t byte_at(const MappyMachine *machine, uint16_t address)
+{
+    if (address < MAPPY_FIRMWARE_SIZE)
+        return machine->firmware[address];
+    if (address >= MAPPY_RAM_BASE)
+        return machine->ram[address - MAPPY_RAM_BASE];
+    if (address >= MAPPY_CART_BASE)
+        return machine->cart[address & (MAPPY_CART_SIZE - 1)];
+    if (address >= MAPPY_VIDEO_BASE &&
+        address < MAPPY_VIDEO_BASE + MAPPY_VIDEO_SIZE)
+        return machine->video[address - MAPPY_VIDEO_BASE];
+    return 0;
+}
+
+/* Count the step just made from before if it executed SKIT F1 or SKNIT F1
+ * (48 02 and 48 12), from what the instruction did. */
+static void watch_poll(const MappyMachine *machine, const MappyCpu *before,
+                       Boot *boot)
+{
+    uint16_t pc = before->pc;
+    uint8_t second = byte_at(machine, (uint16_t)(pc + 1));
+    if (before->halted || (before->psw & MAPPY_PSW_SK) != 0 ||
+        machine->cpu.pc != (uint16_t)(pc + 2) ||
+        byte_at(machine, pc) != 0x48 || (second != 0x02 && second != 0x12))
+        return;
+    int skipped = (machine->cpu.psw & MAPPY_PSW_SK) != 0;
+    if (skipped == (second == 0x02)) { /* the request was set */
+        boot->streak = 0;
+    } else {
+        ++boot->polls;
+        ++boot->streak;
+    }
+}
+
 static uint64_t frame_states(uint64_t frames)
 {
     return frames * MAPPY_STATE_HZ * MAPPY_FRAME_RATE_DENOMINATOR /
@@ -50,21 +91,23 @@ static uint64_t frame_states(uint64_t frames)
 
 /* One instruction at a time until the next does not fit before end or the
  * guest stops, latching the checkpoints. seen, if not NULL, marks each
- * address the CPU was at. */
+ * address the CPU was at, and polls of INT1 are then counted. */
 static void step_to(MappyMachine *machine, uint64_t end, Boot *boot,
                     uint8_t *seen)
 {
     while (boot->result.run.reason == MAPPY_STOP_BUDGET &&
            machine->cycles < end) {
         uint64_t before = machine->cycles;
-        uint16_t pc = machine->cpu.pc;
-        int halted = machine->cpu.halted;
+        MappyCpu cpu = machine->cpu;
         boot->result.run = checkpoint_step(machine, end - before);
         if (machine->cycles == before)
             return;
-        if (seen && !halted && !seen[pc]) {
-            seen[pc] = 1;
-            ++boot->distinct;
+        if (seen) {
+            if (!cpu.halted && !seen[cpu.pc]) {
+                seen[cpu.pc] = 1;
+                ++boot->distinct;
+            }
+            watch_poll(machine, &cpu, boot);
         }
         while (boot->result.reached < CHECKPOINTS &&
                checkpoints[boot->result.reached].reached(machine)) {
@@ -109,6 +152,13 @@ static const char *failure(const MappyMachine *machine, const Boot *boot)
     if (mappy_ack_unfinished(&machine->ack) &&
         machine->counters.sound_bytes == boot->window_bytes)
         return "sound-stalled";
+    /* A wait after a command that the stand-in takes as complete: no
+     * acknowledge is coming. */
+    if (!machine->ack.pending &&
+        ((boot->polls > 0 &&
+          machine->counters.sound_acks == boot->window_acks) ||
+         boot->streak >= SPIN_POLLS))
+        return "sound-wait";
     return "none";
 }
 
@@ -151,6 +201,7 @@ static void report(const MappyMachine *machine, const Boot *boot,
         {"sound_unknown", c->sound_unknown},
         {"sound_acks", c->sound_acks},
         {"acks_last", c->sound_acks - boot->window_acks},
+        {"polls_last", boot->polls},
         {"distinct_last", boot->distinct}
     };
     (void)printf("private-boot: latency=%" PRIu64 " result=%s reason=%s",
