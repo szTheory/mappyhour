@@ -24,6 +24,14 @@ MUTANTS = [
      ",\n    {0x00, 0x00, 0x00, 1, MAPPY_OP_NOP, MAPPY_ARG_NONE, 1, 4, S, D}"
      "\n};\n#undef S",
      "untested row"),
+    ("half carry ignores the carry in", "src/cpu.c",
+     "(a & 15u) + (b & 15u) + carry > 15u",
+     "(a & 15u) + (b & 15u) > 15u",
+     "Assertion"),
+    ("skip length off by one", "src/cpu.c",
+     "next.pc = (uint16_t)(cpu->pc + step->length);",
+     "next.pc = (uint16_t)(cpu->pc + step->length - skipped);",
+     "Assertion"),
 ]
 
 

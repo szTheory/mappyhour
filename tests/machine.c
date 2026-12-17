@@ -343,6 +343,19 @@ static void check_skip_budget(void)
     }
 }
 
+/* A read-modify-write of port A starts from its output latch, not from
+ * another port's pins. */
+static void check_port_a_read(void)
+{
+    static const uint8_t code[] = {0x64, 0x98, 0x00}; /* ORI PA,00h */
+    MappyMachine machine = {0};
+    load_program(&machine, code, sizeof(code));
+    machine.cpu.pa = 0xfb;
+    MappyRun run = mappy_run(&machine, 17);
+    assert(run.reason == MAPPY_STOP_BUDGET && run.cycles == 17);
+    assert(machine.cpu.pa == 0xfb);
+}
+
 static void check_mvi_a_chain(void)
 {
     static const uint8_t code[] = {
@@ -868,6 +881,7 @@ int main(void)
     check_varied_content();
     check_skip_compares();
     check_skip_budget();
+    check_port_a_read();
     check_mvi_a_chain();
     check_prefix_and_read_faults();
     check_key_matrix();
