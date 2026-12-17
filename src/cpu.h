@@ -41,10 +41,23 @@ enum {
     MAPPY_IRQ_INTS = 0x10
 };
 
+/* MK bit 20h is no source: set, INT2 latches a rising edge, else a falling one.
+ * Its position is MAME's. */
+enum { MAPPY_MK_ES = 0x20 };
+
+/* The interrupt input pins, numbered as their source bits. */
+typedef enum {
+    MAPPY_LINE_INT0 = MAPPY_IRQ_INT0,
+    MAPPY_LINE_INT1 = MAPPY_IRQ_INT1,
+    MAPPY_LINE_INT2 = MAPPY_IRQ_INT2,
+    MAPPY_LINE_INTS = MAPPY_IRQ_INTS
+} MappyCpuLine;
+
 /* Costs that no source gives. All are graded assumed. */
 enum {
     MAPPY_TIMER_PRESCALE_STATES = 8, /* one timer count */
-    MAPPY_IRQ_STATES = 19            /* interrupt entry, as SOFTI takes */
+    MAPPY_IRQ_STATES = 19,           /* interrupt entry, as SOFTI takes */
+    MAPPY_HALT_IDLE_STATES = 4       /* one step of a halted CPU */
 };
 
 /* The whole CPU state. It holds no pointers, so a copy is independent. */
@@ -70,6 +83,8 @@ typedef struct {
     uint8_t prescaler; /* states toward the next count */
     uint8_t timer_running;
     uint8_t timer_ff; /* set by STM, reset when the counter borrows */
+    uint8_t lines;    /* interrupt pin levels, as MappyCpuLine bits */
+    uint8_t halted;   /* HLT ran and nothing has released it */
 } MappyCpu;
 
 typedef enum {
@@ -120,10 +135,11 @@ typedef struct {
                       uint16_t address, uint8_t *value);
 } MappyBus;
 
-/* What one step does. Halt idle is not modelled yet. */
+/* What one step does. */
 typedef enum {
     MAPPY_CPU_STEP_INSTRUCTION,
-    MAPPY_CPU_STEP_INTERRUPT /* take the highest pending source */
+    MAPPY_CPU_STEP_INTERRUPT, /* take the highest pending source */
+    MAPPY_CPU_STEP_IDLE       /* halted: only time passes */
 } MappyCpuStepKind;
 
 enum { MAPPY_CPU_MAX_LENGTH = 4 };
@@ -139,24 +155,31 @@ typedef struct {
 } MappyCpuStep;
 
 /* cpu must be non-null. Both register sets, flags, PC, SP, TM0, TM1 and the
- * port B and C latches become zero, interrupts are disabled with no request, and
- * the timer is stopped at FFFh. MK, MB and MC become FFh: every interrupt masked
+ * port B and C latches become zero, interrupts are disabled with no request and
+ * every pin low, the CPU is not halted and the timer is stopped at FFFh. MK, MB and MC become FFh: every interrupt masked
  * and the ports inputs, which is assumed. The port A latch becomes FFh,
  * a MappyHour choice: no key column selected. */
 void mappy_cpu_reset(MappyCpu *cpu);
 
+/* Set the level of an interrupt pin: nonzero is high. cpu must be non-null and
+ * line one of MappyCpuLine. F0 follows INT0. INT1 and INTS request on a rising
+ * edge, INT2 on the edge MAPPY_MK_ES selects at that moment. A request latches
+ * whether or not it is masked. The INTS edge is assumed. */
+void mappy_cpu_set_line(MappyCpu *cpu, MappyCpuLine line, int level);
+
 /* Choose the next step from the state alone: interrupt entry if one is
- * enabled, pending and unmasked, else the instruction at PC. cpu, bus,
- * bus->read and step must be non-null. Changes only *step, which is filled as
- * far as decoding got. An interrupt entry is MAPPY_CPU_OK and fetches nothing,
- * so it has no bytes. For an instruction:
+ * enabled, pending and unmasked, else an idle step if the CPU is halted with no
+ * unmasked request, else the instruction at PC, which releases a halt. cpu,
+ * bus, bus->read and step must be non-null. Changes only *step, which is filled
+ * as far as decoding got. Entry and idle steps are MAPPY_CPU_OK and fetch
+ * nothing, so they have no bytes. For an instruction:
  * MAPPY_CPU_OK         every field but address
  * MAPPY_CPU_ILLEGAL    no table row has this encoding; address is PC
  * MAPPY_CPU_FETCH      address is the first unmapped byte
  * On a failure, states is what the caller's budget must cover before the
  * failure counts: the row's cost if the row is known, the cheapest row of a
  * known prefix page, otherwise zero. With a skip pending, states is the skip
- * cost instead. */
+ * cost instead, except for SOFTI, which is never skipped. */
 MappyCpuStatus mappy_cpu_decode(const MappyCpu *cpu, const MappyBus *bus,
                                 MappyCpuStep *step);
 

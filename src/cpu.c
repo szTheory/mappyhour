@@ -2,13 +2,11 @@
 /* uPD7801 decode and execute over the rows of cpu_table.h.
  *
  * Modelled: the listed instructions, the skip flag, the two string effects,
- * each instruction's state count, interrupt entry and return and the timer. A
- * skipped instruction is read whole and costs its fetch only.
+ * each instruction's state count, interrupt entry and return, SOFTI, the timer
+ * and halt. A skipped instruction is read whole and costs its fetch only.
  *
  * Interrupts are sampled between steps, from the state alone, so any split of a
- * run into budgets gives the same result.
- *
- * Not modelled: halt. */
+ * run into budgets gives the same result. */
 #include "cpu.h"
 #include "cpu_table.h"
 
@@ -154,6 +152,21 @@ static unsigned pending(const MappyCpu *cpu)
     return IRQ_COUNT;
 }
 
+void mappy_cpu_set_line(MappyCpu *cpu, MappyCpuLine line, int level)
+{
+    uint8_t source = (uint8_t)line;
+    int was = (cpu->lines & source) != 0;
+    int high = level != 0;
+    int rising = line != MAPPY_LINE_INT2 || (cpu->mk & MAPPY_MK_ES) != 0;
+
+    cpu->lines = (uint8_t)(high ? cpu->lines | source : cpu->lines & ~source);
+    if (line == MAPPY_LINE_INT0) /* a level */
+        cpu->requests = (uint8_t)(high ? cpu->requests | source
+                                       : cpu->requests & ~source);
+    else if (was != high && high == rising)
+        cpu->requests |= source;
+}
+
 static int is_prefix(uint8_t byte)
 {
     for (unsigned i = 0; i < MAPPY_CPU_ROW_COUNT; ++i) {
@@ -199,9 +212,15 @@ MappyCpuStatus mappy_cpu_decode(const MappyCpu *cpu, const MappyBus *bus,
                                 MappyCpuStep *step)
 {
     memset(step, 0, sizeof(*step));
-    if (cpu->iff && !cpu->ei_delay && pending(cpu) < IRQ_COUNT) {
+    unsigned source = pending(cpu);
+    if (cpu->iff && !cpu->ei_delay && source < IRQ_COUNT) {
         step->kind = MAPPY_CPU_STEP_INTERRUPT;
         step->states = MAPPY_IRQ_STATES;
+        return MAPPY_CPU_OK;
+    }
+    if (cpu->halted && source == IRQ_COUNT) {
+        step->kind = MAPPY_CPU_STEP_IDLE;
+        step->states = MAPPY_HALT_IDLE_STATES;
         return MAPPY_CPU_OK;
     }
     step->kind = MAPPY_CPU_STEP_INSTRUCTION;
@@ -231,7 +250,8 @@ MappyCpuStatus mappy_cpu_decode(const MappyCpu *cpu, const MappyBus *bus,
     }
     const MappyCpuRow *row = &mappy_cpu_rows[step->row];
     step->length = row->length;
-    step->states = skipped ? skip_states(fetched, row->length) : row->states;
+    step->states = skipped && row->mnemonic != MAPPY_OP_SOFTI ?
+        skip_states(fetched, row->length) : row->states;
     for (unsigned i = fetched; i < row->length; ++i) {
         if (!fetch(bus, step, cpu->pc, i))
             return MAPPY_CPU_FETCH;
@@ -288,6 +308,16 @@ static void alu_into(MappyCpu *cpu, unsigned k, uint8_t *destination,
         *destination = result;
 }
 
+/* A port at its pins. With MC bit 4 clear, port C bit 4 is the timer F/F. */
+static uint8_t read_pins(const MappyCpu *cpu, const MappyBus *bus,
+                         MappyCpuPort port, uint8_t latch)
+{
+    uint8_t value = bus->port_in(bus->context, port, latch);
+    if (port == MAPPY_PORT_C && (cpu->mc & 0x10u) == 0)
+        value = (uint8_t)((value & ~0x10u) | (cpu->timer_ff ? 0x10u : 0u));
+    return value;
+}
+
 /* opI sr2,byte: the ports are read at their pins, MK from the CPU. */
 static void alu_special(MappyCpu *cpu, const MappyBus *bus, unsigned k,
                         unsigned sr, uint8_t source)
@@ -297,8 +327,8 @@ static void alu_special(MappyCpu *cpu, const MappyBus *bus, unsigned k,
     uint8_t *latches[] = {&cpu->pa, &cpu->pb, &cpu->pc_latch, &cpu->mk};
     uint8_t value = cpu->mk;
     if (sr < 3)
-        value = bus->port_in(bus->context, ports[sr],
-                             sr == 2 ? cpu->pc_latch : cpu->pa);
+        value = read_pins(cpu, bus, ports[sr],
+                          sr == 2 ? cpu->pc_latch : cpu->pa);
     uint8_t result = alu(k, value, source, &cpu->psw);
     if (alu_stores(k))
         *latches[sr] = result;
@@ -597,15 +627,14 @@ static uint8_t read_port(const MappyCpu *cpu, const MappyBus *bus,
                          uint8_t second)
 {
     switch (second & 3u) {
-    case 0: return bus->port_in(bus->context, MAPPY_PORT_A, cpu->pa);
-    case 1: return bus->port_in(bus->context, MAPPY_PORT_B, cpu->pa);
-    case 2: return bus->port_in(bus->context, MAPPY_PORT_C, cpu->pc_latch);
+    case 0: return read_pins(cpu, bus, MAPPY_PORT_A, cpu->pa);
+    case 1: return read_pins(cpu, bus, MAPPY_PORT_B, cpu->pa);
+    case 2: return read_pins(cpu, bus, MAPPY_PORT_C, cpu->pc_latch);
     default: return cpu->mk;
     }
 }
 
-/* 4D C0 to C7: PA PB PC MK MB MC TM0 TM1. Only the port A latch and MK are
- * used by anything so far. */
+/* 4D C0 to C7: PA PB PC MK MB MC TM0 TM1. MB is stored only. */
 static void write_port(MappyCpu *cpu, uint8_t second)
 {
     uint8_t *latches[] = {&cpu->pa, &cpu->pb, &cpu->pc_latch, &cpu->mk,
@@ -671,9 +700,22 @@ static void enter_interrupt(MappyCpu *cpu, Writes *writes)
     unsigned source = pending(cpu);
     push_state(cpu, writes, cpu->psw);
     cpu->iff = 0;
+    cpu->halted = 0;
     cpu->psw &= (uint8_t)~(MAPPY_PSW_SK | MAPPY_PSW_L1 | MAPPY_PSW_L0);
-    cpu->requests &= (uint8_t)~(1u << source);
+    if (1u << source != MAPPY_IRQ_INT0) /* F0 follows its pin */
+        cpu->requests &= (uint8_t)~(1u << source);
     cpu->pc = source == 0 ? 0x0004 : (uint16_t)(0x0008u << (source - 1));
+}
+
+/* 48 00 to 04 and 10 to 14: SKIT skips on a set request flag, SKNIT on a
+ * clear one. Both leave it clear, except F0, which follows its pin. */
+static void skip_on_request(MappyCpu *cpu, uint8_t opcode, int negated)
+{
+    uint8_t source = (uint8_t)(1u << (opcode & 7u));
+    if (((cpu->requests & source) != 0) != negated)
+        cpu->psw |= MAPPY_PSW_SK;
+    if (source != MAPPY_IRQ_INT0)
+        cpu->requests &= (uint8_t)~source;
 }
 
 /* The effects on a working copy of the state. Writes are only queued. */
@@ -708,6 +750,19 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
         break;
     case MAPPY_OP_RETI:
         return interrupt_return(cpu, bus, step);
+    case MAPPY_OP_SOFTI: /* as entry, but it leaves IFF and the requests */
+        push_state(cpu, writes, cpu->psw);
+        cpu->psw &= (uint8_t)~(MAPPY_PSW_SK | MAPPY_PSW_L1 | MAPPY_PSW_L0);
+        cpu->pc = 0x0060;
+        break;
+    case MAPPY_OP_HLT:
+        cpu->halted = 1;
+        break;
+    case MAPPY_OP_SKIT:
+    case MAPPY_OP_SKNIT:
+        skip_on_request(cpu, opcode,
+                        mappy_cpu_rows[step->row].mnemonic == MAPPY_OP_SKNIT);
+        break;
     case MAPPY_OP_LXI: /* LXI H is in the string of MVI L */
         if (opcode == 0x34) {
             if ((cpu->psw & MAPPY_PSW_L0) == 0)
@@ -882,13 +937,16 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
 static MappyCpuStatus instruction(MappyCpu *next, const MappyBus *bus,
                                   MappyCpuStep *step, Writes *writes)
 {
-    int skipped = (next->psw & MAPPY_PSW_SK) != 0;
+    /* SOFTI runs with a skip pending, and keeps it for its handler's return. */
+    int softi = mappy_cpu_rows[step->row].mnemonic == MAPPY_OP_SOFTI;
+    int skipped = !softi && (next->psw & MAPPY_PSW_SK) != 0;
 
     next->pc = (uint16_t)(next->pc + step->length);
     unsigned ended = (MAPPY_PSW_L1 | MAPPY_PSW_L0) &
                      ~(unsigned)string_flags_kept(step->opcode);
-    next->psw &= (uint8_t)~(MAPPY_PSW_SK | ended);
+    next->psw &= (uint8_t)~((softi ? 0u : (unsigned)MAPPY_PSW_SK) | ended);
     next->ei_delay = 0;
+    next->halted = 0;
 
     /* A skipped instruction is consumed whole and has no other effect. */
     return skipped ? MAPPY_CPU_OK : run(next, bus, step, writes);
@@ -903,7 +961,7 @@ MappyCpuStatus mappy_cpu_execute(MappyCpu *cpu, const MappyBus *bus,
 
     if (step->kind == MAPPY_CPU_STEP_INTERRUPT) {
         enter_interrupt(&next, &writes);
-    } else {
+    } else if (step->kind == MAPPY_CPU_STEP_INSTRUCTION) {
         MappyCpuStatus status = instruction(&next, bus, step, &writes);
         if (status != MAPPY_CPU_OK)
             return status;

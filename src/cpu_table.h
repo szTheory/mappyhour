@@ -71,7 +71,11 @@ typedef enum {
     MAPPY_OP_STM,
     MAPPY_OP_RETI,
     MAPPY_OP_EI,
-    MAPPY_OP_DI
+    MAPPY_OP_DI,
+    MAPPY_OP_HLT,
+    MAPPY_OP_SOFTI,
+    MAPPY_OP_SKIT,
+    MAPPY_OP_SKNIT
 } MappyCpuMnemonic;
 
 typedef enum {
@@ -100,7 +104,8 @@ typedef enum {
     MAPPY_ARG_BIT_WA,   /* a bit of a working register */
     MAPPY_ARG_EXTERNAL, /* B and a byte as an external bus address */
     MAPPY_ARG_A_S,      /* A, serial register */
-    MAPPY_ARG_S_A       /* serial register, A */
+    MAPPY_ARG_S_A,      /* serial register, A */
+    MAPPY_ARG_IRF       /* an interrupt request flag */
 } MappyCpuOperand;
 
 typedef enum {
@@ -170,7 +175,12 @@ static const MappyCpuRow mappy_cpu_rows[] = {
     {0x00, 0x80, 0xbf, 1, MAPPY_OP_CALT, MAPPY_ARG_NONE, 1, 19, S, D},
     {0x00, 0x08, 0x08, 1, MAPPY_OP_RET, MAPPY_ARG_NONE, 1, 11, S, D},
     {0x00, 0x18, 0x18, 1, MAPPY_OP_RETS, MAPPY_ARG_NONE, 1, 11, S, D},
-    /* Timer and interrupts */
+    /* Halt, timer and interrupts */
+    {0x00, 0x01, 0x01, 1, MAPPY_OP_HLT, MAPPY_ARG_NONE, 1, 6, E, D},
+    {0x00, 0x72, 0x72, 1, MAPPY_OP_SOFTI, MAPPY_ARG_NONE, 1, 19, E, D},
+    {0x48, 0x00, 0x04, 1, MAPPY_OP_SKIT, MAPPY_ARG_IRF, 2, 8, E, D},
+    {0x48, 0x10, 0x12, 1, MAPPY_OP_SKNIT, MAPPY_ARG_IRF, 2, 8, S, D},
+    {0x48, 0x13, 0x14, 1, MAPPY_OP_SKNIT, MAPPY_ARG_IRF, 2, 8, E, D},
     {0x00, 0x19, 0x19, 1, MAPPY_OP_STM, MAPPY_ARG_NONE, 1, 4, S, D},
     {0x00, 0x62, 0x62, 1, MAPPY_OP_RETI, MAPPY_ARG_NONE, 1, 15, S, D},
     {0x48, 0x20, 0x20, 1, MAPPY_OP_EI, MAPPY_ARG_NONE, 2, 8, S, D},

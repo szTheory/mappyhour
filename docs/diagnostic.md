@@ -7,9 +7,9 @@ costs in states of two crystal periods: 2,000,000 states per second
 pp. 4-11 and 4-13). Every cycle count here is a state count. A successful load
 copies the 8 KiB cartridge payload, clears video RAM, internal RAM and the CPU
 registers, and resets the cycle counter. The preview runs a small uPD7801G
-instruction subset. Stock firmware startup, interrupts, and addresses outside
-the implemented cartridge, video, internal RAM, sound and port accesses remain
-outside this mode.
+instruction subset. Stock firmware startup, interrupt wiring, and addresses
+outside the implemented cartridge, video, internal RAM, sound and port accesses
+remain outside this mode.
 
 The guest loads DE with `0x2000`, loads A with `0x5a`, and stores A to the first
 mapped video RAM byte. The store completes at cycle 24 and the guest then loops.
@@ -17,7 +17,8 @@ The negative program follows the same path with `0x59`. The diagnostic runner
 evaluates the byte after a budget of 64 cycles. A guest fault reports its
 instruction PC, opcode, address and elapsed cycles. A prefixed opcode shows
 both bytes, or the prefix alone if the second cannot be fetched. If the opcode
-fetch itself failed, the opcode field is zero. Refusals and guest stops use path-free output.
+fetch itself failed, or an interrupt entry could not push, the opcode field is
+zero. Refusals and guest stops use path-free output.
 
 ## Interactive diagnostic
 
@@ -84,17 +85,18 @@ pad buttons and keyboard keys to them.
 
 ## Instructions
 
-These are the instructions the diagnostic is built from. The core also runs the
-arithmetic, logic, compare, test, 8-bit increment and decrement, decimal
-adjust, rotate and shift instructions. Any opcode the core does not implement, including any
-other second byte after `4C` or `4D`, is a guest fault. IN and OUT (`4C 00` to
+These are the instructions the diagnostic is built from. The core runs the
+rest of the uPD7801 set too, including HLT and the interrupt and timer
+instructions. An illegal encoding, `06`, `40`, `50` or an unused second byte
+after a prefix, is a guest fault. IN and OUT (`4C 00` to
 `4C BF`, `4D 00` to `4D BF`) reach the external bus, and SIO, MOV A,S, MOV S,A,
 PEN and PEX the serial interface and port E. None of these is implemented: they
 stop the guest with the reason `peripheral` and change nothing.
 
 MOV stores PA, PB, PC, MK, MB, MC, TM0 and TM1. MOV A reads PA, PB, PC or MK
-back: the port A latch, the keyboard rows, the pause bit or the mask. MB, MC,
-TM0 and TM1 have no effect yet, and PER does nothing, which is assumed.
+back: the port A latch, the keyboard rows, the pause bit or the mask. TM1:TM0 is
+the timer period, and with MC bit 4 clear, port C bit 4 reads the timer output.
+MB has no effect, and PER does nothing, which is assumed.
 
 | Bytes | Instruction | States | Effect |
 | --- | --- | --- | --- |
@@ -129,7 +131,10 @@ marks only the clock as verified. That is about 33,376.31 states. The machine
 carries the fraction from frame to frame, runs only whole instructions that fit
 and yields 801 or 802 samples per frame. No wall time is read.
 
-Interrupts and vertical blanking are not modelled. The guest runs freely, and
+The CPU takes its interrupts and runs its timer, but the machine drives no
+interrupt pin, and vertical blanking is not modelled. No firmware is mapped at
+the interrupt vectors, so a guest that takes an interrupt stops with `fetch` at
+its vector. The guest runs freely, and
 the picture is a snapshot of video memory at the end of the frame, not a raster.
 
 ## Video
