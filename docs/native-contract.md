@@ -62,8 +62,9 @@ cannot supply one from outside the library.
 ## Consequence
 
 The authored route cannot run through libfuturo at this revision. No native
-qualification is claimed. The libretro evidence planned for Phase 3 stands on
-its own.
+qualification is claimed. The libretro evidence is recorded under
+[Qualification](libretro.md#qualification) in the adapter notes; it is not
+native qualification.
 
 ## Fit notes: read from the header and contract document, not exercised
 
