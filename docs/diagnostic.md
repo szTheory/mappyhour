@@ -87,7 +87,9 @@ pad buttons and keyboard keys to them.
 These are the instructions the diagnostic is built from. The core also runs the
 arithmetic, logic, compare, test, 8-bit increment and decrement, decimal
 adjust, rotate and shift instructions. Any opcode the core does not implement, including any
-other second byte after `4C` or `4D`, is a guest fault.
+other second byte after `4C` or `4D`, is a guest fault. IN and OUT (`4C 00` to
+`4C BF`, `4D 00` to `4D BF`) reach the external bus, which is not implemented:
+they stop the guest with the reason `peripheral` and change nothing.
 
 | Bytes | Instruction | States | Effect |
 | --- | --- | --- | --- |

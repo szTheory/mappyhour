@@ -550,6 +550,21 @@ static void exchange(MappyCpu *cpu, unsigned first, unsigned last)
     }
 }
 
+/* An access only the bus can serve. It is the instruction's only effect outside
+ * the state, so a refusal leaves everything as it was. */
+static MappyCpuStatus peripheral(MappyCpu *cpu, const MappyBus *bus,
+                                 MappyCpuStep *step, MappyCpuPeripheral kind,
+                                 uint16_t address)
+{
+    uint8_t value = cpu->reg[MAPPY_REG_A];
+    step->address = address;
+    if (!bus->peripheral(bus->context, kind, address, &value))
+        return MAPPY_CPU_PERIPHERAL;
+    if (kind == MAPPY_PERIPHERAL_IN)
+        cpu->reg[MAPPY_REG_A] = value;
+    return MAPPY_CPU_OK;
+}
+
 /* The effects on a working copy of the state. Writes are only queued. */
 static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
                           MappyCpuStep *step, Writes *writes)
@@ -716,6 +731,13 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
     case MAPPY_OP_MOV_PORT_A:
         cpu->pa = *a;
         break;
+    case MAPPY_OP_IN:
+    case MAPPY_OP_OUT: /* B is the high byte of the address */
+        return peripheral(cpu, bus, step,
+                          mappy_cpu_rows[step->row].mnemonic == MAPPY_OP_IN ?
+                              MAPPY_PERIPHERAL_IN : MAPPY_PERIPHERAL_OUT,
+                          (uint16_t)((uint32_t)cpu->reg[MAPPY_REG_B] << 8 |
+                                     byte));
     }
     return MAPPY_CPU_OK;
 }

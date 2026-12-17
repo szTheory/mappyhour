@@ -59,7 +59,9 @@ typedef enum {
     MAPPY_OP_BIT,
     MAPPY_OP_DIGIT,      /* RLD or RRD */
     MAPPY_OP_BLOCK,
-    MAPPY_OP_TABLE
+    MAPPY_OP_TABLE,
+    MAPPY_OP_IN,
+    MAPPY_OP_OUT
 } MappyCpuMnemonic;
 
 typedef enum {
@@ -85,7 +87,8 @@ typedef enum {
     MAPPY_ARG_RP_MEM,   /* register pair, memory at an immediate address */
     MAPPY_ARG_OFFSET,   /* a distance from PC */
     MAPPY_ARG_FLAG,     /* a PSW flag */
-    MAPPY_ARG_BIT_WA    /* a bit of a working register */
+    MAPPY_ARG_BIT_WA,   /* a bit of a working register */
+    MAPPY_ARG_EXTERNAL  /* B and a byte as an external bus address */
 } MappyCpuOperand;
 
 typedef enum {
@@ -157,6 +160,10 @@ static const MappyCpuRow mappy_cpu_rows[] = {
     {0x00, 0x18, 0x18, 1, MAPPY_OP_RETS, MAPPY_ARG_NONE, 1, 11, S, D},
     /* Bit test */
     {0x00, 0x58, 0x5f, 1, MAPPY_OP_BIT, MAPPY_ARG_BIT_WA, 2, 10, E, D},
+    /* External bus */
+    {0x4c, 0x00, 0xbf, 1, MAPPY_OP_IN, MAPPY_ARG_EXTERNAL, 2, 10, E, D},
+    {0x4d, 0x00, 0xbf, 1, MAPPY_OP_OUT, MAPPY_ARG_EXTERNAL, 2, 10, E, D},
+    /* Ports */
     {0x4c, 0xc1, 0xc2, 1, MAPPY_OP_MOV_A_PORT, MAPPY_ARG_A_PORT, 2, 10, S, D},
     {0x4d, 0xc0, 0xc0, 1, MAPPY_OP_MOV_PORT_A, MAPPY_ARG_PORT_A, 2, 10, S, D},
     /* Rotates and shifts */

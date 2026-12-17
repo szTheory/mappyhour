@@ -60,6 +60,12 @@ typedef enum {
     MAPPY_PORT_C
 } MappyCpuPort;
 
+/* An access outside the core that only the bus can serve. */
+typedef enum {
+    MAPPY_PERIPHERAL_IN,
+    MAPPY_PERIPHERAL_OUT
+} MappyCpuPeripheral;
+
 typedef struct {
     void *context;
     /* Used for fetch and data. Returns zero if the address is unmapped, and
@@ -73,6 +79,11 @@ typedef struct {
     /* Returns the pin value of a port. latch is port C's output latch for
      * port C, and port A's for ports A and B: what B reads depends on it. */
     uint8_t (*port_in)(void *context, MappyCpuPort port, uint8_t latch);
+    /* Serves a peripheral access and returns nonzero, or returns zero and
+     * changes nothing. address is the external bus address of IN and OUT.
+     * value holds A, and IN takes A from it. */
+    int (*peripheral)(void *context, MappyCpuPeripheral kind,
+                      uint16_t address, uint8_t *value);
 } MappyBus;
 
 /* Interrupt entry and halt idle are not modelled yet. */

@@ -174,6 +174,17 @@ static uint8_t bus_port_in(void *context, MappyCpuPort port, uint8_t latch)
                                 : read_port_c(machine);
 }
 
+/* No peripheral outside the ports is implemented, so none reaches the host. */
+static int bus_peripheral(void *context, MappyCpuPeripheral kind,
+                          uint16_t address, uint8_t *value)
+{
+    (void)context;
+    (void)kind;
+    (void)address;
+    (void)value;
+    return 0;
+}
+
 static MappyStop stop_of(MappyCpuStatus status)
 {
     switch (status) {
@@ -183,7 +194,7 @@ static MappyStop stop_of(MappyCpuStatus status)
     case MAPPY_CPU_READ: return MAPPY_STOP_READ;
     case MAPPY_CPU_WRITE: return MAPPY_STOP_WRITE;
     case MAPPY_CPU_SOUND: return MAPPY_STOP_SOUND;
-    case MAPPY_CPU_PERIPHERAL: break; /* no row or bus reports it yet */
+    case MAPPY_CPU_PERIPHERAL: return MAPPY_STOP_PERIPHERAL;
     }
     return MAPPY_STOP_OPCODE;
 }
@@ -193,7 +204,8 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
 {
     Bus context = {.machine = machine, .sink = sink};
     const MappyBus bus = {
-        &context, bus_read, bus_accepts, bus_write, bus_port_in
+        &context, bus_read, bus_accepts, bus_write, bus_port_in,
+        bus_peripheral
     };
 
     while (budget > 0) {

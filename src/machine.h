@@ -76,6 +76,8 @@ typedef enum {
     MAPPY_STOP_CLOCK_LIMIT,
     MAPPY_STOP_READ,
     MAPPY_STOP_SOUND,
+    /* A peripheral the machine does not implement was asked for. */
+    MAPPY_STOP_PERIPHERAL,
     /* A frame request was invalid. Nothing advanced and nothing is retained. */
     MAPPY_STOP_REFUSED
 } MappyStop;
