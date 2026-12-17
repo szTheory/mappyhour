@@ -119,31 +119,49 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 "$task_dir/machine-sanitized"
 "$task_dir/cpu-sanitized"
 
+# Every tracked C file is analyzed. The one exemption needs libfuturo, which
+# the gate does not have.
+analyzed="$CORE_SOURCES src/libretro.c tools/diagnostic.c tools/boot-run.c
+    tests/cpu.c tests/machine.c tests/fixture.c tests/replay.c tests/retail.c
+    tests/speed.c tests/libretro_smoke.c"
+exempt=tools/native-probe/probe.c
+
+# Fails, showing the difference, unless the files given and the exemption are
+# the tracked C files.
+check_analyzed()
+{
+    printf '%s\n' "$@" "$exempt" | LC_ALL=C sort >"$task_dir/listed"
+    git ls-files '*.c' | LC_ALL=C sort >"$task_dir/tracked"
+    diff "$task_dir/tracked" "$task_dir/listed" >&2
+}
+
+check_analyzed $analyzed
+# Planted control: a list short of one file must fail and name it.
+set -- $analyzed
+dropped=$1
+shift
+status=0
+message=$(check_analyzed "$@" 2>&1) || status=$?
+case "$status $message" in
+    "1 "*"< $dropped"*) ;;
+    *)
+        printf 'analyzed list: status %s without %s\n' "$status" "$dropped" >&2
+        exit 1
+        ;;
+esac
+
 case $("${CC:-cc}" --version) in
     *clang*)
         # Without analyzer-werror, clang reports findings and still exits 0.
         cc_strict --analyze -Xanalyzer -analyzer-werror \
-            -Xanalyzer -analyzer-output=text \
-            $CORE_SOURCES src/libretro.c \
-            tools/diagnostic.c tests/cpu.c tests/machine.c tests/fixture.c \
-            tests/replay.c tests/retail.c tests/speed.c \
-            tests/libretro_smoke.c tools/boot-run.c
+            -Xanalyzer -analyzer-output=text $analyzed
         ;;
     *)
-        for source in $CORE_SOURCES; do
-            cc_strict -fanalyzer -c "$source" \
-                -o "$task_dir/$(basename "$source" .c).o"
+        for source in $analyzed; do
+            # Two sources share a base name, so the object keeps the folder.
+            object=$(printf '%s' "${source%.c}" | tr / -)
+            cc_strict -fanalyzer -c "$source" -o "$task_dir/$object.o"
         done
-        cc_strict -fanalyzer -c tools/diagnostic.c -o "$task_dir/diagnostic.o"
-        cc_strict -fanalyzer -c tools/boot-run.c -o "$task_dir/boot-run.o"
-        cc_strict -fanalyzer -c tests/cpu.c -o "$task_dir/cpu-tests.o"
-        cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
-        cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
-        cc_strict -fanalyzer -c tests/replay.c -o "$task_dir/replay.o"
-        cc_strict -fanalyzer -c tests/retail.c -o "$task_dir/retail.o"
-        cc_strict -fanalyzer -c tests/speed.c -o "$task_dir/speed.o"
-        cc_strict -fanalyzer -c src/libretro.c -o "$task_dir/libretro.o"
-        cc_strict -fanalyzer -c tests/libretro_smoke.c -o "$task_dir/smoke.o"
         ;;
 esac
 

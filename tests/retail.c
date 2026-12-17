@@ -6,10 +6,14 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Far more states than the stand-ins need to reach their loop. */
 enum { BOOT_BUDGET = 10000 };
+
+/* The seeded cases, from one fixed seed each. */
+enum { RANDOM_CASES = 256, RANDOM_FRAMES = 4 };
 
 static uint8_t stand_in_firmware[MAPPY_FIRMWARE_SIZE];
 static uint8_t stand_in_cart[MAPPY_CART_SIZE];
@@ -683,6 +687,150 @@ static void check_silent_audio(void)
     assert(retail.video[2] == 0xcc);
 }
 
+static uint32_t next_random(uint32_t *state)
+{
+    uint32_t value = *state;
+    value ^= value << 13;
+    value ^= value >> 17;
+    value ^= value << 5;
+    return *state = value;
+}
+
+/* Opcodes and operands that lead somewhere: moves, ports, the stack, calls,
+ * jumps and the ALU. Uniform bytes stop sooner. */
+static uint8_t likely_byte(uint32_t *state)
+{
+    static const uint8_t likely[] = {
+        0x00, 0x04, 0x08, 0x09, 0x0e, 0x0f, 0x24, 0x2a, 0x3a, 0x44, 0x46,
+        0x47, 0x48, 0x4a, 0x4c, 0x4d, 0x54, 0x57, 0x60, 0x64, 0x69, 0x77,
+        0xc0, 0xc1, 0xc2, 0xc3, 0xff, 0x30, 0x34, 0x36, 0x80, 0x01, 0x02
+    };
+    return likely[next_random(state) % sizeof(likely)];
+}
+
+/* A buffer of exactly size random bytes, so that the sanitizer sees a read
+ * past its end. The caller frees it. */
+static uint8_t *random_bytes(uint32_t *state, size_t size, int likely)
+{
+    uint8_t *bytes = malloc(size);
+    assert(bytes || size == 0);
+    for (size_t at = 0; at < size; ++at)
+        bytes[at] = likely ? likely_byte(state) : (uint8_t)next_random(state);
+    return bytes;
+}
+
+/* Usually the right size, else one off, empty or anything up to twice it. */
+static size_t random_size(uint32_t *state, size_t right)
+{
+    uint32_t pick = next_random(state) % 16;
+    if (pick == 0)
+        return right - 1;
+    if (pick == 1)
+        return right + 1;
+    if (pick == 2)
+        return 0;
+    if (pick == 3)
+        return next_random(state) % (2 * right);
+    return right;
+}
+
+/* Run frames with inputs drawn from seed until the guest stops. */
+static MappyRun play(MappyMachine *machine, uint32_t seed)
+{
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    MappyRun run = {.reason = MAPPY_STOP_BUDGET};
+    for (int frame = 0;
+         frame < RANDOM_FRAMES && run.reason == MAPPY_STOP_BUDGET; ++frame) {
+        uint32_t buttons = next_random(&seed) & (uint32_t)MAPPY_INPUT_ALL;
+        size_t samples = 0;
+        run = mappy_run_frame(machine, buttons, audio,
+                              MAPPY_AUDIO_MAX_SAMPLES, &samples);
+        assert((samples > 0) == (run.reason == MAPPY_STOP_BUDGET));
+    }
+    assert(run.reason != MAPPY_STOP_UNLOADED &&
+           run.reason != MAPPY_STOP_REFUSED);
+    return run;
+}
+
+/* Random files and sizes are refused without a change, or load and run. */
+static void check_random_loads(void)
+{
+    static MappyMachine machine, before;
+    uint32_t state = 0x4c4f4144u;
+    unsigned loaded = 0, refused = 0;
+    load(&machine, stand_in_firmware, stand_in_cart);
+    for (unsigned i = 0; i < RANDOM_CASES; ++i) {
+        size_t firmware_size = random_size(&state, MAPPY_FIRMWARE_SIZE);
+        size_t chr_size = random_size(&state, MAPPY_CHR_SIZE);
+        size_t cart_size = random_size(&state, MAPPY_CART_SIZE);
+        int has_firmware = next_random(&state) % 16 != 0;
+        int has_chr = next_random(&state) % 2 != 0;
+        if (!has_chr && next_random(&state) % 8 != 0)
+            chr_size = 0;
+        uint8_t *firmware = random_bytes(&state, firmware_size, i % 2 != 0);
+        uint8_t *chr = random_bytes(&state, chr_size, 0);
+        uint8_t *cart = random_bytes(&state, cart_size, i % 2 != 0);
+
+        memcpy(&before, &machine, sizeof(machine));
+        MappyLoad result = mappy_load_retail(
+            &machine, has_firmware ? firmware : NULL, firmware_size,
+            has_chr ? chr : NULL, chr_size, cart, cart_size);
+        int right = has_firmware && firmware &&
+                    firmware_size == MAPPY_FIRMWARE_SIZE &&
+                    chr_size == (has_chr ? (size_t)MAPPY_CHR_SIZE : 0) &&
+                    cart && cart_size == MAPPY_CART_SIZE;
+        assert((result == MAPPY_LOAD_OK) == right);
+        if (result == MAPPY_LOAD_OK) {
+            ++loaded;
+            (void)play(&machine, next_random(&state));
+        } else {
+            ++refused;
+            assert(memcmp(&before, &machine, sizeof(machine)) == 0);
+        }
+        free(firmware);
+        free(chr);
+        free(cart);
+    }
+    assert(loaded > 0 && refused > 0);
+}
+
+/* Random cartridge code behind the stand-in firmware, with random inputs for
+ * each frame. Some cases stop and some run every frame, and each repeats. */
+static void check_random_programs(void)
+{
+    static MappyMachine first, again;
+    uint32_t state = 0x50524f47u;
+    unsigned stopped = 0, completed = 0;
+    for (unsigned i = 0; i < RANDOM_CASES; ++i) {
+        uint8_t *cart = random_bytes(&state, MAPPY_CART_SIZE, i % 4 != 0);
+        cart[0] = 'H';
+        if (i % 4 >= 2) {
+            /* A short random start, then a loop on itself. */
+            size_t at = 1 + next_random(&state) % 64;
+            cart[at] = 0x54;
+            cart[at + 1] = (uint8_t)at;
+            cart[at + 2] = MAPPY_CART_BASE >> 8;
+        }
+        uint32_t seed = next_random(&state);
+        load(&first, stand_in_firmware, cart);
+        load(&again, stand_in_firmware, cart);
+        free(cart);
+        MappyRun run = play(&first, seed);
+        MappyRun repeat = play(&again, seed);
+        assert(run.reason == repeat.reason && run.pc == repeat.pc);
+        assert(run.address == repeat.address && run.opcode == repeat.opcode);
+        assert_same_guest(&first, &again);
+        /* Every case reaches its own code, even one that stops at once. */
+        assert(first.counters.cart_instructions > 0 ||
+               run.pc > MAPPY_CART_BASE);
+        if (run.reason == MAPPY_STOP_BUDGET)
+            ++completed;
+        else
+            ++stopped;
+    }
+    assert(stopped > 0 && completed > 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3)
@@ -713,5 +861,7 @@ int main(int argc, char **argv)
     check_ack_reset_line();
     check_guest_reset_line();
     check_silent_audio();
+    check_random_loads();
+    check_random_programs();
     return 0;
 }
