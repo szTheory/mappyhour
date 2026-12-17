@@ -56,15 +56,20 @@ CONTROLS
 
 Pad. "Port 1" and "port 2" are the frontend's controller ports.
 
-  RetroPad      Port 1                          Port 2
-  D-pad         player 1 directions             player 2 directions
-  B             player 1 trigger 1              player 2 trigger 1
-  A             player 1 trigger 2              player 2 trigger 2
-  Start         console pause while held        unused
-  L             previous keypad key             unused
-  R             next keypad key                 unused
-  X             hold the selected keypad key    unused
-  Select, Y     unused                          unused
+  Xbox       RetroPad     Port 1                       Port 2
+  D-pad      D-pad        player 1 directions          player 2 directions
+  A          B            player 1 trigger 1           player 2 trigger 1
+  B          A            player 1 trigger 2           player 2 trigger 2
+  Menu       Start        console pause while held     unused
+  LB         L            Previous Keypad Key          unused
+  RB         R            Next Keypad Key              unused
+  Y          X            Press Selected Key           unused
+  LT, RT     L2, R2       unused                       unused
+  View, X    Select, Y    unused                       unused
+
+Xbox names are for RetroArch's default binds. LB and RB are the bumpers, not
+the triggers; on a Steam Deck they are L1 and R1. To use a keypad key, choose
+it with LB or RB, then hold Y.
 
 The keypad selector steps through 1 2 3 4 5 6 7 8 9 CL 0 EN, wrapping, once
 per press. It starts at 1 and returns to 1 on load and reset. L and R do
