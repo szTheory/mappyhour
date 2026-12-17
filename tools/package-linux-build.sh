@@ -13,6 +13,7 @@ umask 022
 revision=$1
 base=$2
 source_dir=$(cd "$(dirname "$0")/.." && pwd)
+. "$source_dir/tools/sources.sh"
 out=/out
 # The highest glibc symbol version of the reviewed module. A different
 # measurement needs a review before this changes.
@@ -79,7 +80,7 @@ build()
     "$tree/fixture" diag >"$tree/diag.mhd"
     # shellcheck disable=SC2086
     gcc $module_flags -ffile-prefix-map="$PWD"=. \
-        src/libretro.c src/machine.c src/sound.c src/video.c \
+        src/libretro.c $CORE_SOURCES \
         -o "$tree/mappyhour_libretro.so"
     strip --strip-unneeded "$tree/mappyhour_libretro.so"
     check_module "$tree/mappyhour_libretro.so"

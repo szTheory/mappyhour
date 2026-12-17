@@ -3,6 +3,10 @@
 
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 /* A minimal assembler for the instructions the diagnostic uses. */
 typedef struct {
@@ -217,6 +221,11 @@ int main(int argc, char **argv)
 
     if (argc != 2)
         return 2;
+#ifdef _WIN32
+    /* The image is binary; text mode would rewrite its 0Ah bytes. */
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+        return 1;
+#endif
     if (strcmp(argv[1], "miss") == 0)
         image[MAPPY_HEADER_SIZE + 4] = 0x59;
     else if (strcmp(argv[1], "unsupported") == 0)

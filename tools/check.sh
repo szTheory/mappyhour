@@ -1,6 +1,9 @@
 #!/bin/sh
+# CORE_SOURCES is split into words on purpose.
+# shellcheck disable=SC2086
 set -eu
 cd "$(git rev-parse --show-toplevel)"
+. tools/sources.sh
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 
@@ -12,6 +15,7 @@ trap 'exit 1' HUP INT TERM
 # and the time bound they rely on.
 sh -n tools/package-linux.sh
 sh -n tools/package-linux-build.sh
+sh -n tools/check-portable.sh
 # The frontend check is opt-in too; its driver is parsed without running it.
 sh -n tools/retroarch-check.sh
 python3 -I -c 'import ast, sys
@@ -86,20 +90,20 @@ printf '%s  %s\n' \
     c514c89581056191046860cba32d5a2ec61d694c7d054f08041cf0720a3c55f9 \
     third_party/libretro/libretro.h | shasum -a 256 -c - >/dev/null
 
-cc_strict tests/machine.c src/machine.c src/sound.c src/video.c \
+cc_strict tests/machine.c $CORE_SOURCES \
     -o "$task_dir/machine-test"
 cc_strict tests/fixture.c -o "$task_dir/fixture"
-cc_strict tools/diagnostic.c src/machine.c src/sound.c \
+cc_strict tools/diagnostic.c $CORE_SOURCES \
     -o "$task_dir/mappy-diagnostic"
-cc_strict tests/replay.c src/machine.c src/sound.c src/video.c \
+cc_strict tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-test"
 "$task_dir/machine-test"
 
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
-    tests/machine.c src/machine.c src/sound.c src/video.c \
+    tests/machine.c $CORE_SOURCES \
     -o "$task_dir/machine-sanitized"
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
-    tests/replay.c src/machine.c src/sound.c src/video.c \
+    tests/replay.c $CORE_SOURCES \
     -o "$task_dir/replay-sanitized"
 "$task_dir/machine-sanitized"
 
@@ -108,14 +112,15 @@ case $("${CC:-cc}" --version) in
         # Without analyzer-werror, clang reports findings and still exits 0.
         cc_strict --analyze -Xanalyzer -analyzer-werror \
             -Xanalyzer -analyzer-output=text \
-            src/machine.c src/sound.c src/video.c src/libretro.c \
+            $CORE_SOURCES src/libretro.c \
             tools/diagnostic.c tests/machine.c tests/fixture.c tests/replay.c \
             tests/libretro_smoke.c
         ;;
     *)
-        cc_strict -fanalyzer -c src/machine.c -o "$task_dir/machine.o"
-        cc_strict -fanalyzer -c src/sound.c -o "$task_dir/sound.o"
-        cc_strict -fanalyzer -c src/video.c -o "$task_dir/video.o"
+        for source in $CORE_SOURCES; do
+            cc_strict -fanalyzer -c "$source" \
+                -o "$task_dir/$(basename "$source" .c).o"
+        done
         cc_strict -fanalyzer -c tools/diagnostic.c -o "$task_dir/diagnostic.o"
         cc_strict -fanalyzer -c tests/machine.c -o "$task_dir/machine-tests.o"
         cc_strict -fanalyzer -c tests/fixture.c -o "$task_dir/fixture.o"
@@ -148,7 +153,7 @@ done
 
 # The libretro module, loaded by a host as a frontend would load it.
 cc_strict -fPIC -shared -fvisibility=hidden \
-    src/libretro.c src/machine.c src/sound.c src/video.c \
+    src/libretro.c $CORE_SOURCES \
     -o "$task_dir/mappyhour_libretro.so"
 cc_strict tests/libretro_smoke.c -o "$task_dir/libretro-smoke" -ldl
 "$task_dir/libretro-smoke" "$task_dir/mappyhour_libretro.so" \
@@ -157,7 +162,7 @@ cc_strict tests/libretro_smoke.c -o "$task_dir/libretro-smoke" -ldl
     "$task_dir/latefault.mhd" "$task_dir/latemode.mhd"
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     -fPIC -shared -fvisibility=hidden \
-    src/libretro.c src/machine.c src/sound.c src/video.c \
+    src/libretro.c $CORE_SOURCES \
     -o "$task_dir/mappyhour_libretro-sanitized.so"
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/libretro_smoke.c -o "$task_dir/libretro-smoke-sanitized" -ldl

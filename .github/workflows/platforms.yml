@@ -1,0 +1,74 @@
+# macOS and Windows. Weekly when main has changed, by hand, on changes to this
+# file or the portable script, and from release.yml. Not a required check.
+name: Platforms
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ""
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    paths:
+      - .github/workflows/platforms.yml
+      - tools/check-portable.sh
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.compare.outputs.run }}
+    steps:
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Only the weekly run may skip, and only on a revision that already
+          # passed. Any doubt runs the jobs.
+          last=
+          if [ "$EVENT" = schedule ]; then
+            last=$(gh run list --repo "$REPO" --workflow platforms.yml \
+              --event schedule --status success --limit 1 \
+              --json headSha --jq '.[0].headSha // ""') || last=
+          fi
+          if [ "$last" = "$GITHUB_SHA" ]; then run=false; else run=true; fi
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+  macos:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: tools/check.sh
+
+  windows:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - run: tools/check-portable.sh
+        shell: bash
+        env:
+          CC: gcc
