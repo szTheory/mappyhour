@@ -24,8 +24,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: command -v xmllint || { sudo apt-get update && sudo apt-get install -y libxml2-utils; }
+      # The check images install from Ubuntu's servers. Keeping them lets a run
+      # pass while those are down; the scripts rebuild if a Dockerfile changed.
+      - id: images
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ci-images
+          key: images-${{ hashFiles('tools/*.Dockerfile') }}
+      - if: steps.images.outputs.cache-hit == 'true'
+        run: gunzip -c ci-images/images.tar.gz | docker load
       - run: tools/package-linux.sh
       - run: tools/retroarch-check.sh dist/mappyhour-*-linux-x86_64.tar.gz
+      - if: steps.images.outputs.cache-hit != 'true'
+        run: |
+          mkdir ci-images
+          # One image name per word.
+          # shellcheck disable=SC2046
+          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^mappyhour-') |
+            gzip >ci-images/images.tar.gz
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
