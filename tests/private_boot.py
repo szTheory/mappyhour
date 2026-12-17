@@ -260,6 +260,23 @@ def check_answered_polls(top, firmware, cart):
         assert int(values["polls_last"]) > 256, values
 
 
+def check_latency(top, firmware, cart):
+    """The verdict is the run at 170 states, whatever the others show."""
+    for name, turns, status, passes in (
+            ("sooner", 6, 1, ("50",)),
+            ("later", 28, 0, ("50", "170"))):
+        case = os.path.join(top, name)
+        plant(case, firmware=firmware,
+              cart=looks_once(turns).ljust(8192, b"\x00"))
+        lines = run(case, status)
+        found = results(lines)
+        for latency, values in found.items():
+            expected = "PASS" if latency in passes else "FAIL"
+            assert values["result"] == expected, (name, values)
+        assert lines[-1] == ("private-boot: PASS" if status == 0 else
+                             "private-boot: FAIL reason=guest-stop"), lines
+
+
 def check_usage(top, firmware, cart):
     """A usage error names no argument."""
     usage = "usage: private-boot.py [--root DIR]\n"
@@ -271,6 +288,19 @@ def check_usage(top, firmware, cart):
             universal_newlines=True, timeout=600)
         assert (result.returncode, result.stdout, result.stderr) == \
             (2, "", usage), (result.returncode, result.stdout, result.stderr)
+
+
+def check_run_failure(top, firmware, cart):
+    """A built runner that ends any other way is no verdict."""
+    plant(top, firmware=firmware, cart=cart)
+    compiler = os.path.join(top, "cc")
+    write(compiler, b"""#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+printf '#!/bin/sh\\nexit 2\\n' >"$2"
+chmod +x "$2"
+""")
+    os.chmod(compiler, 0o755)
+    assert run(top, 2, CC=compiler) == ["private-boot: ERROR reason=run"]
 
 
 def check_build_failure(top, firmware, cart):
@@ -285,8 +315,8 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         firmware, cart = stand_ins(work)
     for check in (check_skipped, check_wrong_size, check_pass, check_fail,
-                  check_sound_wait, check_answered_polls,
-                  check_usage, check_build_failure):
+                  check_sound_wait, check_answered_polls, check_latency,
+                  check_usage, check_run_failure, check_build_failure):
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), firmware, cart)
     print("private boot ok")
