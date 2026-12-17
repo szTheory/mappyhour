@@ -8,6 +8,30 @@ task_dir=$(mktemp -d "${TMPDIR:-/tmp}/mappyhour-check.XXXXXX")
 trap 'rm -rf -- "$task_dir"' EXIT
 trap 'exit 1' HUP INT TERM
 
+# The package build needs Docker, so the gate only checks the scripts' syntax
+# and the time bound they rely on.
+sh -n tools/package-linux.sh
+sh -n tools/package-linux-build.sh
+perl -c tools/deadline.pl 2>/dev/null
+status=0
+perl tools/deadline.pl 1 sleep 5 || status=$?
+if [ "$status" -ne 124 ]; then
+    printf 'deadline: expected status 124, got %s\n' "$status" >&2
+    exit 1
+fi
+# An outer bound must reach an inner one and still let the script between them
+# run its traps.
+status=0
+message=$(perl tools/deadline.pl 2 sh -c '
+    trap "echo trapped" EXIT
+    trap "exit 1" HUP INT TERM
+    perl tools/deadline.pl 60 sleep 30
+    :') || status=$?
+if [ "$status" -ne 124 ] || [ "$message" != trapped ]; then
+    printf 'nested deadline: status %s, output "%s"\n' "$status" "$message" >&2
+    exit 1
+fi
+
 cc_strict()
 {
     "${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Werror -Isrc \
