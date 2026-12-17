@@ -228,7 +228,8 @@ message or ES-DE.
 - Turning logging on from the RetroArch menu.
 - L or R held across a load or reset in the frontend; the test host covers it.
 - Latency and cadence.
-- Hosted CI; nothing was pushed.
+- Hosted CI for the package build or the RetroArch check. Hosted CI runs only
+  `tools/check.sh`; it passed on `4e8ea8f`, after the archive was built.
 
 ### Rerunning
 

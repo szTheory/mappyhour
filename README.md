@@ -15,6 +15,9 @@ Run the source gate with `tools/check.sh`. It needs:
 - Python 3.9 or newer, Perl and `shasum`
 - a full Git checkout, not a shallow clone
 
+The [releases page](https://github.com/szTheory/mappyhour/releases) has the
+Linux x86-64 libretro diagnostic preview.
+
 libfuturo has no Super Cassette Vision profile yet; the
 [native contract check](docs/native-contract.md) records the gap.
 
