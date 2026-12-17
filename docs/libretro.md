@@ -296,6 +296,10 @@ command-line launch exits with status 1 after a refusal (`bad-content`), so
 nothing stays on screen to read. The package's launch and ES-DE commands do
 not pass that option. Whether they should is open.
 
+The two quiet-stop cases have since been tightened: the first screenshot is
+taken 6 seconds in, and each runs a control that neither stops nor draws and
+must be black at both times. The table above describes the earlier form.
+
 Still open: gameplay through the published `0.1.0-preview` or a later release
 archive, refusals and stops with real firmware and cartridges, refusals on a
 default command-line launch, ES-DE dispatch and Deck play.

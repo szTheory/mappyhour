@@ -215,6 +215,8 @@ class Install:
         self.firmware = os.path.join(controls, "firmware-known.bin")
         self.chr_short = os.path.join(controls, "chr-short.bin")
         self.stop_cart = os.path.join(controls, "stop.bin")
+        self.blank = os.path.join(controls, "blank.mhd")
+        self.quiet_cart = os.path.join(controls, "quiet.bin")
         self.output = output
         self.work = work
 
@@ -530,32 +532,46 @@ def case_guest_stop(install):
                 "the core log level was not applied")
 
 
-def quiet_stop(run):
-    """A message while it is shown, then a black picture alone. Returns how
-    many pixels the message lit."""
-    run.ready()
-    # Well past the 1.5 seconds a brief notice would last.
-    run.pause(3)
-    drawn = run.screenshot("shown").bright()
+def quiet_pictures(install, name, content, system=None):
+    """How many pixels are bright at two times of a run with logging off, and
+    its log: after the frontend's own notice has gone, which was measured at 6
+    seconds, and after the ten that a core message asks for."""
+    with Run(install, name, content, verbose=False, system=system) as run:
+        run.ready()
+        run.pause(4)
+        shown = run.screenshot("shown").bright()
+        run.pause(12)
+        after = run.screenshot("after").bright()
+        run.end()
+        return shown, after, run.log()
+
+
+def quiet_stop(install, name, content, silent, system=None):
+    """A stop's message while it is shown, then a black picture alone. The
+    control, which differs only in neither stopping nor drawing, must be black
+    both times, so nothing that the frontend or a load draws counts as the
+    message. Returns how many pixels the message lit, and the log."""
+    shown, after, _ = quiet_pictures(install, name + "-control", silent,
+                                     system)
+    require(shown == 0 and after == 0,
+            "the control without a stop drew %d and %d bright pixels"
+            % (shown, after))
+    drawn, left, log = quiet_pictures(install, name, content, system)
     require(drawn > 200, "no message on screen: %d bright pixels" % drawn)
-    # Past the message's ten seconds: the picture alone is black.
-    run.pause(12)
-    left = run.screenshot("after").bright()
     require(left == 0, "%d bright pixels after the message" % left)
-    run.end()
-    return drawn
+    return drawn, log
 
 
 def case_quiet_stop(install):
     """Without --verbose this frontend logs no core line, errors included, but
     still draws the message. The faulting image draws nothing, so anything
-    bright is the frontend's. The text itself is left to a reader of the saved
-    screenshot."""
-    with Run(install, "quiet-stop", install.fault, verbose=False) as run:
-        drawn = quiet_stop(run)
-        require(STOP not in run.log() and SHOWN not in run.log(),
-                "the stop was logged without --verbose")
-        print("quiet-stop message bright pixels %d" % drawn)
+    bright that the control lacks is the stop's. The text itself is left to a
+    reader of the saved screenshot."""
+    drawn, log = quiet_stop(install, "quiet-stop", install.fault,
+                            install.blank)
+    require(STOP not in log and SHOWN not in log,
+            "the stop was logged without --verbose")
+    print("quiet-stop message bright pixels %d" % drawn)
 
 
 def case_no_sound(install):
@@ -658,14 +674,12 @@ def case_quiet_refusal(install):
 
 def case_quiet_retail_stop(install):
     """A stand-in cartridge that stops the guest, logging off."""
-    system = {"upd7801g.s01": install.firmware}
-    with Run(install, "quiet-retail-stop", install.stop_cart, verbose=False,
-             system=system) as run:
-        drawn = quiet_stop(run)
-        log = run.log()
-        require("guest opcode" not in log and "guest stopped" not in log,
-                "the stop was logged without --verbose")
-        print("quiet-retail-stop message bright pixels %d" % drawn)
+    drawn, log = quiet_stop(
+        install, "quiet-retail-stop", install.stop_cart, install.quiet_cart,
+        {"upd7801g.s01": install.firmware})
+    require("guest opcode" not in log and "guest stopped" not in log,
+            "the stop was logged without --verbose")
+    print("quiet-retail-stop message bright pixels %d" % drawn)
 
 
 def case_port_two(install):

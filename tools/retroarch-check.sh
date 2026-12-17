@@ -49,6 +49,8 @@ mkdir "$work/controls"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Isrc tests/fixture.c -o "$work/fixture"
 "$work/fixture" nosound >"$work/controls/nosound.mhd"
 "$work/fixture" fault >"$work/controls/fault.mhd"
+# The controls of the quiet stops neither stop nor draw.
+"$work/fixture" blank >"$work/controls/blank.mhd"
 "$work/fixture" witness >"$work/witness.mhd"
 dd if="$work/witness.mhd" of="$work/controls/truncated.mhd" bs=1 count=10 2>/dev/null
 # Authored stand-ins for a cartridge and its firmware; the -known checksum is
@@ -60,6 +62,9 @@ dd if="$work/witness.mhd" of="$work/controls/truncated.mhd" bs=1 count=10 2>/dev
 dd if=/dev/zero of="$work/controls/chr-short.bin" bs=1 count=1023 2>/dev/null
 { printf 'H\006'; dd if=/dev/zero bs=1 count=8190 2>/dev/null; } \
     >"$work/controls/stop.bin"
+# Entered the same way, then a jump to itself: 'H', JMP 8001h.
+{ printf 'H\124\001\200'; dd if=/dev/zero bs=1 count=8188 2>/dev/null; } \
+    >"$work/controls/quiet.bin"
 
 rm -rf -- dist/retroarch-check
 mkdir dist/retroarch-check
