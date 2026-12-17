@@ -77,6 +77,9 @@ static struct {
     unsigned polls, videos, batches;
     char line[256];
     unsigned lines;
+    /* The WARN lines among them. */
+    char warning[64];
+    unsigned warnings;
     char message[64];
     unsigned messages, shutdowns;
     unsigned message_version;
@@ -103,11 +106,17 @@ static uint32_t next_random(uint32_t *state)
     return *state = x;
 }
 
-/* Keypad notices are short; refusals, guest stops and unsupported video stay
- * long enough to read. The kind decides what each must be sent with. */
-static int keypad_notice(const char *text)
+/* Keypad notices are short; warnings about system files, refusals, guest
+ * stops and unsupported video stay long enough to read. The kind decides what
+ * each must be sent with. */
+static enum retro_log_level kind_of(const char *text)
 {
-    return strncmp(text, "Keypad: ", 8) == 0;
+    if (strncmp(text, "Keypad: ", 8) == 0)
+        return RETRO_LOG_INFO;
+    if (strcmp(text, "firmware unrecognized") == 0 ||
+        strcmp(text, "character ROM unrecognized") == 0)
+        return RETRO_LOG_WARN;
+    return RETRO_LOG_ERROR;
 }
 
 static void keep_message(const char *text)
@@ -127,10 +136,16 @@ static void host_log(enum retro_log_level level, const char *format, ...)
     assert(host.line[length - 1] == '\n');
     host.line[length - 1] = '\0';
     /* A frontend that is not verbose may drop INFO, so every refusal and
-     * guest stop must be an error. Only the two lifecycle lines are INFO. */
+     * guest stop must be an error. Only the two lifecycle lines are INFO, and
+     * only the two warnings are WARN. */
     int routine = strcmp(host.line, "content loaded") == 0 ||
                   strncmp(host.line, "unloaded ", 9) == 0;
-    assert(level == (routine ? RETRO_LOG_INFO : RETRO_LOG_ERROR));
+    assert(level == (routine ? RETRO_LOG_INFO : kind_of(host.line)));
+    if (level == RETRO_LOG_WARN) {
+        assert((size_t)length <= sizeof(host.warning));
+        memcpy(host.warning, host.line, (size_t)length);
+        ++host.warnings;
+    }
     ++host.lines;
 }
 
@@ -144,7 +159,8 @@ static bool host_environment(unsigned command, void *data)
     case RETRO_ENVIRONMENT_SET_MESSAGE: {
         const struct retro_message *message = data;
         assert(host.message_version == 0);
-        assert(message->frames == (keypad_notice(message->msg) ? 90 : 600));
+        assert(message->frames ==
+               (kind_of(message->msg) == RETRO_LOG_INFO ? 90 : 600));
         keep_message(message->msg);
         return true;
     }
@@ -156,11 +172,11 @@ static bool host_environment(unsigned command, void *data)
     case RETRO_ENVIRONMENT_SET_MESSAGE_EXT: {
         const struct retro_message_ext *message = data;
         assert(host.message_version >= 1);
-        int notice = keypad_notice(message->msg);
-        assert(message->duration == (notice ? 1500 : 10000));
-        assert(message->priority == (notice ? 1 : 3));
-        assert(message->level ==
-               (notice ? RETRO_LOG_INFO : RETRO_LOG_ERROR));
+        enum retro_log_level kind = kind_of(message->msg);
+        assert(message->duration == (kind == RETRO_LOG_INFO ? 1500 : 10000));
+        assert(message->priority == (kind == RETRO_LOG_INFO ? 1 :
+                                     kind == RETRO_LOG_WARN ? 2 : 3));
+        assert(message->level == kind);
         assert(message->target == RETRO_MESSAGE_TARGET_ALL);
         assert(message->type == RETRO_MESSAGE_TYPE_NOTIFICATION);
         assert(message->progress == -1);
@@ -1085,6 +1101,9 @@ static void check_reset_and_reload(const Image *diag)
 static const char *work_directory;
 static uint8_t stand_in_firmware[MAPPY_FIRMWARE_SIZE];
 static uint8_t stand_in_cart[MAPPY_CART_SIZE];
+/* System files with the CRC-32 of the usual ones. */
+static uint8_t known_firmware[MAPPY_FIRMWARE_SIZE];
+static uint8_t known_chr[MAPPY_CHR_SIZE];
 
 static void work_path(const char *name, char *path, size_t capacity)
 {
@@ -1163,6 +1182,115 @@ static void check_retail_boot(void)
     withdraw_firmware();
 }
 
+static void refuse_load(const void *data, size_t size, const char *text)
+{
+    unsigned lines = host.lines, messages = host.messages;
+    assert(!load(data, size));
+    refused(lines, messages, text);
+}
+
+/* Every retail refusal while this content runs with trigger 1 held: each is
+ * one fixed line and message, and the game keeps its picture and what reset
+ * loads. */
+static void check_retail_refusals(const void *running, size_t running_size,
+                                  unsigned message_version)
+{
+    /* One byte more than each file, to make it too long. */
+    static const uint8_t zeros[MAPPY_CART_SIZE + 1];
+    static char long_directory[5000];
+    memset(long_directory, 'a', sizeof(long_directory) - 1);
+
+    host.message_version = message_version;
+    offer_firmware();
+    assert(load(running, running_size));
+    host.pad[0] = PAD(B);
+    step();
+    step();
+    assert(cell_is(9, 4, YELLOW));
+    memcpy(idle, host.pixels, sizeof(idle));
+
+    system_file(FIRMWARE_NAME, NULL, 0);
+    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware missing");
+    system_file(FIRMWARE_NAME, stand_in_firmware, sizeof(stand_in_firmware));
+    host.answer_directory = 0;
+    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware missing");
+    host.answer_directory = 1;
+    host.system_directory = NULL;
+    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware missing");
+    host.system_directory = long_directory;
+    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware missing");
+    host.system_directory = work_directory;
+
+    system_file(FIRMWARE_NAME, zeros, MAPPY_FIRMWARE_SIZE - 1);
+    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware wrong size");
+    system_file(FIRMWARE_NAME, zeros, MAPPY_FIRMWARE_SIZE + 1);
+    refuse_load(stand_in_cart, sizeof(stand_in_cart), "firmware wrong size");
+    /* Another firmware of the right size: had the refused load retained it,
+     * reset would show it. */
+    system_file(FIRMWARE_NAME, zeros, MAPPY_FIRMWARE_SIZE);
+    system_file(CHR_NAME, zeros, MAPPY_CHR_SIZE - 1);
+    refuse_load(stand_in_cart, sizeof(stand_in_cart),
+                "character ROM wrong size");
+    system_file(CHR_NAME, zeros, MAPPY_CHR_SIZE + 1);
+    refuse_load(stand_in_cart, sizeof(stand_in_cart),
+                "character ROM wrong size");
+
+    static const size_t sizes[] = {
+        0, 3, MAPPY_CART_SIZE - 1, MAPPY_CART_SIZE + 1
+    };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i)
+        refuse_load(zeros, sizes[i], "cartridge wrong size");
+    /* A truncated image is told by its magic. */
+    refuse_load("MHDG\1\1\0\0\0\0", 10, "content malformed");
+
+    step();
+    changed_only(NULL, 0);
+    core.retro_reset();
+    step();
+    step();
+    changed_only(NULL, 0);
+    host.pad[0] = 0;
+    core.retro_unload_game();
+    withdraw_firmware();
+    host.message_version = 0;
+}
+
+/* Load the stand-in cartridge, which must be taken with exactly this warning,
+ * or with none when text is NULL. */
+static void load_warning(const char *text)
+{
+    unsigned warnings = host.warnings, messages = host.messages;
+    assert(load(stand_in_cart, sizeof(stand_in_cart)));
+    unsigned expected = text ? 1u : 0u;
+    assert(host.warnings == warnings + expected);
+    assert(host.messages == messages + expected);
+    if (text) {
+        assert(strcmp(host.warning, text) == 0);
+        assert(strcmp(host.message, text) == 0);
+    }
+    /* Reset reads no file, so it warns of nothing. */
+    core.retro_reset();
+    step();
+    assert(host.warnings == warnings + expected);
+    core.retro_unload_game();
+}
+
+static void check_retail_warnings(unsigned message_version)
+{
+    static const uint8_t other_chr[MAPPY_CHR_SIZE];
+    host.message_version = message_version;
+    offer_firmware();
+    load_warning("firmware unrecognized");
+    system_file(FIRMWARE_NAME, known_firmware, sizeof(known_firmware));
+    load_warning(NULL);
+    system_file(CHR_NAME, other_chr, sizeof(other_chr));
+    load_warning("character ROM unrecognized");
+    system_file(CHR_NAME, known_chr, sizeof(known_chr));
+    load_warning(NULL);
+    withdraw_firmware();
+    host.message_version = 0;
+}
+
 /* Random content and input through the loaded module, from a fixed seed. This
  * is a bounded deterministic check; coverage-guided fuzzing (a fuzzer, corpus
  * and CI budget) is deferred. The sanitized run finds reads past each image,
@@ -1233,6 +1361,8 @@ int main(int argc, char **argv)
     work_directory = argv[9];
     read_work("firmware.bin", stand_in_firmware, sizeof(stand_in_firmware));
     read_work("cart.bin", stand_in_cart, sizeof(stand_in_cart));
+    read_work("firmware-known.bin", known_firmware, sizeof(known_firmware));
+    read_work("chr-known.bin", known_chr, sizeof(known_chr));
 
     void *module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) {
@@ -1279,6 +1409,11 @@ int main(int argc, char **argv)
     check_picture_is_kept(&latemode, "video unsupported");
     check_reset_and_reload(&diag);
     check_retail_boot();
+    for (unsigned version = 0; version < 2; ++version) {
+        check_retail_refusals(stand_in_cart, sizeof(stand_in_cart), version);
+        check_retail_refusals(diag.bytes, diag.size, version);
+        check_retail_warnings(version);
+    }
     unsigned random = check_random();
 
     core.retro_deinit();

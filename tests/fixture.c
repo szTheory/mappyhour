@@ -320,6 +320,58 @@ static void cartridge_stand_in(Program *program)
     jmp(program, loop);
 }
 
+/* CRC-32 as in zlib. */
+static uint32_t crc32_of(const uint8_t *bytes, size_t size)
+{
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < size; ++i) {
+        crc ^= bytes[i];
+        for (int bit = 0; bit < 8; ++bit)
+            crc = crc >> 1 ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+/* Set the last four bytes, which the caller leaves zero, so that the CRC-32
+ * of all of them is target. A CRC is affine over GF(2): each of the 32 patch
+ * bits changes it by a fixed value, so the bits are found by elimination. */
+static void patch_crc(uint8_t *bytes, size_t size, uint32_t target)
+{
+    uint8_t *patch = bytes + size - 4;
+    for (int i = 0; i < 4; ++i)
+        assert(patch[i] == 0);
+    uint32_t base = crc32_of(bytes, size);
+    /* effect[b] has b as its highest bit; made_by[b] are its patch bits. */
+    uint32_t effect[32] = {0}, made_by[32] = {0};
+    for (unsigned i = 0; i < 32; ++i) {
+        patch[i / 8] = (uint8_t)(1u << i % 8);
+        uint32_t change = crc32_of(bytes, size) ^ base;
+        patch[i / 8] = 0;
+        uint32_t bits = (uint32_t)1 << i;
+        for (unsigned b = 32; b-- > 0;) {
+            if (!(change >> b & 1u))
+                continue;
+            if (!effect[b]) {
+                effect[b] = change;
+                made_by[b] = bits;
+                break;
+            }
+            change ^= effect[b];
+            bits ^= made_by[b];
+        }
+    }
+    uint32_t wanted = target ^ base, bits = 0;
+    for (unsigned b = 32; b-- > 0;) {
+        if (wanted >> b & 1u) {
+            wanted ^= effect[b];
+            bits ^= made_by[b];
+        }
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        patch[i] = (uint8_t)(bits >> 8 * i & 0xffu);
+    assert(crc32_of(bytes, size) == target);
+}
+
 /* Write one image to standard output. */
 static int put(const uint8_t *bytes, size_t size)
 {
@@ -345,11 +397,21 @@ int main(int argc, char **argv)
 
     if (argc != 2)
         return 2;
-    if (strcmp(argv[1], "firmware") == 0) {
+    /* The -known variants have the CRC-32 the adapter expects of the usual
+     * files and still hold only authored bytes. */
+    if (strcmp(argv[1], "firmware") == 0 ||
+        strcmp(argv[1], "firmware-known") == 0) {
         uint8_t firmware[MAPPY_FIRMWARE_SIZE] = {0};
         Program program = {.code = firmware, .limit = sizeof(firmware)};
         firmware_program(&program);
+        if (strcmp(argv[1], "firmware-known") == 0)
+            patch_crc(firmware, sizeof(firmware), 0x7ac06182u);
         return put(firmware, sizeof(firmware));
+    }
+    if (strcmp(argv[1], "chr-known") == 0) {
+        uint8_t chr[MAPPY_CHR_SIZE] = {0};
+        patch_crc(chr, sizeof(chr), 0xdb521533u);
+        return put(chr, sizeof(chr));
     }
     if (strcmp(argv[1], "cart") == 0) {
         uint8_t cart[MAPPY_CART_SIZE] = {0};

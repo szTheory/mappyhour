@@ -192,6 +192,8 @@ cc_strict -fPIC -shared -fvisibility=hidden \
 cc_strict tests/libretro_smoke.c -o "$task_dir/libretro-smoke" -ldl
 mkdir "$task_dir/smoke-work"
 cp "$task_dir/firmware.bin" "$task_dir/cart.bin" "$task_dir/smoke-work/"
+"$task_dir/fixture" firmware-known >"$task_dir/smoke-work/firmware-known.bin"
+"$task_dir/fixture" chr-known >"$task_dir/smoke-work/chr-known.bin"
 "$task_dir/libretro-smoke" "$task_dir/mappyhour_libretro.so" \
     "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
     src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd" \

@@ -155,6 +155,8 @@ for variant in diag nosound fault badmode latefault latemode; do
 done
 "$work/first/fixture" firmware >"$work/test/firmware.bin"
 "$work/first/fixture" cart >"$work/test/cart.bin"
+"$work/first/fixture" firmware-known >"$work/test/firmware-known.bin"
+"$work/first/fixture" chr-known >"$work/test/chr-known.bin"
 cmp "$work/test/diag.mhd" "$installed/content/diag.mhd" ||
     fail 'the packaged diag.mhd differs from a generated one'
 "$work/test/libretro_smoke" "$installed/cores/mappyhour_libretro.so" \
