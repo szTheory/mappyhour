@@ -18,6 +18,9 @@ enum {
     MAPPY_VIDEO_BASE = 0x2000,
     MAPPY_VIDEO_SIZE = 0x1404,
     MAPPY_SOUND_ADDRESS = 0x3600,
+    /* The CPU's own RAM, at the top of the address space. */
+    MAPPY_RAM_BASE = 0xff80,
+    MAPPY_RAM_SIZE = 128,
     MAPPY_AUDIO_RATE = 48000,
     MAPPY_AUDIO_MAX_SAMPLES = 802,
     /* Japanese NTSC frames per second, as a fraction. */
@@ -106,6 +109,7 @@ typedef struct {
 typedef struct {
     uint8_t cart[MAPPY_CART_SIZE];
     uint8_t video[MAPPY_VIDEO_SIZE];
+    uint8_t ram[MAPPY_RAM_SIZE];
     uint64_t cycles;
     /* State target of the last frame and the fraction carried to the next. */
     uint64_t frame_target;

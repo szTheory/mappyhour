@@ -378,6 +378,47 @@ static void shift(MappyCpu *cpu, uint8_t opcode)
     set_flag(&cpu->psw, MAPPY_PSW_CY, out != 0);
 }
 
+/* The pair the rp field names: SP, BC, DE or HL. */
+static void set_register_pair(MappyCpu *cpu, unsigned rp, uint16_t value)
+{
+    if (rp == 0) {
+        cpu->sp = value;
+        return;
+    }
+    cpu->reg[2 * rp] = (uint8_t)(value >> 8);
+    cpu->reg[2 * rp + 1] = (uint8_t)value;
+}
+
+/* The high byte goes to SP-1 and the low byte to SP-2. */
+static void push(MappyCpu *cpu, Writes *writes, uint16_t value)
+{
+    queue(writes, (uint16_t)(cpu->sp - 1), (uint8_t)(value >> 8));
+    queue(writes, (uint16_t)(cpu->sp - 2), (uint8_t)value);
+    cpu->sp = (uint16_t)(cpu->sp - 2);
+}
+
+/* The low byte is at address, the high byte after it. */
+static MappyCpuStatus load_word(const MappyBus *bus, MappyCpuStep *step,
+                                uint16_t address, uint16_t *value)
+{
+    uint8_t low = 0, high = 0;
+    MappyCpuStatus status = load(bus, step, address, &low);
+    if (status == MAPPY_CPU_OK)
+        status = load(bus, step, (uint16_t)(address + 1), &high);
+    if (status == MAPPY_CPU_OK)
+        *value = (uint16_t)((uint32_t)high << 8 | low);
+    return status;
+}
+
+static MappyCpuStatus pop(MappyCpu *cpu, const MappyBus *bus,
+                          MappyCpuStep *step, uint16_t *value)
+{
+    MappyCpuStatus status = load_word(bus, step, cpu->sp, value);
+    if (status == MAPPY_CPU_OK)
+        cpu->sp = (uint16_t)(cpu->sp + 2);
+    return status;
+}
+
 /* The effects on a working copy of the state. Writes are only queued. */
 static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
                           MappyCpuStep *step, Writes *writes, uint8_t psw)
@@ -393,10 +434,15 @@ static MappyCpuStatus run(MappyCpu *cpu, const MappyBus *bus,
     switch (mappy_cpu_rows[step->row].mnemonic) {
     case MAPPY_OP_NOP:
         break;
-    case MAPPY_OP_LXI: /* DE is the only pair with a row */
-        cpu->reg[MAPPY_REG_D] = step->bytes[2];
-        cpu->reg[MAPPY_REG_E] = step->bytes[1];
+    case MAPPY_OP_LXI:
+        set_register_pair(cpu, step->bytes[0] >> 4, word);
         break;
+    case MAPPY_OP_CALL:
+        push(cpu, writes, cpu->pc);
+        cpu->pc = word;
+        break;
+    case MAPPY_OP_RET:
+        return pop(cpu, bus, step, &cpu->pc);
     case MAPPY_OP_LDAX:
         return load(bus, step, pair(cpu, MAPPY_REG_D), a);
     case MAPPY_OP_STAX:

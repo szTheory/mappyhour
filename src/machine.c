@@ -69,6 +69,12 @@ static int in_video(uint16_t address)
            address < MAPPY_VIDEO_BASE + MAPPY_VIDEO_SIZE;
 }
 
+/* Internal RAM runs to the last address. */
+static int in_ram(uint16_t address)
+{
+    return address >= MAPPY_RAM_BASE;
+}
+
 static uint8_t read_port_b(const MappyMachine *machine, uint8_t select)
 {
     uint32_t rows = 0xff;
@@ -117,6 +123,10 @@ static int bus_read(void *context, uint16_t address, uint8_t *value)
         *value = machine->video[address - MAPPY_VIDEO_BASE];
         return 1;
     }
+    if (in_ram(address)) {
+        *value = machine->ram[address - MAPPY_RAM_BASE];
+        return 1;
+    }
     if (address >= MAPPY_CART_BASE &&
         address < MAPPY_CART_BASE + MAPPY_CART_SIZE) {
         *value = machine->cart[address - MAPPY_CART_BASE];
@@ -129,7 +139,7 @@ static MappyCpuStatus bus_accepts(void *context, uint16_t address,
                                   uint8_t value)
 {
     const MappyMachine *machine = ((const Bus *)context)->machine;
-    if (in_video(address))
+    if (in_video(address) || in_ram(address))
         return MAPPY_CPU_OK;
     if (address != MAPPY_SOUND_ADDRESS)
         return MAPPY_CPU_WRITE;
@@ -144,6 +154,10 @@ static void bus_write(void *context, uint16_t address, uint8_t value)
     const Bus *bus = context;
     if (in_video(address)) {
         bus->machine->video[address - MAPPY_VIDEO_BASE] = value;
+        return;
+    }
+    if (in_ram(address)) {
+        bus->machine->ram[address - MAPPY_RAM_BASE] = value;
         return;
     }
     if (bus->sink)

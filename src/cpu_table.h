@@ -29,7 +29,9 @@ typedef enum {
     MAPPY_OP_INRW,
     MAPPY_OP_DCRW,
     MAPPY_OP_DAA,
-    MAPPY_OP_SHIFT /* rotate or shift of A or C, chosen by the second byte */
+    MAPPY_OP_SHIFT, /* rotate or shift of A or C, chosen by the second byte */
+    MAPPY_OP_CALL,
+    MAPPY_OP_RET
 } MappyCpuMnemonic;
 
 typedef enum {
@@ -89,7 +91,10 @@ static const MappyCpuRow mappy_cpu_rows[] = {
     {0x00, 0x41, 0x43, 1, MAPPY_OP_INR, MAPPY_ARG_R, 1, 4, S, D},
     {0x00, 0x51, 0x53, 1, MAPPY_OP_DCR, MAPPY_ARG_R, 1, 4, S, D},
     {0x00, 0x61, 0x61, 1, MAPPY_OP_DAA, MAPPY_ARG_NONE, 1, 4, S, D},
-    {0x00, 0x24, 0x24, 1, MAPPY_OP_LXI, MAPPY_ARG_RP_WORD, 3, 10, S, D},
+    /* LXI SP and D */
+    {0x00, 0x04, 0x24, 0x20, MAPPY_OP_LXI, MAPPY_ARG_RP_WORD, 3, 10, S, D},
+    {0x00, 0x44, 0x44, 1, MAPPY_OP_CALL, MAPPY_ARG_WORD, 3, 16, S, D},
+    {0x00, 0x08, 0x08, 1, MAPPY_OP_RET, MAPPY_ARG_NONE, 1, 11, S, D},
     {0x00, 0x2a, 0x2a, 1, MAPPY_OP_LDAX, MAPPY_ARG_RPA, 1, 7, S, D},
     {0x00, 0x3a, 0x3a, 1, MAPPY_OP_STAX, MAPPY_ARG_RPA, 1, 7, S, D},
     {0x00, 0x4a, 0x4a, 1, MAPPY_OP_MVIX, MAPPY_ARG_RPA_BYTE, 2, 10, E, D},
