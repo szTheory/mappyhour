@@ -66,6 +66,7 @@ def cell(column, row):
 
 
 TRIGGER = cell(9, 4)
+PLAYER_2_TRIGGER = cell(9, 8)
 MARKER = cell(23, 5)
 KEY_2 = cell(18, 3)
 KEY_5 = cell(18, 5)
@@ -344,9 +345,11 @@ class Run:
         # Let some frames be presented.
         self.pause(2)
 
-    def button(self, identifier, held):
-        datagram = struct.pack("<iiiiH2x", 0, 1, 0, identifier, int(held))
-        self.socket.sendto(datagram, ("127.0.0.1", REMOTE_PORT))
+    def button(self, identifier, held, port=0):
+        """The remote pad of a frontend port, which listens on its own UDP
+        port and has to be enabled for any port but 0."""
+        datagram = struct.pack("<iiiiH2x", port, 1, 0, identifier, int(held))
+        self.socket.sendto(datagram, ("127.0.0.1", REMOTE_PORT + port))
 
     def key(self, name, held):
         with open(self.display_path) as stream:
@@ -665,6 +668,25 @@ def case_quiet_retail_stop(install):
         print("quiet-retail-stop message bright pixels %d" % drawn)
 
 
+def case_port_two(install):
+    """A pad on port index 1 drives player 2 and not player 1."""
+    settings = {"network_remote_enable_user_p2": "true"}
+    with Run(install, "port-two", install.diag, settings) as run:
+        run.ready()
+        before = run.screenshot("before")
+        before.expect(PLAYER_2_TRIGGER, UNLIT, "idle player 2 trigger cell")
+        before.expect(TRIGGER, UNLIT, "idle player 1 trigger cell")
+        run.button(B, True, port=1)
+        run.pause(2)
+        held = run.screenshot("held")
+        held.expect(PLAYER_2_TRIGGER, YELLOW, "held player 2 trigger cell")
+        held.expect(TRIGGER, UNLIT, "player 1 trigger cell")
+        run.button(B, False, port=1)
+        run.pause(0.5)
+        run.quit()
+        run.expect_loaded()
+
+
 CASES = (
     ("pad", case_pad),
     ("idle", case_idle),
@@ -678,6 +700,7 @@ CASES = (
     ("retail", case_retail),
     ("quiet-refusal", case_quiet_refusal),
     ("quiet-retail-stop", case_quiet_retail_stop),
+    ("port-two", case_port_two),
 )
 
 
