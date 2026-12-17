@@ -63,6 +63,19 @@ def with_inputs(steps, change):
         flags=re.M)
 
 
+def play_window(steps):
+    """The steps up to the one "P" and from there, or None unless what follows
+    it holds a direction for at least a minute and ends in the gameplay shot."""
+    before, mark, window = steps.partition("P\n")
+    if not mark or "P\n" in window or not window.endswith("S gameplay\n"):
+        return None
+    held = sum(
+        int(frames) for frames, mask in
+        re.findall(r"^H ([0-9]+) ([0-9]+)$", window, re.M)
+        if int(mask) & DIRECTIONS)
+    return (before + mark, window) if held >= PLAY_FRAMES_MIN else None
+
+
 def revision():
     """The line that says which source was built."""
     def git(*arguments):
@@ -136,12 +149,13 @@ def play_fails(run):
     return "not-silent" if run["nonzero_samples"] else None
 
 
-def judge(runs, shots, refused=None):
+def judge(runs, shots, refused=None, shaped=True):
     """The result and reason of the frames, play, replay and ramff stages.
     runs holds the full, replay, nodir and ramff runs; shots the comparison
     reason of each shot of the full, idle and ramff runs. Without usable
     references shots is None, refused is the result and reason of the frames
-    stage and there is no idle run."""
+    stage and there is no idle run. shaped is whether play_window took the
+    script: without that neither play check can pass."""
     def verdict(reason):
         return ("PASS", "none") if reason is None else ("FAIL", reason)
 
@@ -164,9 +178,11 @@ def judge(runs, shots, refused=None):
                           else "replay-differs"),
         "ramff": verdict(play_fails(ramff)),
     }
+    if not shaped:
+        verdicts["play"] = verdicts["ramff"] = verdict("play-shape")
     if shots:
         verdicts["frames"] = verdict(run_stops(full) or compared("full"))
-        if not play_fails(ramff):
+        if shaped and not play_fails(ramff):
             verdicts["ramff"] = verdict(compared("ramff"))
     else:
         for name in ("play", "ramff"):
@@ -205,12 +221,15 @@ def script_stages(inputs, root):
             references = frames_tool.read_references(root)
         except Stop as stop:
             refused = stop.args
+        window = play_window(steps)
+        # Directions are taken from the minute of play alone.
+        nodir = steps if window is None else window[0] + with_inputs(
+            window[1], lambda mask: mask & ~DIRECTIONS)
         # Each run's steps, whether it writes frames and its RAM fill.
         plans = {
             "full": (steps, references is not None, 0),
             "replay": (steps, False, 0),
-            "nodir": (with_inputs(steps, lambda mask: mask & ~DIRECTIONS),
-                      False, 0),
+            "nodir": (nodir, False, 0),
             "ramff": (steps, references is not None, 255),
         }
         if references:
@@ -229,7 +248,7 @@ def script_stages(inputs, root):
                     shots[name] = compare_shots(frames, references)
     except Stop as stop:
         return [(name, *stop.args, ()) for name in STAGES[1:]]
-    verdicts = judge(runs, shots or None, refused)
+    verdicts = judge(runs, shots or None, refused, window is not None)
     return [(name, *verdicts[name],
              play_figures(runs["full"]) if name == "play" else ())
             for name in STAGES[1:]]

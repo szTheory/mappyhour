@@ -167,14 +167,23 @@ the tree had changes, a line for each stage and an overall last line.
 | `replay` | a second run of the script gives the same frames and counts |
 | `ramff` | the play checks and both references again, with the CPU's RAM and the video RAM filled 0xFF after loading |
 
-A script for it therefore has a `play` line, then at least 3600 frames of
-`hold` that use directions, before `shot gameplay`.
+A script for it has this shape, or `play` and `ramff` fail with `play-shape`:
+
+    hold 300              # anything may come before play
+    shot title
+    play                  # exactly once
+    hold 1800 p1-right    # at least 3600 frames after play must hold a
+    hold 600              # direction of either player; others may be mixed in
+    hold 1800 p1-left p1-t1
+    shot gameplay         # the last line
+
+The run without directions takes them out of the lines after `play` only.
 
 | Result | Reasons | Exit |
 | --- | --- | --- |
 | `PASS` | `none` | 0 |
 | `SKIPPED` | `no-files`, `cartridge-count`, `no-script`, or `no-reference` for a stage that needs a reference that was refused | 0 |
-| `FAIL` | those of the boot and frames tools, `video-unsupported` (any frame, not only a shot), `play-too-short`, `freeze`, `not-silent`, `control-started`, `directions-no-effect`, `replay-differs` | 1 |
+| `FAIL` | those of the boot and frames tools, `video-unsupported` (any frame, not only a shot), `play-too-short`, `freeze`, `not-silent`, `play-shape`, `control-started`, `directions-no-effect`, `replay-differs` | 1 |
 | `ERROR` | `script`, `tolerate`, `build`, `run`, `timeout`, `internal` or `log` | 2 |
 
 The last line is the worst of the stages in the order `FAIL`, `ERROR`,

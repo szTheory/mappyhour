@@ -218,6 +218,16 @@ def check_verdicts(tool):
     assert judged(nodir={"digest": "0" * 16})["play"] == \
         ("FAIL", "directions-no-effect")
 
+    # A script of the wrong shape passes neither play nor ramff.
+    runs = {name: a_run() for name in ("full", "replay", "idle", "ramff")}
+    runs["nodir"] = a_run(digest="1" * 16)
+    shots = {"full": matching, "ramff": matching, "idle": differing}
+    for seen in (shots, None):
+        found = tool.judge(runs, seen, ("FAIL", "reference-missing"),
+                           shaped=False)
+        for name in ("play", "ramff"):
+            assert found[name] == ("FAIL", "play-shape"), (name, found)
+
     # Without references nothing that needs one passes.
     runs = {name: a_run() for name in ("full", "replay", "ramff")}
     runs["nodir"] = a_run(digest="1" * 16)
@@ -232,6 +242,50 @@ def check_verdicts(tool):
             (("SKIPPED", "ERROR", "PASS"), "ERROR"),
             (("ERROR", "FAIL", "SKIPPED"), "FAIL")):
         assert tool.overall(results) == expected, results
+
+
+def check_window(tool):
+    """The script shape that the minute of play needs."""
+    def steps(*lines):
+        return tool.frames_tool.parse_script("\n".join(lines))
+
+    title, play, gameplay = "shot title", "play", "shot gameplay"
+    held, idle = "hold 3600 p2-down", "hold 3600 p1-t1"
+    for lines in (
+            (title, play, held, gameplay),
+            (title, "hold 9 p1-left", play, "hold 1800 p1-up", idle,
+             "hold 1800 p2-right", gameplay),
+            (play, title, held, gameplay)):
+        before, window = tool.play_window(steps(*lines))
+        assert before + window == steps(*lines), lines
+        assert before.endswith("P\n") and before.count("P\n") == 1, lines
+    for lines in (
+            (title, held, gameplay),
+            (title, play, play, held, gameplay),
+            (title, gameplay, play, held),
+            (title, play, held, gameplay, "hold 1"),
+            (play, held, gameplay, title),
+            (title, play, idle, gameplay),
+            (title, play, "hold 3599 p1-left", idle, gameplay),
+            (title, "hold 3600 p1-left", play, idle, gameplay),
+            (title, play, idle, gameplay, "hold 30 p1-left")):
+        assert tool.play_window(steps(*lines)) is None, lines
+
+
+def check_idle_minute(top, firmware):
+    """A minute of play that holds nothing, with input only after it."""
+    plant(top, firmware, stand_in(), script="""play
+hold 3600
+shot title
+hold 30 p1-left p1-t1
+shot gameplay
+""")
+    lines = run(top, 1)
+    assert lines[-1] == "private-qualify: FAIL", lines
+    found = verdicts(stages(lines))
+    assert found["play"] == ("FAIL", "play-shape"), lines
+    assert found["ramff"] == ("FAIL", "play-shape"), lines
+    assert found["frames"] == ("PASS", "none"), lines
 
 
 def check_freeze(top, firmware):
@@ -304,11 +358,14 @@ def check_no_build(top, firmware):
 
 
 CHECKS = (check_pass, check_freeze, check_filled_ram, check_no_files,
-          check_no_script, check_no_reference, check_no_build)
+          check_no_script, check_no_reference, check_no_build,
+          check_idle_minute)
 
 
 def main():
-    check_verdicts(load("private_qualify_tool", TOOL))
+    tool = load("private_qualify_tool", TOOL)
+    check_verdicts(tool)
+    check_window(tool)
     with tempfile.TemporaryDirectory() as work:
         firmware, _ = frames_test.stand_ins(work)
     for check in CHECKS:
