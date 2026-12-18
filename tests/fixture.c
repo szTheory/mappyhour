@@ -320,6 +320,127 @@ static void cartridge_stand_in(Program *program)
     jmp(program, loop);
 }
 
+/* Copy the firmware's vblank counter into the changing cell. */
+static void counter_cell(Program *program)
+{
+    lxi_d(program, MAPPY_RAM_BASE + 1);
+    emit(program, 0x2a);            /* LDAX D */
+    lxi_d(program, 0x3105);
+    emit(program, 0x3a);            /* STAX D */
+}
+
+/* Wait for the vblank counter to reach count, keeping the changing cell lit. */
+static void wait_vblank(Program *program, uint8_t count)
+{
+    uint16_t loop = here(program);
+    counter_cell(program);
+    emit2(program, 0x77, count);    /* EQI A,count: skip the jump if equal */
+    jmp(program, loop);
+}
+
+/* Clear the 512 map bytes: B and C count two passes of 256. */
+static void clear_map(Program *program)
+{
+    emit2(program, 0x69, 0x00);         /* MVI A,00h */
+    lxi_d(program, 0x3000);             /* the map, 1000h into video memory */
+    emit2(program, 0x6a, 0x01);         /* MVI B,01h */
+    emit2(program, 0x6b, 0xff);         /* MVI C,FFh */
+    uint16_t loop = here(program);
+    emit(program, 0x3c);                /* STAX D+ */
+    emit(program, 0x53);                /* DCR C: skips the jump at zero */
+    jmp(program, loop);
+    emit(program, 0x52);                /* DCR B: skips the jump at zero */
+    jmp(program, loop);
+}
+
+/* The start block at 3089h and the left block at 308Bh, in the colours the
+ * qualification's authored references use: 0xc4 yellow over green, 0xcc
+ * yellow and 0xee grey. */
+static void blocks(Program *program, uint8_t start, uint8_t left)
+{
+    lxi_d(program, 0x3089);
+    mvix_d(program, start);
+    lxi_d(program, 0x308b);
+    mvix_d(program, left);
+}
+
+/* A cartridge that shows its start block at once, waits for its hundredth
+ * frame whatever the input, then moves the block while player 1 Right is
+ * held. */
+static void self_start_cart(Program *program)
+{
+    emit(program, 'H');
+    clear_map(program);
+    blocks(program, 0xee, 0x00);
+    wait_vblank(program, 100);
+    uint16_t loop = here(program);
+    counter_cell(program);
+    select_column(program, 0xfd);
+    emit2(program, 0x57, 0x02);     /* OFFI A,02h: skip the jump while held */
+    size_t to_released = jmp_forward(program);
+    blocks(program, 0xc4, 0xcc);
+    jmp(program, loop);
+    land(program, to_released);
+    blocks(program, 0xee, 0x00);
+    jmp(program, loop);
+}
+
+/* A cartridge that moves its block by itself; player 1 trigger 1 moves it
+ * back while Right is not held. */
+static void self_move_cart(Program *program)
+{
+    emit(program, 'H');
+    clear_map(program);
+    blocks(program, 0xee, 0x00);
+    wait_vblank(program, 100);
+    uint16_t loop = here(program);
+    counter_cell(program);
+    select_column(program, 0xfd);
+    emit2(program, 0x57, 0x02);     /* OFFI A,02h: skip the jump while held */
+    size_t to_trigger = jmp_forward(program);
+    blocks(program, 0xc4, 0xcc);    /* Right held */
+    jmp(program, loop);
+    land(program, to_trigger);
+    select_column(program, 0xfe);
+    emit2(program, 0x57, 0x04);     /* OFFI A,04h: skip the jump while held */
+    size_t to_self = jmp_forward(program);
+    blocks(program, 0xc4, 0x00);    /* trigger 1 held, Right not */
+    jmp(program, loop);
+    land(program, to_self);
+    blocks(program, 0xc4, 0xcc);    /* by itself */
+    jmp(program, loop);
+}
+
+/* A cartridge whose video colour register changes only while player 1
+ * trigger 1 is held: an idle run never reaches its play state. */
+static void input_mode_cart(Program *program)
+{
+    emit(program, 'H');
+    uint16_t loop = here(program);
+    select_column(program, 0xfe);
+    emit2(program, 0x57, 0x04);     /* OFFI A,04h: skip the jump while held */
+    size_t to_released = jmp_forward(program);
+    lxi_d(program, 0x3403);
+    mvix_d(program, 0x5a);
+    jmp(program, loop);
+    land(program, to_released);
+    lxi_d(program, 0x3403);
+    mvix_d(program, 0x00);
+    jmp(program, loop);
+}
+
+/* A cartridge that changes the video mode register at its 135th vblank count
+ * and then loops: the end of a script is a different scene from its gameplay
+ * shot, which is taken before that count. */
+static void late_register_cart(Program *program)
+{
+    emit(program, 'H');
+    wait_vblank(program, 135);
+    lxi_d(program, 0x3400);
+    mvix_d(program, 0x00);
+    jmp(program, here(program));
+}
+
 /* CRC-32 as in zlib. */
 static uint32_t crc32_of(const uint8_t *bytes, size_t size)
 {
@@ -413,10 +534,23 @@ int main(int argc, char **argv)
         patch_crc(chr, sizeof(chr), 0xdb521533u);
         return put(chr, sizeof(chr));
     }
-    if (strcmp(argv[1], "cart") == 0) {
+    if (strcmp(argv[1], "cart") == 0 ||
+        strcmp(argv[1], "self-start") == 0 ||
+        strcmp(argv[1], "self-move") == 0 ||
+        strcmp(argv[1], "input-mode") == 0 ||
+        strcmp(argv[1], "late-register") == 0) {
         uint8_t cart[MAPPY_CART_SIZE] = {0};
         Program program = cartridge_program(cart, 0);
-        cartridge_stand_in(&program);
+        if (strcmp(argv[1], "cart") == 0)
+            cartridge_stand_in(&program);
+        else if (strcmp(argv[1], "self-start") == 0)
+            self_start_cart(&program);
+        else if (strcmp(argv[1], "self-move") == 0)
+            self_move_cart(&program);
+        else if (strcmp(argv[1], "input-mode") == 0)
+            input_mode_cart(&program);
+        else
+            late_register_cart(&program);
         return put(cart, sizeof(cart));
     }
     if (strcmp(argv[1], "miss") == 0)

@@ -2,10 +2,11 @@
 """usage: private-qualify.py [--root DIR]
 
 Qualifies a build of this source tree on the owner's firmware and cartridge:
-the boot, the reference frames, the scripted play run, a matching replay and a
-run with RAM filled 0xFF. It prints fixed names and integers only and writes
-the same lines to DIR/qualify/log.txt. DIR is the repository's .local directory
-by default. Inputs are read from DIR/owner and DIR/reference.
+the boot, the reference frames, the scripted play run with its no-input control
+and the effect of the directions, a matching replay and a run with RAM filled
+0xFF. It prints fixed names and integers only and writes the same lines to
+DIR/qualify/log.txt. DIR is the repository's .local directory by default.
+Inputs are read from DIR/owner and DIR/reference.
 
 Exit status: 0 PASS or SKIPPED, 1 FAIL, 2 ERROR or usage.
 """
@@ -62,6 +63,10 @@ STATE_HZ = 2000000  # MAPPY_STATE_HZ of src/machine.h
 PLAY_FRAMES_MIN = 3600  # a minute of play
 # Assumed: about ten seconds of one unchanged picture is a hung game.
 FREEZE_FRAMES = 600
+# Assumed: the idle picture must differ from the moved reference by at least
+# this share of the movement's effect. Idle differing pixels times the
+# denominator must reach the effect times the numerator.
+CONTROL_SHARE = (1, 2)
 
 
 def with_inputs(steps, change):
@@ -73,10 +78,11 @@ def with_inputs(steps, change):
 
 
 def play_window(steps):
-    """The steps up to the one "P" and from there, or None unless what follows
-    it holds a direction for at least a minute and ends in the gameplay shot."""
+    """The steps up to the one "P" and from there, or None unless exactly one
+    play line is there and at least a minute of direction frames follows it,
+    wherever the gameplay shot and the end of the script fall."""
     before, mark, window = steps.partition("P\n")
-    if not mark or "P\n" in window or not window.endswith("S gameplay\n"):
+    if not mark or "P\n" in window:
         return None
     held = sum(
         int(frames) for frames, mask in
@@ -180,27 +186,35 @@ def play_fails(run):
     return "not-silent" if run["nonzero_samples"] else None
 
 
-def judge(runs, shots, refused=None, shaped=True):
+def judge(runs, shots, refused=None, shaped=True, effect=None):
     """The result and reason of the frames, play, replay and ramff stages.
     runs holds the full, replay, nodir and ramff runs; shots the comparison
-    reason of each shot of the full, idle and ramff runs. Without usable
-    references shots is None, refused is the result and reason of the frames
-    stage and there is no idle run. shaped is whether play_window took the
-    script: without that neither play check can pass."""
+    reason and differing pixels of each shot of the full, idle and ramff runs.
+    Without usable references shots is None, refused is the result and reason
+    of the frames stage and there is no idle run. effect is the number of
+    pixels by which the gameplay shot differs when the directions are taken
+    out, or None when there is no picture to measure it in. shaped is whether
+    play_window took the script: without that neither play check can pass."""
     def verdict(reason):
         return ("PASS", "none") if reason is None else ("FAIL", reason)
 
     def compared(name):
-        return next((reason for reason in shots[name].values()
+        return next((reason for reason, _ in shots[name].values()
                      if reason != "none"), None)
 
     full, ramff = runs["full"], runs["ramff"]
     controls = [runs[name] for name in ("idle", "nodir") if name in runs]
     play = play_fails(full) or next(
         (reason for reason in map(run_stops, controls) if reason), None)
-    if not play and shots and shots["idle"]["gameplay"] == "none":
-        play = "control-started"
-    if not play and runs["nodir"]["digest"] == full["digest"]:
+    # The control can show only that no input draws something else: its picture
+    # must differ from the moved reference by an assumed share of the effect.
+    # There is no start signal to claim more.
+    if not play and shots:
+        idle = shots["idle"]["gameplay"][1]
+        if idle * CONTROL_SHARE[1] < effect * CONTROL_SHARE[0]:
+            play = "control-moved"
+    if not play and ((effect is not None and effect == 0) or
+                     runs["nodir"]["digest"] == full["digest"]):
         play = "directions-no-effect"
     verdicts = {
         "frames": refused,
@@ -228,8 +242,10 @@ def overall(results):
                 if kind in results)
 
 
-def play_figures(run):
+def play_figures(run, effect):
     figures = [(name, run[name]) for name in PLAY_FIGURES]
+    if effect is not None:
+        figures.append(("effect", effect))
     # Guest time over wall time, in tenths.
     figures.append(("realtime_x10", run["cycles"] * 10 * 1000000 //
                     (STATE_HZ * max(run["elapsed_us"], 1))))
@@ -237,10 +253,23 @@ def play_figures(run):
 
 
 def compare_shots(frames, references):
-    """A shot the run did not reach is a mismatch."""
-    return {name: frames_tool.compare(frames[name], *references[name])[0]
-            if name in frames else "mismatch"
+    """The reason and differing pixels of each shot; a shot the run did not
+    reach is a mismatch over the whole picture."""
+    return {name: frames_tool.compare(frames[name], *references[name])[:2]
+            if name in frames else ("mismatch", len(references[name][0]))
             for name in frames_tool.SHOTS}
+
+
+def movement_effect(frames, references):
+    """The pixels outside the tolerated ones by which the gameplay shot differs
+    when the directions are taken out, or None when there is no picture to
+    measure it in."""
+    if not references or "gameplay" not in frames.get("full", {}) or \
+            "gameplay" not in frames.get("nodir", {}):
+        return None
+    tolerated = references["gameplay"][1]
+    return sum(a != b and at not in tolerated for at, (a, b) in enumerate(
+        zip(frames["full"]["gameplay"], frames["nodir"]["gameplay"])))
 
 
 def script_stages(inputs, root):
@@ -256,16 +285,18 @@ def script_stages(inputs, root):
         # Directions are taken from the minute of play alone.
         nodir = steps if window is None else window[0] + with_inputs(
             window[1], lambda mask: mask & ~DIRECTIONS)
-        # Each run's steps, whether it writes frames and its RAM fill.
+        # Each run's steps, whether it writes frames and its RAM fill. The run
+        # without directions draws too, so its gameplay frame can be compared
+        # with the full run's.
         plans = {
             "full": (steps, references is not None, 0),
             "replay": (steps, False, 0),
-            "nodir": (nodir, False, 0),
+            "nodir": (nodir, references is not None, 0),
             "ramff": (steps, references is not None, 255),
         }
         if references:
             plans["idle"] = with_inputs(steps, lambda mask: 0), True, 0
-        runs, shots = {}, {}
+        runs, shots, frames = {}, {}, {}
         with tempfile.TemporaryDirectory(
                 prefix="mappyhour-qualify-") as work:
             binary = os.path.join(work, "play-run")
@@ -273,15 +304,16 @@ def script_stages(inputs, root):
             for name, (lines, drawn, fill) in plans.items():
                 folder = os.path.join(work, name)
                 os.mkdir(folder)
-                runs[name], frames = frames_tool.run_steps(
+                runs[name], frames[name] = frames_tool.run_steps(
                     binary, inputs, lines, folder, drawn, fill)
                 if drawn:
-                    shots[name] = compare_shots(frames, references)
+                    shots[name] = compare_shots(frames[name], references)
     except Stop as stop:
         return [(name, *stop.args, ()) for name in STAGES[1:]]
-    verdicts = judge(runs, shots or None, refused, window is not None)
+    effect = movement_effect(frames, references)
+    verdicts = judge(runs, shots or None, refused, window is not None, effect)
     return [(name, *verdicts[name],
-             play_figures(runs["full"]) if name == "play" else ())
+             play_figures(runs["full"], effect) if name == "play" else ())
             for name in STAGES[1:]]
 
 

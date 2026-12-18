@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""usage: private-oracle.py {state|notes|render|frames} [--root DIR]
-                         [--reference NAME] [--only SHOT]
+"""usage: private-oracle.py {state|notes|render|frames|tail|idle|effect}
+                         [--root DIR] [--reference NAME] [--only SHOT]
+                         [--against NAME]
 
 The state oracle: runs the owner's input script on the MappyHour machine,
 headless and bounded, and compares the video memory it holds at each shot
@@ -26,6 +27,15 @@ The notes command runs the boot at its three latencies and the owner's script
 at the default one, and appends the bank-select value and the first unknown
 sound byte of each run to DIR/NAME/notes.local, which Git must ignore. It
 prints fixed words and run counts and never a value.
+
+The tail command runs the script with a raw dump after its last line and says
+whether the four video registers there are the gameplay shot's
+(scene_end=same) or not. The idle command runs the script with every input held
+at zero and one dump at the gameplay shot's frame; it reports a FINDING when
+the idle registers equal the scripted run's there, because this target reaches
+a play-like screen by itself, and PASS when they differ. The effect command
+counts the pixels by which the gameplay pictures of two reference folders
+differ.
 
 Exit status: 0 PASS or SKIPPED, 1 FAIL, 2 ERROR or usage.
 """
@@ -69,8 +79,9 @@ DRAW_PRIORITY = ("shot-missing", "reference-format", "reference-uniform",
                  "video-unsupported", "mismatch")
 PIXELS = frames.WIDTH * frames.HEIGHT
 VISIBLE_X, VISIBLE_Y = 24, 23  # of the visible window in the 256 by 256 plane
-USAGE = ("usage: private-oracle.py {state|notes|render|frames} [--root DIR] "
-         "[--reference NAME] [--only SHOT]\n")
+USAGE = ("usage: private-oracle.py "
+         "{state|notes|render|frames|tail|idle|effect} [--root DIR] "
+         "[--reference NAME] [--only SHOT] [--against NAME]\n")
 NAME = re.compile("[a-z0-9-]+")
 STATUS = {"SKIPPED": 0, "PASS": 0, "FAIL": 1, "ERROR": 2}
 
@@ -392,6 +403,88 @@ def notes(root, reference):
     return 0
 
 
+def no_input(steps):
+    """The step lines with every input mask zero."""
+    return re.sub(r"^(H [0-9]+ )[0-9]+$", r"\g<1>0", steps, flags=re.M)
+
+
+def read_dump(work, name):
+    """A raw dump a run wrote, or None when it did not reach it."""
+    path = os.path.join(work, name)
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as stream:
+        return stream.read()
+
+
+def tail(root, reference):
+    """Whether the video registers after the script's last line are the
+    gameplay shot's."""
+    inputs = boot.find_inputs(os.path.join(root, "owner"))
+    events = frames.read_timeline(root, reference)
+    steps = dump_steps(events) + "V tail\n"
+    with tempfile.TemporaryDirectory(prefix="mappyhour-oracle-") as work:
+        binary = os.path.join(work, "play-run")
+        boot.build(binary, "tools/play-run.c")
+        run, dumps = frames.run_steps(binary, inputs, steps, work)
+        end = read_dump(work, "tail")
+    if run["stop"] != "none" or "gameplay" not in dumps or end is None or \
+            len(end) != DUMP_SIZE or len(dumps["gameplay"]) != DUMP_SIZE:
+        raise Stop("FAIL", "guest-stop")
+    same = end[-4:] == dumps["gameplay"][-4:]
+    print("private-oracle: scene_end=%s" % ("same" if same else "changed"))
+    if not same:
+        raise Stop("FAIL", "scene-changed")
+    print("private-oracle: PASS")
+    return 0
+
+
+def idle(root, reference):
+    """Whether an idle run holds the same video registers at the gameplay
+    shot as the scripted run: this target reaches a play-like screen by
+    itself, so that is a finding about the guest, not a failure."""
+    inputs = boot.find_inputs(os.path.join(root, "owner"))
+    events = frames.read_timeline(root, reference)
+    steps = dump_steps(events)
+    with tempfile.TemporaryDirectory(prefix="mappyhour-oracle-") as work:
+        binary = os.path.join(work, "play-run")
+        boot.build(binary, "tools/play-run.c")
+        run, dumps = frames.run_steps(binary, inputs, steps, work)
+        quiet_run, quiet = frames.run_steps(
+            binary, inputs, no_input(steps), work)
+    if run["stop"] != "none" or quiet_run["stop"] != "none" or \
+            "gameplay" not in dumps or "gameplay" not in quiet or \
+            len(dumps["gameplay"]) != DUMP_SIZE or \
+            len(quiet["gameplay"]) != DUMP_SIZE:
+        raise Stop("FAIL", "guest-stop")
+    same = dumps["gameplay"][-4:] == quiet["gameplay"][-4:]
+    print("private-oracle: idle_registers=%s" % ("same" if same else "differ"))
+    if same:
+        print("private-oracle: FINDING reason=idle-reaches-play-state")
+        return 0
+    print("private-oracle: PASS")
+    return 0
+
+
+def effect(root, reference, against):
+    """The pixels by which the gameplay pictures of two reference folders
+    differ."""
+    numbers = frames.colour_numbers()
+    pictures = {}
+    for name in (reference, against):
+        path = os.path.join(root, name, "gameplay.png")
+        if not os.path.isfile(path):
+            raise Stop("FAIL", "reference-missing")
+        picture = frames.read_reference(path, numbers)
+        if frames.uniform(picture, frozenset()):
+            raise Stop("FAIL", "reference-uniform")
+        pictures[name] = picture
+    print("private-oracle: effect=%d" % sum(
+        a != b for a, b in zip(pictures[reference], pictures[against])))
+    print("private-oracle: PASS")
+    return 0
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # The message would repeat an argument, which may be a path.
@@ -402,14 +495,21 @@ def main():
     parser = Parser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True,
                                      parser_class=Parser)
-    for name in ("state", "notes", "render", "frames"):
+    for name in ("state", "notes", "render", "frames", "tail", "idle"):
         sub = commands.add_parser(name)
         sub.add_argument("--root", default=os.path.join(ROOT, ".local"))
         sub.add_argument("--reference", default="reference")
         if name in ("render", "frames"):
             sub.add_argument("--only", choices=frames.SHOTS)
+    sub = commands.add_parser("effect")
+    sub.add_argument("--root", default=os.path.join(ROOT, ".local"))
+    sub.add_argument("--reference", default="reference")
+    sub.add_argument("--against", required=True)
     arguments = parser.parse_args()
     if not NAME.fullmatch(arguments.reference):
+        parser.error("")
+    if arguments.command == "effect" and \
+            not NAME.fullmatch(arguments.against):
         parser.error("")
     root = os.path.abspath(arguments.root)
     try:
@@ -418,6 +518,12 @@ def main():
         if arguments.command in ("render", "frames"):
             return comparison(root, arguments.reference, arguments.only,
                               arguments.command == "frames")
+        if arguments.command == "tail":
+            return tail(root, arguments.reference)
+        if arguments.command == "idle":
+            return idle(root, arguments.reference)
+        if arguments.command == "effect":
+            return effect(root, arguments.reference, arguments.against)
         return run(root, arguments.reference)
     except (Exception, KeyboardInterrupt) as error:
         stop = error if isinstance(error, Stop) else translated(error)

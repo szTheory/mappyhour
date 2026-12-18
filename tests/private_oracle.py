@@ -30,6 +30,10 @@ hold 30 p1-t1
 shot gameplay
 """
 SHOT_FRAMES = {"title": 30, "gameplay": 60}
+# A gameplay shot with room after it for a late change.
+TAIL_SCRIPT = SCRIPT + "hold 10\n"
+# The self-starting cartridges of tests/fixture.c, filled in by main.
+STAND_INS = {}
 
 
 def load(name, path):
@@ -235,14 +239,19 @@ def check_skipped(top, dumps, firmware, cart):
 
 def check_usage(top, dumps, firmware, cart):
     """A usage error names no argument."""
-    usage = ("usage: private-oracle.py {state|notes|render|frames} "
-             "[--root DIR] [--reference NAME] [--only SHOT]\n")
+    usage = ("usage: private-oracle.py "
+             "{state|notes|render|frames|tail|idle|effect} [--root DIR] "
+             "[--reference NAME] [--only SHOT] [--against NAME]\n")
     for arguments in ([], ["/planted/title"], ["state", "--root"],
                       ["state", "--reference", "A/B"],
                       ["state", "--reference", ""], ["state", "--planted=/x"],
                       ["render", "--only", "other"],
                       ["render", "--only", "/planted/title"],
-                      ["frames", "--only"], ["state", "--only", "title"]):
+                      ["frames", "--only"], ["state", "--only", "title"],
+                      ["effect"], ["effect", "--against", "A/B"],
+                      ["effect", "--reference", "A/B", "--against", "x"],
+                      ["tail", "--only", "title"],
+                      ["idle", "--against", "x"]):
         result = subprocess.run(
             [sys.executable, "-I", TOOL, *arguments], cwd=top,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -720,15 +729,85 @@ def check_frames(top, dumps, firmware, cart):
         ["private-oracle: FAIL reason=reference-uniform"]
 
 
+def check_tail(top, dumps, firmware, cart):
+    """The registers after the last line against the gameplay shot's."""
+    plant(top, firmware, cart, script=TAIL_SCRIPT)
+    assert run_as("tail", top, 0) == [
+        "private-oracle: scene_end=same", "private-oracle: PASS"]
+    # A cartridge that changes a register between the shot and the end.
+    late = os.path.join(top, "late")
+    plant(late, firmware, STAND_INS["late-register"], script=TAIL_SCRIPT)
+    assert run_as("tail", late, 1) == [
+        "private-oracle: scene_end=changed",
+        "private-oracle: FAIL reason=scene-changed"]
+    # A run that stops before the end never reaches the extra dump.
+    stopped = os.path.join(top, "stopped")
+    plant(stopped, firmware, frames_test.ILLEGAL.ljust(8192, b"\x00"),
+          script=TAIL_SCRIPT)
+    assert run_as("tail", stopped, 1) == \
+        ["private-oracle: FAIL reason=guest-stop"]
+
+
+def check_idle(top, dumps, firmware, cart):
+    """The idle run's registers at the gameplay shot. Both self-starting
+    stand-ins reach the same registers with no input; one that changes a
+    register only on input does not."""
+    for name in ("self-start", "self-move"):
+        case = os.path.join(top, name)
+        plant(case, firmware, STAND_INS[name], script=SCRIPT)
+        assert run_as("idle", case, 0) == [
+            "private-oracle: idle_registers=same",
+            "private-oracle: FINDING reason=idle-reaches-play-state"], name
+    case = os.path.join(top, "input-mode")
+    plant(case, firmware, STAND_INS["input-mode"], script=SCRIPT)
+    assert run_as("idle", case, 0) == [
+        "private-oracle: idle_registers=differ", "private-oracle: PASS"]
+    stopped = os.path.join(top, "stopped")
+    plant(stopped, firmware, frames_test.ILLEGAL.ljust(8192, b"\x00"),
+          script=SCRIPT)
+    assert run_as("idle", stopped, 1) == \
+        ["private-oracle: FAIL reason=guest-stop"]
+
+
+def check_effect(top, dumps, firmware, cart):
+    """The pixels by which two gameplay pictures differ."""
+    _, numbers = pair()
+    one = rgb_png(numbers["gameplay"])
+    two = rgb_png(numbers["gameplay"], [(100, 100, 3)])
+    cases = (
+        ("one", one, two, 0, ["private-oracle: effect=1",
+                              "private-oracle: PASS"]),
+        ("same", one, one, 0, ["private-oracle: effect=0",
+                               "private-oracle: PASS"]),
+        ("missing", one, None, 1, ["private-oracle: FAIL "
+                                   "reason=reference-missing"]),
+        ("uniform", one, frames_test.png(frames_test.picture()), 1,
+         ["private-oracle: FAIL reason=reference-uniform"]),
+        ("size", one, frames_test.png([[1] * 100] * 100), 1,
+         ["private-oracle: FAIL reason=reference-size"]),
+        ("garbage", one, b"not a png", 1,
+         ["private-oracle: FAIL reason=reference-format"]))
+    for name, first, second, status, expected in cases:
+        case = os.path.join(top, name)
+        write(os.path.join(case, "local", "one", "gameplay.png"), first)
+        if second is not None:
+            write(os.path.join(case, "local", "two", "gameplay.png"), second)
+        assert run_as("effect", case, status, "--reference", "one",
+                      "--against", "two") == expected, name
+
+
 CHECKS = (check_notes, check_shareable, check_pass, check_shifted,
           check_regions, check_reference, check_missing, check_skipped,
           check_usage, check_render, check_sprite_render, check_semi_render,
-          check_render_floors, check_layers, check_frames)
+          check_render_floors, check_layers, check_frames, check_tail,
+          check_idle, check_effect)
 
 
 def main():
     with tempfile.TemporaryDirectory() as work:
-        firmware, cart = frames_test.stand_ins(work)
+        firmware, cart, *more = frames_test.stand_ins(
+            work, ("firmware", "cart", "self-start", "self-move",
+                   "input-mode", "late-register"))
         firmware_path = os.path.join(work, "firmware")
         cart_path = os.path.join(work, "cart")
         write(firmware_path, firmware)
@@ -738,6 +817,8 @@ def main():
                   for offset in range(-SPREAD, SPREAD + 1)
                   for shift in (0, 1, 2)}
         dumps = machine_dumps(work, firmware_path, cart_path, wanted)
+    STAND_INS.update(zip(("self-start", "self-move", "input-mode",
+                          "late-register"), more))
     for check in CHECKS:
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), dumps, firmware, cart)
