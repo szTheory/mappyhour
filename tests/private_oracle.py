@@ -10,6 +10,7 @@ never read.
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -229,7 +230,7 @@ def check_skipped(top, dumps, firmware, cart):
 
 def check_usage(top, dumps, firmware, cart):
     """A usage error names no argument."""
-    usage = ("usage: private-oracle.py state [--root DIR] "
+    usage = ("usage: private-oracle.py {state|notes} [--root DIR] "
              "[--reference NAME]\n")
     for arguments in ([], ["/planted/title"], ["state", "--root"],
                       ["state", "--reference", "A/B"],
@@ -244,7 +245,102 @@ def check_usage(top, dumps, firmware, cart):
                              result.stderr)
 
 
-CHECKS = (check_pass, check_shifted, check_regions, check_reference,
+# 'H', MVI A,20h; MOV PC,A (a bank select), a store of 7Fh to 3600h (an
+# unknown sound byte), then a jump to itself.
+NOTES_CART = (b"H\x69\x20\x4d\xc2\x24\x00\x36\x4a\x7f\x54\x0a\x80"
+              .ljust(8192, b"\x00"))
+
+
+def notes_run(top, status, *arguments):
+    local = os.path.join(top, "local")
+    result = subprocess.run(
+        [sys.executable, "-I", TOOL, "notes", "--root", local, *arguments],
+        cwd=top, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True, timeout=600)
+    assert result.returncode == status, (result.returncode, result.stdout,
+                                         result.stderr)
+    assert result.stderr == "", result.stderr
+    for planted in (top, "planted", ".rom", "upd", "local", "owner", "/",
+                    "127", "bank_value"):
+        assert planted not in result.stdout, (planted, result.stdout)
+    return result.stdout.splitlines()
+
+
+def git(top, *arguments):
+    subprocess.run(["git", "-C", top, *arguments], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   env={k: v for k, v in os.environ.items()
+                        if not k.startswith("GIT_")})
+
+
+def check_notes(top, dumps, firmware, cart):
+    """The notes hold the values and the console never does."""
+    plant(top, firmware, NOTES_CART)
+    git(top, "init", "-q")
+    # Git would offer to commit the folder: refused, nothing written.
+    assert notes_run(top, 2) == ["private-oracle: ERROR reason=root-not-ignored"]
+    assert not os.path.exists(os.path.join(top, "local", "reference",
+                                           "notes.local"))
+    with open(os.path.join(top, ".gitignore"), "w") as stream:
+        stream.write("local/\n")
+    assert notes_run(top, 0) == [
+        "private-oracle: notes=written boot_runs=3 play_runs=1"]
+    with open(os.path.join(top, "local", "reference", "notes.local")) as stream:
+        lines = stream.read().splitlines()
+    assert len(lines) == 4, lines
+    for line in lines:
+        assert " bank_selects=1 bank_value=1 sound_unknown=1 " \
+               "sound_unknown_byte=127" in line, line
+    assert [line.split()[0] for line in lines] == \
+        ["boot", "boot", "boot", "play"]
+    assert [line.split()[1] for line in lines[:3]] == \
+        ["latency=50", "latency=170", "latency=1000"]
+    # No files is a skip, and a link as the notes file is refused.
+    empty = os.path.join(top, "empty")
+    os.makedirs(os.path.join(empty, "local"))
+    assert notes_run(empty, 0) == ["private-oracle: SKIPPED reason=no-files"]
+    link = os.path.join(top, "link")
+    plant(link, firmware, NOTES_CART)
+    os.symlink("elsewhere", os.path.join(link, "local", "reference",
+                                         "notes.local"))
+    assert notes_run(link, 2) == ["private-oracle: ERROR reason=notes-file"]
+    assert not os.path.exists(os.path.join(link, "elsewhere"))
+
+
+def check_shareable(top, dumps, firmware, cart):
+    """The shareable output is the same with and without the notes path."""
+    plant(top, firmware, NOTES_CART)
+    inputs = tool.boot.find_inputs(os.path.join(top, "local", "owner"))
+    boot_binary = os.path.join(top, "boot-run")
+    play_binary = os.path.join(top, "play-run")
+    tool.boot.build(boot_binary)
+    tool.boot.build(play_binary, "tools/play-run.c")
+    steps = os.path.join(top, "steps")
+    with open(steps, "w") as stream:
+        stream.write("H 3 0\nS a\nH 2 0\n")
+    for index, binary, tail in ((0, boot_binary, []),
+                                (1, play_binary, [steps, "-", "0"])):
+        outputs = []
+        for extra in ([], [os.path.join(top, "n%d" % index)]):
+            result = subprocess.run([binary, *inputs, *tail, *extra],
+                                    cwd=top, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=300)
+            outputs.append((result.returncode, result.stdout, result.stderr))
+        if index == 1:
+            # Elapsed time differs between runs; compare the rest.
+            outputs = [(a, re.sub(rb" elapsed_us=\d+", b"", b), c)
+                       for a, b, c in outputs]
+        assert outputs[0] == outputs[1], index
+        assert os.path.isfile(os.path.join(top, "n%d" % index))
+        # Any other count is an unusable call.
+        result = subprocess.run(
+            [binary, *inputs, *tail, os.path.join(top, "x"), "y"], cwd=top,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        assert result.returncode == 2 and result.stdout == b"", index
+        assert not os.path.exists(os.path.join(top, "x"))
+
+
+CHECKS = (check_notes, check_shareable, check_pass, check_shifted, check_regions, check_reference,
           check_missing, check_skipped, check_usage)
 
 

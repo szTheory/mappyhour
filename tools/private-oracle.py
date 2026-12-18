@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""usage: private-oracle.py state [--root DIR] [--reference NAME]
+"""usage: private-oracle.py {state|notes} [--root DIR] [--reference NAME]
 
 The state oracle: runs the owner's input script on the MappyHour machine,
 headless and bounded, and compares the video memory it holds at each shot
@@ -8,6 +8,11 @@ involved. It prints fixed names and integers only. DIR is the repository's
 .local directory by default. Inputs are read from DIR/owner and DIR/NAME,
 NAME being "reference" by default, and nothing is written under DIR.
 
+The notes command runs the boot at its three latencies and the owner's script
+at the default one, and appends the bank-select value and the first unknown
+sound byte of each run to DIR/NAME/notes.local, which Git must ignore. It
+prints fixed words and run counts and never a value.
+
 Exit status: 0 PASS or SKIPPED, 1 FAIL, 2 ERROR or usage.
 """
 
@@ -15,6 +20,7 @@ import argparse
 import importlib.util
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -35,6 +41,8 @@ def load(name, filename):
 
 frames = load("private_frames", "private-frames.py")
 boot = frames.boot
+trace = load("private_trace", "private-trace.py")
+NOTES = "notes.local"
 
 # Video memory from 2000h to 3403h, as the machine holds it.
 DUMP_SIZE = 0x1404
@@ -152,10 +160,55 @@ def run(root, reference):
     return 0
 
 
+def notes(root, reference):
+    """Appends each run's two values to the notes file; prints counts only."""
+    inputs = boot.find_inputs(os.path.join(root, "owner"))
+    events = frames.read_timeline(root, reference)
+    folder = os.path.join(root, reference)
+    path = os.path.join(folder, NOTES)
+    trace.check_ignored(folder)
+    # A link would carry the writes somewhere else.
+    if os.path.islink(path) or (os.path.exists(path)
+                                and not os.path.isfile(path)):
+        raise Stop("ERROR", "notes-file")
+    with open(path, "w", encoding="ascii"):
+        pass
+    steps = frames.step_text(events)
+    with tempfile.TemporaryDirectory(prefix="mappyhour-notes-") as work:
+        boot_binary = os.path.join(work, "boot-run")
+        play_binary = os.path.join(work, "play-run")
+        boot.build(boot_binary)
+        boot.build(play_binary, "tools/play-run.c")
+        step_file = os.path.join(work, "steps")
+        with open(step_file, "w", encoding="ascii") as stream:
+            stream.write(steps)
+        commands = ([boot_binary, *inputs, path],
+                    [play_binary, *inputs, step_file, "-", "0", path])
+        for command in commands:
+            try:
+                result = subprocess.run(
+                    command, cwd=work, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=boot.RUN_BOUND)
+            except subprocess.TimeoutExpired:
+                raise Stop("ERROR", "timeout")
+            if result.returncode not in (0, 1):
+                raise Stop("ERROR", "run")
+    with open(path, encoding="ascii") as stream:
+        lines = stream.read().splitlines()
+    boots = sum(line.startswith("boot ") for line in lines)
+    plays = sum(line.startswith("play ") for line in lines)
+    if boots != 3 or plays != 1:
+        raise Stop("ERROR", "notes-count")
+    print("private-oracle: notes=written boot_runs=%d play_runs=%d"
+          % (boots, plays))
+    return 0
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # The message would repeat an argument, which may be a path.
-        self.exit(2, "usage: private-oracle.py state [--root DIR] "
+        self.exit(2, "usage: private-oracle.py {state|notes} [--root DIR] "
                   "[--reference NAME]\n")
 
 
@@ -163,14 +216,17 @@ def main():
     parser = Parser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True,
                                      parser_class=Parser)
-    state = commands.add_parser("state")
-    state.add_argument("--root", default=os.path.join(ROOT, ".local"))
-    state.add_argument("--reference", default="reference")
+    for name in ("state", "notes"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--root", default=os.path.join(ROOT, ".local"))
+        sub.add_argument("--reference", default="reference")
     arguments = parser.parse_args()
     if not NAME.fullmatch(arguments.reference):
         parser.error("")
     root = os.path.abspath(arguments.root)
     try:
+        if arguments.command == "notes":
+            return notes(root, arguments.reference)
         return run(root, arguments.reference)
     except (Exception, KeyboardInterrupt) as error:
         stop = error if isinstance(error, Stop) else translated(error)
