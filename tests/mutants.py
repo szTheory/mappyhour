@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Negative controls of tests/cpu.c and tests/retail.c.
+"""Negative controls of tests/cpu.c, tests/retail.c and tests/video.c.
 
 Each mutant is one textual substitution in a temporary copy of the sources. It
 must match exactly once and compile, and its test must then die on an
@@ -79,6 +79,66 @@ RETAIL_MUTANTS = [
 ]
 
 
+# Each row of the renderer is one rule of docs/video.md; every rule has one.
+# The order of the rows follows the drawing: mode, window, clip, glyph, colours
+# and the guards that refuse a scene before a pixel is written.
+VIDEO_MUTANTS = [
+    ("whitelist weakened to a bit test", "src/video.c",
+     "if (!mode_supported(mode))",
+     "if (!mode_supported(mode) && (mode & 0x02) == 0)",
+     "Assertion"),
+    ("window x offset off by one", "src/video.c",
+     "VISIBLE_X = 24,", "VISIBLE_X = 25,", "Assertion"),
+    ("window y offset off by one", "src/video.c",
+     "VISIBLE_Y = 23", "VISIBLE_Y = 24", "Assertion"),
+    ("clip column limit off by one", "src/video.c",
+     "(size_t)(machine->video[CLIP_OFFSET] & 0x0f) * 2;",
+     "(size_t)(machine->video[CLIP_OFFSET] & 0x0f) * 2 + 1;", "Assertion"),
+    ("clip row limit off by one", "src/video.c",
+     "size_t rows = (size_t)(machine->video[CLIP_OFFSET] >> 4);",
+     "size_t rows = (size_t)(machine->video[CLIP_OFFSET] >> 4) + 1;",
+     "Assertion"),
+    ("glyph bit order reversed", "src/video.c",
+     "(glyph >> (7u - column))", "(glyph >> column)",
+     "Assertion"),
+    ("glyph row order reversed", "src/video.c",
+     "size_t row = plane_y % CELL_HEIGHT;",
+     "size_t row = CELL_HEIGHT - 1 - plane_y % CELL_HEIGHT;", "Assertion"),
+    ("lower eight rows of a text cell left unfilled", "src/video.c",
+     "if (row >= GLYPH_ROWS)\n        return colours->background;",
+     "if (row >= GLYPH_ROWS)\n        return colours->fill;", "Assertion"),
+    ("text foreground and background exchanged", "src/video.c",
+     "colours.foreground = (uint8_t)(machine->video[TEXT_COLOR_OFFSET] >> 4);\n"
+     "    colours.background = machine->video[TEXT_COLOR_OFFSET] & 0x0f;",
+     "colours.foreground = machine->video[TEXT_COLOR_OFFSET] & 0x0f;\n"
+     "    colours.background = (uint8_t)"
+     "(machine->video[TEXT_COLOR_OFFSET] >> 4);",
+     "Assertion"),
+    ("text background taken from the fill register", "src/video.c",
+     "colours.background = machine->video[TEXT_COLOR_OFFSET] & 0x0f;",
+     "colours.background = machine->video[BACKGROUND_OFFSET] & 0x0f;",
+     "Assertion"),
+    ("fill taken from the high nibble", "src/video.c",
+     "colours.fill = machine->video[BACKGROUND_OFFSET] & 0x0f;",
+     "colours.fill = (uint8_t)(machine->video[BACKGROUND_OFFSET] >> 4);",
+     "Assertion"),
+    ("sprite guard removed", "src/video.c",
+     "if (sprites_active(machine))",
+     "if (sprites_active(machine) && 0)", "Assertion"),
+    ("semi guard removed", "src/video.c",
+     "if (semi_cells_present(machine, columns, rows))",
+     "if (semi_cells_present(machine, columns, rows) && 0)", "Assertion"),
+    ("text drawn without a character ROM", "src/video.c",
+     "if (text_needed && !machine->chr_present)",
+     "if (text_needed && !machine->chr_present && 0)", "Assertion"),
+    ("UNSUPPORTED returned after pixels were written", "src/video.c",
+     "    if (verdict != MAPPY_RENDER_OK)\n        return verdict;",
+     "    if (verdict != MAPPY_RENDER_OK)\n"
+     "        return (memset(pixels, 0, MAPPY_SCREEN_PIXELS), verdict);",
+     "Assertion"),
+]
+
+
 class Failure(Exception):
     pass
 
@@ -150,6 +210,8 @@ def main():
                 ("cpu.c", ["cpu.c"], ["src/cpu.c"], [], CPU_MUTANTS),
                 ("retail.c", ["retail.c", "checkpoint.h", "fixture.c"],
                  core_sources(root), stand_ins(root, work), RETAIL_MUTANTS),
+                ("video.c", ["video.c"], core_sources(root), [],
+                 VIDEO_MUTANTS),
             ]
             killed = 0
             for test, files, sources, arguments, mutants in targets:
