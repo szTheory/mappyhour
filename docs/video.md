@@ -167,6 +167,29 @@ agreement with MAME 0.289's model at the pinned driver commit on one machine's
 private files. MAME's own source marks its screen parameters unverified, so it
 is not evidence about the hardware on the owner's desk.
 
+## What the checks show
+
+On one machine's private files, at the two fixed frames of the fixed script,
+our render of our own machine's video memory and MAME 0.289's own image of
+those frames agree on every one of the 42,624 pixels, with no tolerated
+rectangle; the state oracle finds no differing byte of video memory, and the
+formal frame check passes both shots. This is agreement with MAME's model at
+the pinned driver commit. Each renderer rule is also pinned by authored
+hand-computed cases, a plane-model cross-check, sanitizers and mutation rows,
+and video the target never uses stays UNSUPPORTED by name.
+
+What this does not show:
+
+- It is not evidence about a real console. The window offsets (the y offset is
+  provisional), the palette, the sprite edge rules and the frame timing (guest
+  cycle 0 taken as the start of blanking) are not verified against hardware,
+  and MAME's own source marks its video parameters unverified. The owner's
+  real-hardware comparison is OUTSTANDING.
+- Silence is by construction: the retail sound path produces zero samples, so
+  a check cannot contradict it and it says nothing about the guest.
+- The target runs a play-like screen on its own, so a no-input control cannot
+  show that no game started; the control is judged by pixels instead.
+
 ## Tolerated differences
 
 None. A rectangle may be added only for a measured, named cause, recorded

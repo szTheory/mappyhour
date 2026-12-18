@@ -36,6 +36,8 @@ write, files, png, picture = (frames_test.write, frames_test.files,
 STAGES = ("boot", "frames", "play", "replay", "ramff")
 # The stand-ins whose checksums are the recognized ones, filled in by main.
 KNOWN = {}
+# The self-starting cartridges of tests/fixture.c, filled in by main.
+STAND_INS = {}
 PLAY_FRAMES = 3600
 
 SCRIPT = """# authored
@@ -181,6 +183,7 @@ def check_pass(top, firmware):
     assert int(play["still_max"]) < 600, play
     assert int(play["nonzero_samples"]) == 0, play
     assert int(play["video_register_writes"]) == 2, play
+    assert int(play["effect"]) == 128, play
     assert int(play["realtime_x10"]) > 0, play
 
 
@@ -195,16 +198,18 @@ def a_run(**changes):
 
 def check_verdicts(tool):
     """The verdict functions alone, on fabricated results."""
-    matching = {"title": "none", "gameplay": "none"}
-    differing = {"title": "none", "gameplay": "mismatch"}
+    matching = {"title": ("none", 0), "gameplay": ("none", 0)}
+    moved = {"title": ("none", 0), "gameplay": ("mismatch", 200)}
+    half = {"title": ("none", 0), "gameplay": ("mismatch", 100)}
+    under = {"title": ("none", 0), "gameplay": ("mismatch", 99)}
 
-    def judged(idle_shots=differing, **changed):
+    def judged(idle_shots=moved, effect=200, **changed):
         runs = {name: a_run() for name in ("full", "replay", "idle", "ramff")}
         runs["nodir"] = a_run(digest="1" * 16)
         for name, changes in changed.items():
             runs[name].update(changes)
         shots = {"full": matching, "ramff": matching, "idle": idle_shots}
-        return tool.judge(runs, shots)
+        return tool.judge(runs, shots, effect=effect)
 
     passing = {name: ("PASS", "none") for name in STAGES[1:]}
     assert judged() == passing
@@ -227,17 +232,26 @@ def check_verdicts(tool):
     for name in ("idle", "nodir"):
         assert judged(**{name: {"stop": "opcode"}})["play"] == \
             ("FAIL", "guest-stop"), name
-    assert judged(idle_shots=matching)["play"] == ("FAIL", "control-started")
+    # The control is a pixel margin: the idle picture must differ from the
+    # moved reference by at least half the movement's effect. The unmoved
+    # game is exactly that far from it, and passes.
+    assert judged(idle_shots=moved)["play"] == ("PASS", "none")
+    assert judged(idle_shots=half)["play"] == ("PASS", "none")
+    assert judged(idle_shots=under)["play"] == ("FAIL", "control-moved")
+    assert judged(idle_shots=matching)["play"] == ("FAIL", "control-moved")
+    # No movement at all is its own failure, and the digest agrees.
+    assert judged(idle_shots=moved, effect=0)["play"] == \
+        ("FAIL", "directions-no-effect")
     assert judged(nodir={"digest": "0" * 16})["play"] == \
         ("FAIL", "directions-no-effect")
 
     # A script of the wrong shape passes neither play nor ramff.
     runs = {name: a_run() for name in ("full", "replay", "idle", "ramff")}
     runs["nodir"] = a_run(digest="1" * 16)
-    shots = {"full": matching, "ramff": matching, "idle": differing}
+    shots = {"full": matching, "ramff": matching, "idle": moved}
     for seen in (shots, None):
         found = tool.judge(runs, seen, ("FAIL", "reference-missing"),
-                           shaped=False)
+                           shaped=False, effect=200)
         for name in ("play", "ramff"):
             assert found[name] == ("FAIL", "play-shape"), (name, found)
 
@@ -264,20 +278,23 @@ def check_window(tool):
 
     title, play, gameplay = "shot title", "play", "shot gameplay"
     held, idle = "hold 3600 p2-down", "hold 3600 p1-t1"
+    # Where the gameplay shot and the end fall does not matter, so long as one
+    # play line and a minute of directions follow it. The last three of these
+    # were rejected while the window had to end in the gameplay shot.
     for lines in (
             (title, play, held, gameplay),
             (title, "hold 9 p1-left", play, "hold 1800 p1-up", idle,
              "hold 1800 p2-right", gameplay),
-            (play, title, held, gameplay)):
+            (play, title, held, gameplay),
+            (title, gameplay, play, held),
+            (title, play, held, gameplay, "hold 1"),
+            (play, held, gameplay, title)):
         before, window = tool.play_window(steps(*lines))
         assert before + window == steps(*lines), lines
         assert before.endswith("P\n") and before.count("P\n") == 1, lines
     for lines in (
             (title, held, gameplay),
             (title, play, play, held, gameplay),
-            (title, gameplay, play, held),
-            (title, play, held, gameplay, "hold 1"),
-            (play, held, gameplay, title),
             (title, play, idle, gameplay),
             (title, play, "hold 3599 p1-left", idle, gameplay),
             (title, "hold 3600 p1-left", play, idle, gameplay),
@@ -318,6 +335,55 @@ def check_filled_ram(top, firmware):
     expected = {name: ("PASS", "none") for name in STAGES}
     expected["ramff"] = ("FAIL", "guest-stop")
     assert verdicts(stages(lines)) == expected, lines
+
+
+def check_post_shot_directions(top, firmware):
+    """Directions that all come after the gameplay shot leave it unmoved."""
+    plant(top, firmware, stand_in(), script="""hold 30
+shot title
+play
+hold 3600
+shot gameplay
+hold 3600 p1-left
+""")
+    lines = run(top, 1)
+    assert lines[-1] == "private-qualify: FAIL", lines
+    found = verdicts(stages(lines))
+    assert found["play"] == ("FAIL", "directions-no-effect"), lines
+    assert found["frames"] == ("FAIL", "mismatch"), lines
+
+
+def check_self_start(top, firmware):
+    """A cartridge that starts by itself: the idle run shows the unmoved game,
+    which is as far from the reference as the directions move it."""
+    plant(top, firmware, STAND_INS["self-start"], script="""hold 30
+shot title
+play
+hold 3600 p1-right
+shot gameplay
+""")
+    write(characters(top), KNOWN["chr-known"])
+    lines = run(top, 0)
+    assert lines[-1] == "private-qualify: PASS", lines
+    found = stages(lines)
+    assert verdicts(found)["play"] == ("PASS", "none"), lines
+    assert int(found["play"]["effect"]) == 256, lines
+
+
+def check_self_move(top, firmware):
+    """A cartridge that moves its block by itself: the idle picture is the
+    moved reference, so the control cannot show that no input started it."""
+    plant(top, firmware, STAND_INS["self-move"], script="""hold 30
+shot title
+play
+hold 3600 p1-right p1-t1
+shot gameplay
+""")
+    lines = run(top, 1)
+    assert lines[-1] == "private-qualify: FAIL", lines
+    found = verdicts(stages(lines))
+    assert found["play"] == ("FAIL", "control-moved"), lines
+    assert found["frames"] == ("PASS", "none"), lines
 
 
 def check_no_files(top, firmware):
@@ -410,7 +476,8 @@ def check_character_rom_not_a_file(top, firmware):
 
 CHECKS = (check_pass, check_freeze, check_filled_ram, check_no_files,
           check_no_script, check_no_reference, check_no_build,
-          check_idle_minute, check_broken_tool,
+          check_idle_minute, check_post_shot_directions, check_self_start,
+          check_self_move, check_broken_tool,
           check_character_rom_not_a_file)
 
 
@@ -420,10 +487,13 @@ def main():
     check_verdicts(tool)
     check_window(tool)
     with tempfile.TemporaryDirectory() as work:
-        variants = ("firmware", "firmware-known", "chr-known")
+        variants = ("firmware", "firmware-known", "chr-known", "self-start",
+                    "self-move")
         built = dict(zip(variants, frames_test.stand_ins(work, variants)))
     firmware = built.pop("firmware")
-    KNOWN.update(built)
+    KNOWN.update({name: built.pop(name)
+                  for name in ("firmware-known", "chr-known")})
+    STAND_INS.update(built)
 
     def alone(check):
         with tempfile.TemporaryDirectory() as top:

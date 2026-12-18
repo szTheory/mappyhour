@@ -152,8 +152,10 @@ Each shot has a line with `differing`, the pixels that do not match, and
 SKIPPED is not a pass. References were captured on one machine under MAME
 0.289, and the state oracle below shows how a script frame lines up with a MAME
 frame; guest cycle 0 is taken as the start of blanking (A5 in
-[the retail profile](retail.md)). The comparisons of the title and gameplay
-pictures and the owner's comparison with real hardware remain open.
+[the retail profile](retail.md)). On this machine's private files both shots
+match with no tolerated pixels, and the render, state and frames oracles agree.
+MAME shares our geometry and palette, so the owner's comparison with real
+hardware remains open (see below).
 
 ## Reference capture
 
@@ -212,6 +214,18 @@ shot) or `reference-format` (a near file of the wrong size or all zero, or video
 memory of ours that is all zero, which proves nothing); `SKIPPED reason=` is
 `no-files`, `cartridge-count`, `no-script` or `no-reference`.
 
+Three more commands use the same script. `tail` runs it with one extra raw dump
+after its last line and prints `scene_end=same` and `PASS` when the four video
+registers there are the gameplay shot's, or `scene_end=changed` and `FAIL`
+with `scene-changed`; a run that stops first fails with `guest-stop`. `idle`
+runs the script with every input held at zero and prints
+`FINDING reason=idle-reaches-play-state` (exit 0) when the idle registers at
+the gameplay shot equal the scripted run's, and `PASS` when they differ: this
+target reaches a play-like screen by itself. `effect --reference NAME
+--against NAME` prints `effect=N`, the pixels by which the two gameplay
+pictures differ, and `PASS`; a missing or invalid picture is a `reference-*`
+failure and a uniform picture never passes.
+
 ## Qualification
 
 `python3 -I tools/private-qualify.py` runs everything the two tools above need
@@ -227,11 +241,14 @@ CRC-32 that the core expects. It changes no verdict: read it before counting a
 | --- | --- |
 | `boot` | the private boot, with its figures at the default latency |
 | `frames` | both shots match their references |
-| `play` | no guest stop, at least 3600 frames after `play`, no 600 unchanged pictures in a row there (an assumed freeze threshold), silence, a run with no input that does not show the gameplay reference, and a run without directions that draws something else |
+| `play` | no guest stop, at least 3600 frames after `play`, no 600 unchanged pictures in a row there (an assumed freeze threshold), silence, a run with no input whose gameplay frame differs from the moved reference by at least half the movement's effect (an assumed share), and a run without directions that draws something else |
 | `replay` | a second run of the script gives the same frames and counts |
 | `ramff` | the play checks and both references again, with the CPU's RAM and the video RAM filled 0xFF after loading |
 
-A script for it has this shape, or `play` and `ramff` fail with `play-shape`:
+A script for it needs exactly one `play` line and at least 3600 frames after it
+that hold a direction of either player, or `play` and `ramff` fail with
+`play-shape`. The gameplay shot and the end of the script may fall anywhere
+after that:
 
     hold 300              # anything may come before play
     shot title
@@ -239,24 +256,35 @@ A script for it has this shape, or `play` and `ramff` fail with `play-shape`:
     hold 1800 p1-right    # at least 3600 frames after play must hold a
     hold 600              # direction of either player; others may be mixed in
     hold 1800 p1-left p1-t1
-    shot gameplay         # the last line
+    shot gameplay
+    hold 600 p1-up        # the minute may continue after the shot
 
-The run without directions takes them out of the lines after `play` only.
+The run without directions takes them out of the lines after `play` only, and
+its gameplay frame is compared with the full run's. The `play` line reports
+`effect`, the pixels by which the gameplay shot differs when the directions are
+taken out. An effect of 0 fails with `directions-no-effect`.
+
+The no-input control is judged by pixels, because this target reaches a
+play-like screen by itself: there is no start signal that separates an idle run
+from a started game. The control passes only if its gameplay frame differs from
+the moved reference by at least half the effect; otherwise the stage fails with
+`control-moved`. The local `idle` oracle reports the self-run as a finding.
 
 | Result | Reasons | Exit |
 | --- | --- | --- |
 | `PASS` | `none` | 0 |
 | `SKIPPED` | `no-files`, `cartridge-count`, `no-script`, or `no-reference` for a stage that needs a reference that was refused | 0 |
-| `FAIL` | those of the boot and frames tools, `video-unsupported` (any frame, not only a shot), `play-too-short`, `freeze`, `not-silent`, `play-shape`, `control-started`, `directions-no-effect`, `replay-differs` | 1 |
+| `FAIL` | those of the boot and frames tools, `video-unsupported` (any frame, not only a shot), `play-too-short`, `freeze`, `not-silent`, `play-shape`, `control-moved`, `directions-no-effect`, `replay-differs` | 1 |
 | `ERROR` | `character-rom`, `script`, `tolerate`, `build`, `run`, `timeout`, `internal` or `log` | 2 |
 
 The last line is the worst of the stages in the order `FAIL`, `ERROR`,
 `SKIPPED`, `PASS`, so a stage that did not run never gives `PASS`.
 
 `play` also reports `play_frames`, `still_max` (the longest run of unchanged
-pictures in the window), counts of what the guest did that is not modelled, and
-`realtime_x10`, the guest time over the wall time of the run in tenths. That
-time includes drawing and digesting every frame, and nothing is required of it.
+pictures in the window), counts of what the guest did that is not modelled,
+`effect`, and `realtime_x10`, the guest time over the wall time of the run in
+tenths. That time includes drawing and digesting every frame, and nothing is
+required of it.
 
 The same lines are written to `.local/qualify/log.txt`, replacing the last
 run's. It holds fixed names, integers and the source revision, with no path,
@@ -266,10 +294,32 @@ Its limits:
 
 - It tests a build of the source tree, not the release archive, so acceptance
   (QUAL-03) records the archive's digest separately.
-- The directions check shows that directions change the picture, not that an
-  object moves as commanded. The owner has to watch that.
+- The directions check shows that directions change the picture and by how many
+  pixels. `private-oracle.py frames --reference moves-NAME --only gameplay` and
+  `private-oracle.py effect --reference moves-NAME --against moves-none` show,
+  for each captured direction, whether it moved the object in MAME's own run
+  and that our machine drew that frame exactly. They do not show a human
+  player moving it, nor a direction MAME did not move.
 - MAME shares our geometry and palette.
-- No real run has been made.
+- The owner's real-hardware comparison is OUTSTANDING; see below.
+
+## Real-hardware comparison (owner)
+
+MAME shares our geometry and palette, so it cannot show that the visible area,
+the vertical offset or the colours match the machine on the owner's desk. The
+owner supplies one photograph or a short recording of a real console running
+the same cartridge, at the title and at the first gameplay screen. Compare it
+by eye with the local reference snapshots (`title.png` and `gameplay.png` under
+`.local/reference/`): the area shown and what the edges crop, the vertical
+offset, the colours, and where the text and sprites sit.
+
+The photograph or recording stays outside the repository and outside planning
+evidence. Record the outcome as one line in `.planning/STATE.md`:
+
+    owner hardware comparison: title=match|differs gameplay=match|differs date
+
+Until that line exists the comparison is OUTSTANDING, and VID-01 and PLAY-03
+are not complete on MAME-equal evidence alone.
 
 ## GCC gate
 
