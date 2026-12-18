@@ -4,12 +4,31 @@
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 . tools/sources.sh
+
+# Per-stage timing, printed to stderr as each stage ends. The last stage name is
+# kept for the EXIT trap, so a failure says where the gate stopped and how long
+# that stage had been running. Names and seconds only.
+gate_started=$(date +%s)
+stage_started=$gate_started
+stage_name=start
+stage()
+{
+    now=$(date +%s)
+    printf 'check: stage=%s elapsed=%ss\n' "$stage_name" \
+        "$((now - stage_started))" >&2
+    stage_name=$1
+    stage_started=$now
+}
+
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
+# The reserved-path check is instant and high-signal; run it first.
+python3 -I tests/public_tree.py
 
 task_dir=$(mktemp -d "${TMPDIR:-/tmp}/mappyhour-check.XXXXXX")
-trap 'rm -rf -- "$task_dir"' EXIT
+trap 'code=$?; [ "$code" -eq 0 ] || printf "check: failed stage=%s elapsed=%ss\n" "$stage_name" "$(( $(date +%s) - stage_started ))" >&2; rm -rf -- "$task_dir"' EXIT
 trap 'exit 1' HUP INT TERM
+stage contracts
 
 # The package build needs Docker, so the gate only checks the scripts' syntax
 # and the time bound they rely on.
@@ -78,6 +97,7 @@ if [ "$status" -ne 124 ] || [ "$took" -ge 32 ]; then
     printf 'nested deadline: status %s after %s seconds\n' "$status" "$took" >&2
     exit 1
 fi
+stage strict
 
 cc_strict()
 {
@@ -106,6 +126,13 @@ cc_strict tests/video.c $CORE_SOURCES \
 "$task_dir/machine-test"
 "$task_dir/cpu-test"
 "$task_dir/video-test"
+# The privacy check and the planted CPU defects are cheap and high-signal;
+# running them before the sanitized builds and the analyzer surfaces a failure
+# in under a minute instead of after the slow stages.
+stage privacy
+python3 -I tests/private_content.py
+python3 -I tests/mutants.py
+stage sanitizers
 
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/machine.c $CORE_SOURCES \
@@ -125,6 +152,7 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 "$task_dir/machine-sanitized"
 "$task_dir/cpu-sanitized"
 "$task_dir/video-sanitized"
+stage analyzer
 
 # Every tracked C file is analyzed. The one exemption needs libfuturo, which
 # the gate does not have.
@@ -172,6 +200,7 @@ case $("${CC:-cc}" --version) in
         done
         ;;
 esac
+stage machine
 
 check_diagnostic()
 {
@@ -199,6 +228,7 @@ done
 "$task_dir/fixture" cart > "$task_dir/cart.bin"
 "$task_dir/retail-test" "$task_dir/firmware.bin" "$task_dir/cart.bin"
 "$task_dir/retail-sanitized" "$task_dir/firmware.bin" "$task_dir/cart.bin"
+stage speed
 
 # A tripwire for large slowdowns of frame run plus render, optimized and
 # unsanitized. The impossible floor shows that it can fail.
@@ -211,6 +241,7 @@ if [ "$status" -ne 1 ]; then
         "$status" >&2
     exit 1
 fi
+stage libretro
 
 # The libretro module, loaded by a host as a frontend would load it.
 cc_strict -fPIC -shared -fvisibility=hidden \
@@ -236,15 +267,11 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     "$task_dir/diag.mhd" "$task_dir/nosound.mhd" \
     src/mappyhour_libretro.info "$task_dir/fault.mhd" "$task_dir/badmode.mhd" \
     "$task_dir/latefault.mhd" "$task_dir/latemode.mhd" "$task_dir/smoke-work"
+stage package-instructions
 # The shipped launch and ES-DE commands, run as written on a stand-in package.
 python3 -I tests/package_instructions.py \
     "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
-# The CPU test must reject each planted defect.
-python3 -I tests/mutants.py
-# The private-content check, on planted stand-ins only.
-python3 -I tests/private_content.py
-# The reserved-path check, on planted temporary repositories.
-python3 -I tests/public_tree.py
+stage private-tools
 # The private trace, on a stand-in emulator and an authored trace.
 python3 -I tests/private_trace.py
 # The private boot, on authored stand-ins in temporary private directories.
@@ -257,6 +284,7 @@ python3 -I tests/private_reference.py
 python3 -I tests/private_oracle.py
 # The private qualification's verdicts and log, on stand-ins only.
 python3 -I tests/private_qualify.py
+stage diagnostics
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 
 check_diagnostic 0 'guest witness cycles=64 video[2000]=5a' "$task_dir/witness.mhd"
@@ -264,3 +292,5 @@ check_diagnostic 3 'guest budget pc=8006 cycles=64 video[2000]=59' "$task_dir/mi
 check_diagnostic 2 'content malformed' "$task_dir/truncated.mhd"
 check_diagnostic 2 'content unsupported' "$task_dir/unsupported.mhd"
 check_diagnostic 3 'guest opcode pc=8005 opcode=06 address=8005 cycles=17' "$task_dir/fault.mhd"
+stage done
+printf 'check: total=%ss\n' "$(( $(date +%s) - gate_started ))" >&2

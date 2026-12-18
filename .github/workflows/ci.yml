@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels the older run; pushes to main
+# and tags keep theirs, so a merge always has a complete result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   linux:
     runs-on: ubuntu-latest
