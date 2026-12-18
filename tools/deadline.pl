@@ -8,7 +8,9 @@
 # TERM, INT and HUP are passed to the group the same way (143, 130, 129), but
 # KILL follows after 20 seconds, so that an inner bound kills its own group
 # before an outer one kills it. That covers two levels, not three. Otherwise
-# the command's status is returned.
+# the command's status is returned. MAPPY_DEADLINE_GRACE overrides the
+# 20-second grace, and the expiry grace is ten seconds more, so a control can
+# prove the mechanism quickly; the shipped callers set nothing.
 use strict;
 use warnings;
 use POSIX qw(setpgid WNOHANG);
@@ -17,6 +19,13 @@ use Time::HiRes qw(sleep time);
 die "usage: deadline.pl SECONDS command [argument...]\n"
     unless @ARGV >= 2 && $ARGV[0] =~ /\A[1-9][0-9]*\z/;
 my $seconds = shift @ARGV;
+my $grace = 20;
+if (defined $ENV{MAPPY_DEADLINE_GRACE}) {
+    die "deadline: MAPPY_DEADLINE_GRACE must be a positive whole number\n"
+        unless $ENV{MAPPY_DEADLINE_GRACE} =~ /\A[1-9][0-9]*\z/;
+    $grace = $ENV{MAPPY_DEADLINE_GRACE};
+}
+my $expiry_grace = $grace + 10;
 
 my $status;    # set once the group has been told to stop
 my $received;
@@ -44,14 +53,14 @@ while (1) {
     }
     # A stopped group is followed until it is empty, not just its leader.
     last if defined $result && !(defined $status && kill(0, -$child));
-    # A forwarded signal, even after expiry, leaves at most 20 seconds.
-    $kill_at = time() + 20
-        if defined $received && defined $kill_at && $kill_at > time() + 20;
+    # A forwarded signal, even after expiry, leaves at most the grace.
+    $kill_at = time() + $grace
+        if defined $received && defined $kill_at && $kill_at > time() + $grace;
     if (!defined $status) {
         $status = $received // (time() >= $expires ? 124 : undef);
         if (defined $status) {
             kill 'TERM', -$child;
-            $kill_at = time() + (defined $received ? 20 : 30);
+            $kill_at = time() + (defined $received ? $grace : $expiry_grace);
         }
     } elsif (time() >= $kill_at) {
         kill 'KILL', -$child;
