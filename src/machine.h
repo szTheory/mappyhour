@@ -153,7 +153,7 @@ typedef struct {
     uint8_t video[MAPPY_VIDEO_SIZE];
     uint8_t ram[MAPPY_RAM_SIZE];
     uint8_t firmware[MAPPY_FIRMWARE_SIZE];
-    uint8_t chr[MAPPY_CHR_SIZE]; /* kept for the renderer; not yet drawn */
+    uint8_t chr[MAPPY_CHR_SIZE]; /* drawn as text by the renderer's text mode */
     int retail; /* loaded by mappy_load_retail */
     int chr_present;
     uint64_t cycles;

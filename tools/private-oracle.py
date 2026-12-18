@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""usage: private-oracle.py {state|notes} [--root DIR] [--reference NAME]
+"""usage: private-oracle.py {state|notes|render|frames} [--root DIR]
+                         [--reference NAME] [--only SHOT]
 
 The state oracle: runs the owner's input script on the MappyHour machine,
 headless and bounded, and compares the video memory it holds at each shot
@@ -7,6 +8,19 @@ with the video memory that MAME held at the same frame, with no renderer
 involved. It prints fixed names and integers only. DIR is the repository's
 .local directory by default. Inputs are read from DIR/owner and DIR/NAME,
 NAME being "reference" by default, and nothing is written under DIR.
+
+The render command is the renderer oracle: it draws the video memory that
+MAME held at each shot (the middle dump of DIR/NAME/SHOT.near) with the owner's
+character ROM and compares the picture with MAME's own image of that frame, so
+a renderer defect shows apart from a timing defect. The frames command makes
+the same comparison with the video memory of our own machine at the aligned
+frame, which is the whole path but the comparison in private-frames.py. Both
+print, per shot, the verdict of the renderer (video=ok or video=unsupported),
+the number of pixels compared, the number that differ and where they fall:
+sprite (inside a sprite's box, taken from the dump), cell (a map cell inside
+the text clip or with a nonzero byte) or other. PASS needs video=ok and the
+whole picture compared with nothing differing. --only SHOT takes one shot.
+Neither command prints a path, a pixel value or a coordinate.
 
 The notes command runs the boot at its three latencies and the owner's script
 at the default one, and appends the bank-select value and the first unknown
@@ -51,6 +65,12 @@ WINDOW = 2 * SPREAD + 1
 REGIONS = (("pattern", 0x0000, 0x1000), ("map", 0x1000, 0x1200),
            ("sprites", 0x1200, 0x1400), ("registers", 0x1400, 0x1404))
 PRIORITY = ("shot-missing", "reference-format", "alignment", "state-differs")
+DRAW_PRIORITY = ("shot-missing", "reference-format", "reference-uniform",
+                 "video-unsupported", "mismatch")
+PIXELS = frames.WIDTH * frames.HEIGHT
+VISIBLE_X, VISIBLE_Y = 24, 23  # of the visible window in the 256 by 256 plane
+USAGE = ("usage: private-oracle.py {state|notes|render|frames} [--root DIR] "
+         "[--reference NAME] [--only SHOT]\n")
 NAME = re.compile("[a-z0-9-]+")
 STATUS = {"SKIPPED": 0, "PASS": 0, "FAIL": 1, "ERROR": 2}
 
@@ -72,14 +92,14 @@ def translated(error):
     return None
 
 
-def read_near(root, reference):
+def read_near(root, reference, shots=frames.SHOTS):
     """Each shot's MAME dumps, from snapshot - SPREAD to snapshot + SPREAD."""
     near = {}
-    for shot in frames.SHOTS:
+    for shot in shots:
         path = os.path.join(root, reference, shot + ".near")
         if not os.path.isfile(path):
             raise Stop("SKIPPED", "no-reference")
-    for shot in frames.SHOTS:
+    for shot in shots:
         path = os.path.join(root, reference, shot + ".near")
         with open(path, "rb") as stream:
             data = stream.read(WINDOW * DUMP_SIZE + 1)
@@ -160,6 +180,135 @@ def run(root, reference):
     return 0
 
 
+def sprite_boxes(dump):
+    """A box, in output pixels, around each sprite the dump would draw: from
+    12 pixels left of its X (a half sprite sits 8 left, the draw 4 more) and
+    6 above its Y, as wide as the widest sprite of that kind plus the same
+    margin. Wrap-around is not followed."""
+    boxes = []
+    for at in range(0x1200, 0x1400, 4):
+        top, colour, left = dump[at], dump[at + 1], dump[at + 2]
+        if colour & 0x0f == 0 or top & 0xfe == 0:
+            continue
+        x = (left & 0xfe) - 12 - VISIBLE_X
+        y = (top & 0xfe) - 6 - VISIBLE_Y
+        boxes.append((x, y, x + 8 + 16 * (1 + (left & 1)) + 4,
+                      y + 8 + 16 * (1 + (top & 1)) + 2))
+    return boxes
+
+
+def layers(dump, ours, theirs):
+    """The differing pixels by layer: (sprite, cell, other)."""
+    boxes = sprite_boxes(dump)
+    columns, rows = (dump[0x1402] & 15) * 2, dump[0x1402] >> 4
+    found = {"sprite": 0, "cell": 0, "other": 0}
+    for at, (a, b) in enumerate(zip(ours, theirs)):
+        if a == b:
+            continue
+        y, x = divmod(at, frames.WIDTH)
+        if any(x0 <= x < x1 and y0 <= y < y1 for x0, y0, x1, y1 in boxes):
+            found["sprite"] += 1
+            continue
+        column, row = (x + VISIBLE_X) // 8, (y + VISIBLE_Y) // 16
+        if dump[0x1000 + row * 32 + column] or \
+                (column < columns and row < rows):
+            found["cell"] += 1
+        else:
+            found["other"] += 1
+    return found
+
+
+def draw(binary, work, dump, characters):
+    """The renderer's verdict on a dump and its color numbers, or None."""
+    path, picture = os.path.join(work, "dump"), os.path.join(work, "pixels")
+    with open(path, "wb") as stream:
+        stream.write(dump)
+    if os.path.exists(picture):
+        os.remove(picture)
+    try:
+        result = subprocess.run(
+            [binary, path, characters, picture], cwd=work,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=boot.RUN_BOUND)
+    except subprocess.TimeoutExpired:
+        raise Stop("ERROR", "timeout")
+    if result.returncode != 0:
+        raise Stop("ERROR", "run")
+    if result.stdout == b"video=unsupported\n":
+        return "unsupported", None
+    if result.stdout != b"video=ok\n" or not os.path.isfile(picture) or \
+            os.path.getsize(picture) != PIXELS:
+        raise Stop("ERROR", "run")
+    with open(picture, "rb") as stream:
+        return "ok", stream.read()
+
+
+def comparison(root, reference, only, ours_run):
+    """The renderer oracle (dumps from MAME) or, with ours_run, the frames
+    oracle (dumps from our machine)."""
+    inputs = boot.find_inputs(os.path.join(root, "owner"))
+    shots = (only,) if only else frames.SHOTS
+    events = frames.read_timeline(root, reference) if ours_run else None
+    for shot in shots:
+        if not os.path.isfile(os.path.join(root, reference, shot + ".png")):
+            raise Stop("SKIPPED", "no-reference")
+    dumps = {}
+    if not ours_run:
+        near = read_near(root, reference, shots)
+        dumps = {shot: near[shot][SPREAD] for shot in shots}
+    numbers = frames.colour_numbers()
+    references = {}
+    for shot in shots:
+        picture = frames.read_reference(
+            os.path.join(root, reference, shot + ".png"), numbers)
+        if frames.uniform(picture, frozenset()):
+            raise Stop("FAIL", "reference-uniform")
+        references[shot] = picture
+    with tempfile.TemporaryDirectory(prefix="mappyhour-oracle-") as work:
+        binary = os.path.join(work, "vram-render")
+        boot.build(binary, "tools/vram-render.c")
+        if ours_run:
+            runner = os.path.join(work, "play-run")
+            boot.build(runner, "tools/play-run.c")
+            _, dumps = frames.run_steps(runner, inputs, dump_steps(events),
+                                        work)
+        reasons = []
+        for shot in shots:
+            line = "private-oracle: shot=%s " % shot
+            dump = dumps.get(shot)
+            if dump is None:
+                print(line + "result=FAIL reason=shot-missing")
+                reasons.append("shot-missing")
+                continue
+            # A machine that holds nothing at the shot proves nothing.
+            if len(dump) != DUMP_SIZE or not any(dump):
+                print(line + "result=FAIL reason=reference-format")
+                reasons.append("reference-format")
+                continue
+            video, pixels = draw(binary, work, dump, inputs[1])
+            if pixels is None:
+                print(line + "result=FAIL video=%s compared=0 differing=0 "
+                      "sprite=0 cell=0 other=0" % video)
+                reasons.append("video-unsupported")
+                continue
+            found = layers(dump, pixels, references[shot])
+            differing = sum(found.values())
+            if differing:
+                reasons.append("mismatch")
+            print(line + "result=%s video=%s compared=%d differing=%d "
+                  "sprite=%d cell=%d other=%d" % (
+                      "FAIL" if differing else "PASS", video, len(pixels),
+                      differing, found["sprite"], found["cell"],
+                      found["other"]))
+    failure = next((reason for reason in DRAW_PRIORITY if reason in reasons),
+                   None)
+    if failure:
+        print("private-oracle: FAIL reason=%s" % failure)
+        return 1
+    print("private-oracle: PASS")
+    return 0
+
+
 def notes(root, reference):
     """Appends each run's two values to the notes file; prints counts only."""
     inputs = boot.find_inputs(os.path.join(root, "owner"))
@@ -208,18 +357,19 @@ def notes(root, reference):
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # The message would repeat an argument, which may be a path.
-        self.exit(2, "usage: private-oracle.py {state|notes} [--root DIR] "
-                  "[--reference NAME]\n")
+        self.exit(2, USAGE)
 
 
 def main():
     parser = Parser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True,
                                      parser_class=Parser)
-    for name in ("state", "notes"):
+    for name in ("state", "notes", "render", "frames"):
         sub = commands.add_parser(name)
         sub.add_argument("--root", default=os.path.join(ROOT, ".local"))
         sub.add_argument("--reference", default="reference")
+        if name in ("render", "frames"):
+            sub.add_argument("--only", choices=frames.SHOTS)
     arguments = parser.parse_args()
     if not NAME.fullmatch(arguments.reference):
         parser.error("")
@@ -227,6 +377,9 @@ def main():
     try:
         if arguments.command == "notes":
             return notes(root, arguments.reference)
+        if arguments.command in ("render", "frames"):
+            return comparison(root, arguments.reference, arguments.only,
+                              arguments.command == "frames")
         return run(root, arguments.reference)
     except (Exception, KeyboardInterrupt) as error:
         stop = error if isinstance(error, Stop) else translated(error)
