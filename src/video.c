@@ -34,12 +34,22 @@ enum {
     VISIBLE_Y = 23
 };
 
-/* The colours one picture is drawn with. */
+/* The colours one picture is drawn with. graphics is the high nibble of
+ * 3401h, used by the semi-graphics blocks; foreground and background are the
+ * text nibbles of 3403h. */
 typedef struct {
     uint8_t fill;
+    uint8_t graphics;
     uint8_t foreground;
     uint8_t background;
 } Colours;
+
+/* The two-colour sprite lookup tables, public MAME facts at the pinned
+ * commit. Entry 0 is never reached: a zero colour skips the sprite first. */
+static const uint8_t TWO_COLOUR_0[16] = {0, 15, 12, 13, 10, 11, 8, 9,
+                                         6, 7,  4,  5,  2,  3,  1, 1};
+static const uint8_t TWO_COLOUR_1[16] = {0, 1, 8, 11, 2, 3, 10, 9,
+                                         4, 5, 12, 13, 6, 7, 14, 15};
 
 static int mode_supported(uint8_t mode)
 {
@@ -53,48 +63,6 @@ static int mode_supported(uint8_t mode)
 static int in_clip(size_t cell_x, size_t cell_y, size_t columns, size_t rows)
 {
     return cell_x < columns && cell_y < rows;
-}
-
-/* The first and last map cells that touch the visible window. */
-static size_t first_column(void) { return VISIBLE_X / CELL_WIDTH; }
-static size_t last_column(void)
-{
-    return (VISIBLE_X + MAPPY_SCREEN_WIDTH - 1) / CELL_WIDTH;
-}
-static size_t first_row(void) { return VISIBLE_Y / CELL_HEIGHT; }
-static size_t last_row(void)
-{
-    return (VISIBLE_Y + MAPPY_SCREEN_HEIGHT - 1) / CELL_HEIGHT;
-}
-
-/* MAME draws indices 32 to 63 and 96 to 127 in two-colour mode when the mode
- * enables sprites and two-colour sprites (bit 4 and bit 5). That form is not
- * built, so an active such sprite is refused rather than drawn wrongly. */
-static int two_colour_active(const MappyMachine *machine)
-{
-    if ((machine->video[MODE_OFFSET] & 0x30) != 0x30)
-        return 0;
-    for (size_t i = 0; i < SPRITE_COUNT; ++i) {
-        if (!(i & 0x20))
-            continue;
-        const uint8_t *sprite = machine->video + SPRITE_OFFSET +
-                                i * SPRITE_BYTES;
-        if ((sprite[1] & 0x0f) != 0 && (sprite[0] & 0xfe) != 0)
-            return 1;
-    }
-    return 0;
-}
-
-/* Whether a visible cell outside the text clip would draw semi-graphics. */
-static int semi_cells_present(const MappyMachine *machine, size_t columns,
-                              size_t rows)
-{
-    for (size_t y = first_row(); y <= last_row(); ++y)
-        for (size_t x = first_column(); x <= last_column(); ++x)
-            if (!in_clip(x, y, columns, rows) &&
-                machine->video[MAP_OFFSET + y * MAP_COLUMNS + x] != 0)
-                return 1;
-    return 0;
 }
 
 /* Decide, from the registers and the video memory alone, whether the picture
@@ -113,10 +81,6 @@ static MappyRender validate(const MappyMachine *machine, size_t columns,
         return MAPPY_RENDER_OK;
     }
     if (text_needed && !machine->chr_present)
-        return MAPPY_RENDER_UNSUPPORTED;
-    if (two_colour_active(machine))
-        return MAPPY_RENDER_UNSUPPORTED;
-    if (semi_cells_present(machine, columns, rows))
         return MAPPY_RENDER_UNSUPPORTED;
     return MAPPY_RENDER_OK;
 }
@@ -152,6 +116,20 @@ static uint8_t block_pixel(const MappyMachine *machine, size_t plane_x,
     uint8_t color = plane_y % CELL_HEIGHT < 8 ? (uint8_t)(cell >> 4)
                                               : (uint8_t)(cell & 0x0f);
     return color ? color : colours->fill;
+}
+
+/* One pixel of semi-graphics: the cell's eight bits light eight 4 by 4 blocks,
+ * bit 7 at the cell's top left and bit 0 at its bottom right, in the graphics
+ * foreground; a clear bit is the fill. */
+static uint8_t semi_pixel(const MappyMachine *machine, size_t plane_x,
+                          size_t plane_y, const Colours *colours)
+{
+    size_t cell_x = plane_x / CELL_WIDTH;
+    size_t cell_y = plane_y / CELL_HEIGHT;
+    size_t block = (plane_y % CELL_HEIGHT) / 4 * 2 +
+                   (plane_x % CELL_WIDTH) / 4;
+    uint8_t data = machine->video[MAP_OFFSET + cell_y * MAP_COLUMNS + cell_x];
+    return (data & (0x80u >> block)) ? colours->graphics : colours->fill;
 }
 
 /* One pixel of a sprite part: four bits, the leftmost pixel bit 3, at plane
@@ -269,18 +247,36 @@ static void draw_sprites(const MappyMachine *machine, uint8_t *pixels)
         }
         uint8_t next_x = (uint8_t)(spr_x + 16);
         uint8_t next_y = (uint8_t)(spr_y + 16);
-        sprite_tile(machine, pixels, spr_x, spr_y, tile, colour, left, right,
-                    top, bottom, clip);
-        if (x_32)
-            sprite_tile(machine, pixels, next_x, spr_y, (uint8_t)(tile | 8),
-                        colour, 1, 1, top, bottom, clip);
-        if (y_32) {
-            clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;
-            sprite_tile(machine, pixels, spr_x, next_y, (uint8_t)(tile | 1),
-                        colour, left, right, 1, 1, clip);
+        if ((machine->video[MODE_OFFSET] & 0x20) && (i & 0x20)) {
+            /* Two-colour: the base tile, then a second tile at the same place
+             * with the table's colour, so wide and tall overdraw instead of
+             * adding tiles. */
+            sprite_tile(machine, pixels, spr_x, spr_y, tile, colour, left,
+                        right, top, bottom, clip);
+            if (x_32 || y_32) {
+                uint8_t mapped = (i & 0x10) ? TWO_COLOUR_1[colour]
+                                            : TWO_COLOUR_0[colour];
+                uint8_t second = (uint8_t)(tile ^ (8 * x_32 + y_32));
+                sprite_tile(machine, pixels, spr_x, spr_y, second, mapped,
+                            left, right, top, bottom, clip);
+            }
+        } else {
+            sprite_tile(machine, pixels, spr_x, spr_y, tile, colour, left,
+                        right, top, bottom, clip);
             if (x_32)
-                sprite_tile(machine, pixels, next_x, next_y,
-                            (uint8_t)(tile | 9), colour, 1, 1, 1, 1, clip);
+                sprite_tile(machine, pixels, next_x, spr_y,
+                            (uint8_t)(tile | 8), colour, 1, 1, top, bottom,
+                            clip);
+            if (y_32) {
+                clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;
+                sprite_tile(machine, pixels, spr_x, next_y,
+                            (uint8_t)(tile | 1), colour, left, right, 1, 1,
+                            clip);
+                if (x_32)
+                    sprite_tile(machine, pixels, next_x, next_y,
+                                (uint8_t)(tile | 9), colour, 1, 1, 1, 1,
+                                clip);
+            }
         }
     }
 }
@@ -300,6 +296,7 @@ MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
     uint8_t mode = machine->video[MODE_OFFSET];
     Colours colours;
     colours.fill = machine->video[BACKGROUND_OFFSET] & 0x0f;
+    colours.graphics = (uint8_t)(machine->video[BACKGROUND_OFFSET] >> 4);
     colours.foreground = (uint8_t)(machine->video[TEXT_COLOR_OFFSET] >> 4);
     colours.background = machine->video[TEXT_COLOR_OFFSET] & 0x0f;
     for (size_t y = 0; y < MAPPY_SCREEN_HEIGHT; ++y) {
@@ -309,10 +306,11 @@ MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
             uint8_t color = colours.fill;
             if (mode == MODE_BLOCKS)
                 color = block_pixel(machine, plane_x, plane_y, &colours);
-            else if (mode == MODE_TEXT &&
-                     in_clip(plane_x / CELL_WIDTH, plane_y / CELL_HEIGHT,
-                             columns, rows))
-                color = text_pixel(machine, plane_x, plane_y, &colours);
+            else if (mode == MODE_TEXT)
+                color = in_clip(plane_x / CELL_WIDTH,
+                                plane_y / CELL_HEIGHT, columns, rows)
+                            ? text_pixel(machine, plane_x, plane_y, &colours)
+                            : semi_pixel(machine, plane_x, plane_y, &colours);
             pixels[y * MAPPY_SCREEN_WIDTH + x] = color;
         }
     }
