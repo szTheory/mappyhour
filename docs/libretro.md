@@ -308,10 +308,10 @@ launched in containers. It is not published; publishing is a separate decision.
 
 #### Artifact
 
-- Tested revision: `fa26caeb2617cf3f8bd11261b5d2a17bcbe63e2d`
+- Tested revision: `62a2f7c073c92ffdd505db48bec7c419922ffe4c`
 - Archive: `mappyhour-0.2.0-preview-linux-x86_64.tar.gz`
 - Archive SHA-256:
-  `50d35fea31b41d22f4b3cb97c12cc634975d438afaaa0c432bb08d9baf603488`
+  `40ff5679bfe176e743172229a095f3fc4d092cad09a6bde4741a2c51a9cb53af`
 - Module SHA-256:
   `372f599c72bcb6973e5321477a7a37a85bbf78ab86c9b77c12e19ac366447c05`
 - Build image:
@@ -322,11 +322,14 @@ launched in containers. It is not published; publishing is a separate decision.
 - Smoke test of the module extracted from the archive: passed
   (`libretro ok inputs=25 keypad=12 keyboard=24 lifecycle=checked random=256`)
 
+The archive was rebuilt from `62a2f7c` after the shipped README's
+character-ROM guidance was corrected; the module is unchanged from `fa26cae`.
+
 #### Gates on the same revision
 
-- Local gate: `tools/check.sh` passed under Apple clang, 151 s.
-- Hosted: the linux job passed in 2m46s with GCC on the runner; the package
-  job passed in 2m22s, its module built by GCC 11.4.0 in the pinned 22.04
+- Local gate: `tools/check.sh` passed under Apple clang, 157 s.
+- Hosted: the linux job passed in 4m7s with GCC on the runner; the package
+  job passed in 1m54s, its module built by GCC 11.4.0 in the pinned 22.04
   image.
 
 #### RetroArch launch
