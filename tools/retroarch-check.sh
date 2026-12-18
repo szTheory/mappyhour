@@ -99,6 +99,7 @@ printf 'harness revision %s%s\n' "$(git rev-parse HEAD)" "${dirty:+ (dirty)}"
 name=$(basename "$archive")
 run_shard()
 {
+    # The first argument names the container; the rest go to the driver.
     container_shard=$1
     shift
     perl tools/deadline.pl 900 docker run --rm --init --pull never \
@@ -124,7 +125,7 @@ shard=0
 while [ "$shard" -lt "$shards" ]; do
     (
         status=0
-        run_shard "$shard" "$shards" >"$work/shard-$shard.log" 2>&1 ||
+        run_shard "$shard" "$shard" "$shards" >"$work/shard-$shard.log" 2>&1 ||
             status=$?
         echo "$status" >"$work/shard-$shard.status"
     ) &
