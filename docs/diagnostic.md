@@ -140,12 +140,12 @@ the picture is a snapshot of video memory at the end of the frame, not a raster.
 
 ## Video
 
-Only two values of the mode register at `3400h` are rendered: `00`, which fills
-the picture with the background colour from `3401h`, and `03`, which draws the
-low-resolution block map. A map byte colours the upper 8 by 8 block with its high
-nibble and the lower block with its low nibble; nibble 0 shows the background.
-Any other mode value reports unsupported. High-resolution graphics, text,
-sprites and the character ROM are omitted.
+The diagnostic uses two values of the mode register at `3400h`: `00`, which
+fills the picture with the background colour from `3401h`, and `03`, which
+draws the low-resolution block map. A map byte colours the upper 8 by 8 block
+with its high nibble and the lower block with its low nibble; nibble 0 shows
+the background. Any other mode value reports unsupported. The retail modes,
+with text, semi-graphics and sprites, are in [the video notes](video.md).
 
 The output is a 192 by 222 window of the 256 by 256 plane, starting at x 24,
 y 23. The y offset is provisional.

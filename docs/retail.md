@@ -119,11 +119,9 @@ them to an ignored local file.
 
 ## Limits
 
-- Retail video is not modelled. The registers at `3400` to `3403` are stored
-  and counted only, although the renderer reads `3400` and `3401` as it does
-  for the diagnostic. A real cartridge is likely to select a mode that is
-  reported as unsupported.
-- The character ROM is loaded and not drawn.
+- Video: the renderer draws the modes the target uses. [The video
+  notes](video.md) state what is drawn, the three remaining refusals and the
+  grade; the palette and geometry are MAME's, not hardware-verified.
 - Only an unbanked 8 KiB cartridge without RAM is taken.
 - Audio is silent.
 
