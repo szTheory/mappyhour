@@ -300,9 +300,95 @@ The two quiet-stop cases have since been tightened: the first screenshot is
 taken 6 seconds in, and each runs a control that neither stops nor draws and
 must be black at both times. The table above describes the earlier form.
 
-Still open: gameplay through the published `0.1.0-preview` or a later release
-archive, refusals and stops with real firmware and cartridges, refusals on a
-default command-line launch, ES-DE dispatch and Deck play.
+### 0.2.0-preview archive
+
+Dated 2026-12-18. The `0.2.0-preview` archive, built from a clean `main` and
+launched in containers. It is not published; publishing is a separate decision.
+
+#### Artifact
+
+- Tested revision: `fa26caeb2617cf3f8bd11261b5d2a17bcbe63e2d`
+- Archive: `mappyhour-0.2.0-preview-linux-x86_64.tar.gz`
+- Archive SHA-256:
+  `50d35fea31b41d22f4b3cb97c12cc634975d438afaaa0c432bb08d9baf603488`
+- Module SHA-256:
+  `372f599c72bcb6973e5321477a7a37a85bbf78ab86c9b77c12e19ac366447c05`
+- Build image:
+  `ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb`
+  (22.04)
+- Compiler: `gcc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0`
+- glibc-max, the minimum glibc this module needs: `GLIBC_2.14`
+- Smoke test of the module extracted from the archive: passed
+  (`libretro ok inputs=25 keypad=12 keyboard=24 lifecycle=checked random=256`)
+
+#### Gates on the same revision
+
+- Local gate: `tools/check.sh` passed under Apple clang, 151 s.
+- Hosted: the linux job passed in 2m46s and the package job in 2m22s, both
+  with GCC on the runner.
+
+#### RetroArch launch
+
+- Frontend image:
+  `ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd`
+  with the Ubuntu snapshot `20261214T000000Z`
+- RetroArch 1.22.2, binary SHA-256
+  `b74b401106ecac95029737f859ef784ad9ac8f5a57651c39ff9769e370312fe5`
+- `ca-certificates` in that image: `20261130ubuntu0.26.04.1`
+- Environment: amd64 emulated by Docker on an Apple Silicon Mac, Xvfb, `glcore`
+  on llvmpipe, non-root, no network, ALSA capture to a file
+
+All 13 cases passed in three shards (5, 4 and 4), and the counts summed to 13:
+`pad`, `idle`, `selector`, `keyboard`, `bad-content`, `guest-stop`,
+`quiet-stop`, `no-sound`, `input-off`, `retail`, `quiet-refusal`,
+`quiet-retail-stop` and `port-two`. The `retail` case used stand-in firmware and
+a stand-in cartridge: the block at (9,4) went from grey to yellow on a black
+background, clean exit, no core line in the log. `quiet-refusal` drew two
+differing messages (976 and 1356 bright pixels, 1212 between them) and its
+control changed no bright pixel. The `pad` case's audio peak was 9387.
+
+#### Proves
+
+The archive's module and fixture load in this RetroArch build, scripted input
+changes the presented picture, refusals and guest stops are drawn with logging
+off, and the second port works. The retail case proves the stand-in path, not
+real content.
+
+#### Private qualification
+
+At the same revision, `python3 -I tools/private-qualify.py` over the owner's
+private files ended `PASS`, with every stage `PASS`:
+
+```
+private-qualify: stage=frames result=PASS reason=none
+private-qualify: stage=play result=PASS reason=none play_frames=3940 still_max=0 nonzero_samples=0 effect=256
+private-qualify: stage=replay result=PASS reason=none
+private-qualify: stage=ramff result=PASS reason=none
+private-qualify: PASS
+```
+
+The title and gameplay are exact against MAME in the render, frames and state
+oracles; the minute of play has no stop, freeze or unsupported frame and ends
+in the gameplay scene; the idle run reaches the play state by itself. The full
+log is in `.local/qualify/log.txt`. [The video notes](video.md) state what the
+comparison shows and what it does not.
+
+#### Not verified
+
+- Gameplay through the exact archive with the owner's real firmware and
+  cartridge in RetroArch; only stand-ins were used.
+- The title and gameplay on real hardware; the owner's comparison is
+  outstanding.
+- ES-DE dispatch, Deck play, audible sound, physical controllers, native
+  x86-64 hardware, Flatpak or Steam RetroArch, the launch command as written,
+  the menu path, messages at other window sizes, and latency or cadence.
+- The qualification tests a source build, not the archive; acceptance records
+  the archive digest separately.
+
+Still open: gameplay through a published archive, gameplay through the
+`0.2.0-preview` archive with real firmware and a real cartridge, refusals and
+stops with real firmware and cartridges, refusals on a default command-line
+launch, ES-DE dispatch and Deck play.
 
 ### Rerunning
 
