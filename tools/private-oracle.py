@@ -197,8 +197,10 @@ def sprite_entries(dump):
         y = (top & 0xfe) - 6 - VISIBLE_Y
         box = (x, y, x + 8 + 16 * (1 + (left & 1)) + 4,
                y + 8 + 16 * (1 + (top & 1)) + 2)
+        index = (at - 0x1200) // 4
+        two = bool(dump[0x1400] & 0x20) and bool(index & 0x20)
         entries.append((box, bool(left & 1), bool(top & 1),
-                        bool(tile & 0x80), (colour >> 4) != 0))
+                        bool(tile & 0x80), (colour >> 4) != 0, two))
     return entries
 
 
@@ -209,8 +211,9 @@ def sprite_boxes(dump):
 def sprite_attributes(ours, theirs, dump):
     """The sprites whose box holds a differing pixel, counted by attribute."""
     differing = [at for at, (a, b) in enumerate(zip(ours, theirs)) if a != b]
-    found = {"bad_sprites": 0, "wide": 0, "tall": 0, "half": 0, "clipped": 0}
-    for box, wide, tall, half, clipped in sprite_entries(dump):
+    found = {"bad_sprites": 0, "wide": 0, "tall": 0, "half": 0, "clipped": 0,
+             "two": 0}
+    for box, wide, tall, half, clipped, two in sprite_entries(dump):
         x0, y0, x1, y1 = box
         if any(x0 <= at % frames.WIDTH < x1 and
                y0 <= at // frames.WIDTH < y1 for at in differing):
@@ -219,14 +222,15 @@ def sprite_attributes(ours, theirs, dump):
             found["tall"] += tall
             found["half"] += half
             found["clipped"] += clipped
+            found["two"] += two
     return found
 
 
 def layers(dump, ours, theirs):
-    """The differing pixels by layer: (sprite, cell, other)."""
+    """The differing pixels by layer: sprite, text cell, semi cell or other."""
     boxes = sprite_boxes(dump)
     columns, rows = (dump[0x1402] & 15) * 2, dump[0x1402] >> 4
-    found = {"sprite": 0, "cell": 0, "other": 0}
+    found = {"sprite": 0, "cell": 0, "semi": 0, "other": 0}
     for at, (a, b) in enumerate(zip(ours, theirs)):
         if a == b:
             continue
@@ -235,9 +239,10 @@ def layers(dump, ours, theirs):
             found["sprite"] += 1
             continue
         column, row = (x + VISIBLE_X) // 8, (y + VISIBLE_Y) // 16
-        if dump[0x1000 + row * 32 + column] or \
-                (column < columns and row < rows):
+        if column < columns and row < rows:
             found["cell"] += 1
+        elif dump[0x1000 + row * 32 + column]:
+            found["semi"] += 1
         else:
             found["other"] += 1
     return found
@@ -313,7 +318,7 @@ def comparison(root, reference, only, ours_run):
             video, pixels = draw(binary, work, dump, inputs[1])
             if pixels is None:
                 print(line + "result=FAIL video=%s compared=0 differing=0 "
-                      "sprite=0 cell=0 other=0" % video)
+                      "sprite=0 cell=0 semi=0 other=0" % video)
                 reasons.append("video-unsupported")
                 continue
             found = layers(dump, pixels, references[shot])
@@ -321,17 +326,17 @@ def comparison(root, reference, only, ours_run):
             if differing:
                 reasons.append("mismatch")
             fields = ("result=%s video=%s compared=%d differing=%d "
-                      "sprite=%d cell=%d other=%d" % (
+                      "sprite=%d cell=%d semi=%d other=%d" % (
                           "FAIL" if differing else "PASS", video,
                           len(pixels), differing, found["sprite"],
-                          found["cell"], found["other"]))
+                          found["cell"], found["semi"], found["other"]))
             if found["sprite"]:
                 attributes = sprite_attributes(pixels, references[shot], dump)
                 fields += (" bad_sprites=%d wide=%d tall=%d half=%d "
-                           "clipped=%d" % (
+                           "clipped=%d two=%d" % (
                                attributes["bad_sprites"], attributes["wide"],
                                attributes["tall"], attributes["half"],
-                               attributes["clipped"]))
+                               attributes["clipped"], attributes["two"]))
             print(line + fields)
     failure = next((reason for reason in DRAW_PRIORITY if reason in reasons),
                    None)
