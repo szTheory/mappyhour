@@ -31,6 +31,11 @@ The source-only clone contains everything needed to run the source gate.
 
 ## Before pushing or building a release candidate
 
+- Verify by automation first. Prefer integration, end-to-end, smoke, seam
+  tests and one-off probes over asking a person; hand off only a physical
+  device, a subjective look or an acceptance decision. Put a check in CI only
+  when it has recurring value, and start at the cheapest seam that can show
+  the defect.
 - Run `tools/check.sh` in a source-only checkout. Run cheap consistency
   checks first, then the applicable build, bounded tests and local
   package checks. For a release candidate, exercise the exact extracted

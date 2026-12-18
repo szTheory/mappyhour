@@ -61,8 +61,8 @@ The package holds no firmware and no cartridge. You supply your own files.
 Put these in RetroArch's system directory, under exactly these names:
 
   upd7801g.s01       the CPU's internal ROM, 4096 bytes. Needed.
-  epochtv.chr.s02    the character ROM, 1024 bytes. Optional; nothing draws
-                     it yet.
+  epochtv.chr.s02    the character ROM, 1024 bytes. Needed for text: the
+                     title and gameplay use it.
 
 Then start a cartridge of exactly 8192 bytes (.bin or .0) in place of
 content/diag.mhd in the command above. Other sizes and bank-switched
