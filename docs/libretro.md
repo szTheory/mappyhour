@@ -1,11 +1,11 @@
 # libretro adapter
 
 `src/libretro.c` presents the machine to a libretro frontend as the core
-`MappyHour`, version `0.1.0-preview`, for `.mhd`, `.bin` and `.0` content. The
+`MappyHour`, version `0.2.0-preview`, for `.mhd`, `.bin` and `.0` content. The
 [authored diagnostic](diagnostic.md) image format needs no firmware. An 8 KiB
-cartridge also runs with the user's own firmware in the system directory; that
-is experimental, silent, has incomplete video and is not verified on real
-content.
+cartridge also runs with the user's own firmware in the system directory,
+reaching the title and first gameplay screen; retail play is silent, and video
+the target does not use is refused. Real hardware has not been compared.
 
 The adapter only presents pictures and samples and routes input. Guest
 behaviour and timing stay in the machine that the native tools use. It has no

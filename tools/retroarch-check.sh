@@ -32,7 +32,7 @@ case $shards in
     *) usage ;;
 esac
 root=$(git rev-parse --show-toplevel)
-archive=${1:-$root/dist/mappyhour-0.1.0-preview-linux-x86_64.tar.gz}
+archive=${1:-$root/dist/mappyhour-0.2.0-preview-linux-x86_64.tar.gz}
 [ -f "$archive" ] && [ -f "$archive.sha256" ] ||
     { printf '%s\n' 'retroarch check: the archive or its .sha256 is missing' >&2; exit 1; }
 archive=$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")

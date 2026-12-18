@@ -1,9 +1,10 @@
 MappyHour Linux preview (libretro core, x86-64)
 
-An experimental diagnostic preview of an Epoch Super Cassette Vision emulator.
-Its own diagnostic, a MappyHour .mhd image, needs no firmware. It can also
-start an 8 KiB cartridge with your own firmware; see CARTRIDGES. That is
-experimental: silent, with incomplete video, and not verified on real content.
+An experimental preview of an Epoch Super Cassette Vision emulator. Its own
+diagnostic, a MappyHour .mhd image, needs no firmware. It can also start an
+8 KiB cartridge with your own firmware; see CARTRIDGES. Retail play is silent
+and reaches the title and first gameplay screen; video the target does not use
+is refused. Not verified on real hardware.
 
 
 REQUIREMENTS
@@ -67,9 +68,12 @@ Then start a cartridge of exactly 8192 bytes (.bin or .0) in place of
 content/diag.mhd in the command above. Other sizes and bank-switched
 cartridges are not supported.
 
-There is no sound at all: the sound processor is not emulated. Video is
-incomplete: block graphics only, with no sprites or text, so a cartridge may
-show little or nothing, or stop. Nothing has been verified on real content.
+Retail play is silent: the sound path produces no samples. The title and first
+gameplay screen are supported, with text, sprites and semi-graphics; video the
+target does not use is refused with a message. A later screen may show "video
+unsupported", and a cartridge may still stop. On one machine's private files
+the title and gameplay match MAME pixel for pixel; nothing has been verified on
+real hardware.
 
 
 CONTROLS
@@ -201,8 +205,9 @@ no firmware or game data.
 LIMITS AND TESTED STATUS
 
 Experimental: the diagnostic needs no firmware; 8 KiB cartridges with your own
-firmware are silent, have incomplete video and are not verified on real
-content. No save states.
+firmware reach the title and first gameplay screen, silent, with video the
+target does not use refused. Real hardware has not been compared. No save
+states.
 
 The package build checks the extracted module with a test host, not with a
 frontend. For this archive:
