@@ -247,8 +247,14 @@ int main(int argc, char **argv)
     static MappyMachine machine;
     static const uint64_t latencies[] = {50, VERDICT_LATENCY, 1000};
 
-    if (argc != 4)
+    if (argc != 4 && argc != 5)
         return 2;
+    FILE *notes = NULL;
+    if (argc == 5) {
+        notes = fopen(argv[4], "a");
+        if (!notes)
+            return 2;
+    }
     size_t firmware_size =
         read_file(argv[1], firmware, MAPPY_FIRMWARE_SIZE);
     int has_chr = strcmp(argv[2], "-") != 0;
@@ -259,17 +265,34 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof(latencies) / sizeof(latencies[0]); ++i) {
         if (mappy_load_retail(&machine, firmware, firmware_size,
                               has_chr ? chr : NULL, chr_size, cart,
-                              cart_size) != MAPPY_LOAD_OK)
+                              cart_size) != MAPPY_LOAD_OK) {
+            if (notes)
+                (void)fclose(notes);
             return 2;
+        }
         machine.ack.latency = latencies[i];
         Boot boot = boot_run(&machine);
         report(&machine, &boot, latencies[i]);
+        if (notes &&
+            fprintf(notes,
+                    "boot latency=%" PRIu64 " bank_selects=%" PRIu64
+                    " bank_value=%u sound_unknown=%" PRIu64
+                    " sound_unknown_byte=%u\n",
+                    latencies[i], machine.counters.bank_selects,
+                    (unsigned)machine.counters.bank_value,
+                    machine.counters.sound_unknown,
+                    (unsigned)machine.counters.sound_unknown_byte) < 0) {
+            (void)fclose(notes);
+            return 2;
+        }
         if (latencies[i] == VERDICT_LATENCY) {
             verdict = failure(&machine, &boot);
             if (strcmp(verdict, "none") != 0)
                 report_miss(&boot);
         }
     }
+    if (notes && fclose(notes) != 0)
+        return 2;
     if (strcmp(verdict, "none") != 0) {
         (void)printf("private-boot: FAIL reason=%s\n", verdict);
         return 1;

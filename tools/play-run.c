@@ -176,7 +176,7 @@ int main(int argc, char **argv)
     static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
     static MappyMachine machine;
 
-    if (argc != 7 ||
+    if ((argc != 7 && argc != 8) ||
         (strcmp(argv[6], "0") != 0 && strcmp(argv[6], "255") != 0))
         return 2;
     size_t firmware_size =
@@ -244,5 +244,20 @@ int main(int argc, char **argv)
     if (status == 0 &&
         !report(&machine, &seen, stop, video, microseconds(&from, &to)))
         status = 2;
+    if (argc == 8) {
+        FILE *notes = fopen(argv[7], "a");
+        if (!notes ||
+            fprintf(notes,
+                    "play latency=%" PRIu64 " bank_selects=%" PRIu64
+                    " bank_value=%u sound_unknown=%" PRIu64
+                    " sound_unknown_byte=%u\n",
+                    machine.ack.latency, machine.counters.bank_selects,
+                    (unsigned)machine.counters.bank_value,
+                    machine.counters.sound_unknown,
+                    (unsigned)machine.counters.sound_unknown_byte) < 0)
+            status = 2;
+        if (notes && fclose(notes) != 0)
+            status = 2;
+    }
     return status;
 }

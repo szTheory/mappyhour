@@ -369,6 +369,24 @@ static void check_bank_selects(void)
     static MappyMachine machine;
     run_program(&machine, program, sizeof(program));
     assert(machine.counters.bank_selects == 3);
+    assert(machine.counters.bank_value == 3);
+
+    /* The value is the latest select's pins; a release changes nothing. */
+    static const uint8_t pc5[] = {0x69, 0x20, 0x4d, 0xc2, 0x69, 0x00, 0x4d, 0xc2};
+    run_program(&machine, pc5, sizeof(pc5));
+    assert(machine.counters.bank_selects == 1);
+    assert(machine.counters.bank_value == 1);
+    static const uint8_t pc6[] = {0x69, 0x40, 0x4d, 0xc2};
+    run_program(&machine, pc6, sizeof(pc6));
+    assert(machine.counters.bank_value == 2);
+    static const uint8_t then6[] = {0x69, 0x20, 0x4d, 0xc2, 0x69, 0x60, 0x4d,
+                                    0xc2};
+    run_program(&machine, then6, sizeof(then6));
+    assert(machine.counters.bank_selects == 2);
+    assert(machine.counters.bank_value == 2);
+    static const uint8_t none[] = {0x00};
+    run_program(&machine, none, sizeof(none));
+    assert(machine.counters.bank_selects == 0 && machine.counters.bank_value == 0);
 }
 
 static void check_port_modes(void)
@@ -655,6 +673,19 @@ static void check_guest_reset_line(void)
     run_program(&machine, unknown, sizeof(unknown));
     assert(machine.counters.sound_bytes == 1);
     assert(machine.counters.sound_unknown == 1);
+    assert(machine.counters.sound_unknown_byte == 0x7f);
+
+    /* The first unknown byte stays; a known command never sets it. */
+    static const uint8_t two[] = {0x24, 0x00, 0x36, 0x4a, 0x7f,
+                                  0x24, 0x00, 0x36, 0x4a, 0x55};
+    run_program(&machine, two, sizeof(two));
+    assert(machine.counters.sound_unknown == 2);
+    assert(machine.counters.sound_unknown_byte == 0x7f);
+    static const uint8_t known[] = {0x24, 0x00, 0x36, 0x4a, 0x00};
+    run_program(&machine, known, sizeof(known));
+    assert(machine.counters.sound_bytes == 1);
+    assert(machine.counters.sound_unknown == 0);
+    assert(machine.counters.sound_unknown_byte == 0);
 }
 
 /* The retail profile gives the usual number of samples, all zero, while the

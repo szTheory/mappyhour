@@ -271,8 +271,11 @@ static void bus_write(void *context, uint16_t address, uint8_t value)
     if (bus->machine->retail) {
         MappyCounters *counters = &bus->machine->counters;
         ++counters->sound_bytes;
-        if (!mappy_ack_write(&bus->machine->ack, value, bus->completion))
+        if (!mappy_ack_write(&bus->machine->ack, value, bus->completion)) {
+            if (counters->sound_unknown == 0)
+                counters->sound_unknown_byte = value;
             ++counters->sound_unknown;
+        }
         return;
     }
     if (bus->sink)
@@ -338,8 +341,10 @@ static void observe(MappyMachine *machine, const MappyCpu *before,
     /* PC5 and PC6 are driven high when latched high in port mode. */
     unsigned driven = (unsigned)now->pc_latch & now->mc & 0x60u;
     unsigned drove = (unsigned)before->pc_latch & before->mc & 0x60u;
-    if (driven & ~drove)
+    if (driven & ~drove) {
         ++counters->bank_selects;
+        counters->bank_value = (uint8_t)((driven & ~drove) >> 5);
+    }
     /* PC3, PC5 or PC6 that was in port mode and no longer is. */
     unsigned taken = (unsigned)before->mc & ~(unsigned)now->mc & 0x68u;
     if ((before->mb == 0xff && now->mb != 0xff) || taken != 0)

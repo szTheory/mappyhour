@@ -104,12 +104,18 @@ and it stays zero on the diagnostic profile.
 | `firmware_writes`, `cart_writes` | bytes written to ROM and ignored |
 | `cart_instructions` | instructions fetched at `8000` and above |
 | `bank_selects` | PC5 or PC6 newly driven high; banks are not modelled |
+| `bank_value` | the pins newly driven at the latest bank select, bit 0 for PC5 and bit 1 for PC6; zero until one, which `bank_selects` tells apart |
 | `port_modes` | MB leaving `FF`, or PC3, 5 or 6 leaving port mode |
 | `per` | PER executed, which does nothing |
 | `video_register_writes` | bytes written to `3400` to `3403` |
 | `vblank_irqs` | interrupts taken to `0020` |
 | `sound_bytes`, `sound_unknown` | bytes written to `3600`, and those of them that start an unknown command |
+| `sound_unknown_byte` | the first byte of the first unknown sound command; zero until one, which `sound_unknown` tells apart |
 | `sound_acks` | acknowledges delivered on INT1 |
+
+`bank_value` and `sound_unknown_byte` are records only: nothing reads them, and
+they are never printed by the shareable tools. `private-oracle.py notes` writes
+them to an ignored local file.
 
 ## Limits
 
