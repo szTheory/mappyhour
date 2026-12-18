@@ -26,10 +26,10 @@ tools/check-public-tree.sh --history HEAD
 python3 -I tests/public_tree.py
 
 task_dir=$(mktemp -d "${TMPDIR:-/tmp}/mappyhour-check.XXXXXX")
-# The private-tool tests run together; their pids are killed if the gate is
+# The checks that run together have their pids killed if the gate is
 # interrupted before they finish.
-private_pids=
-trap 'code=$?; [ "$code" -eq 0 ] || printf "check: failed stage=%s elapsed=%ss\n" "$stage_name" "$(( $(date +%s) - stage_started ))" >&2; [ -z "$private_pids" ] || kill $private_pids 2>/dev/null || :; rm -rf -- "$task_dir"' EXIT
+parallel_pids=
+trap 'code=$?; [ "$code" -eq 0 ] || printf "check: failed stage=%s elapsed=%ss\n" "$stage_name" "$(( $(date +%s) - stage_started ))" >&2; [ -z "$parallel_pids" ] || kill $parallel_pids 2>/dev/null || :; rm -rf -- "$task_dir"' EXIT
 trap 'exit 1' HUP INT TERM
 stage contracts
 
@@ -134,8 +134,25 @@ cc_strict tests/video.c $CORE_SOURCES \
 # running them before the sanitized builds and the analyzer surfaces a failure
 # in under a minute instead of after the slow stages.
 stage privacy
-python3 -I tests/private_content.py
-python3 -I tests/mutants.py
+# The privacy scan and the planted defects share nothing, so they run
+# together; their logs are printed in this order once both have finished.
+set -- private_content mutants
+for test; do
+    (
+        status=0
+        python3 -I "tests/$test.py" >"$task_dir/privacy-$test.log" 2>&1 ||
+            status=$?
+        echo "$status" >"$task_dir/privacy-$test.status"
+    ) &
+    parallel_pids="$parallel_pids $!"
+done
+wait
+privacy_status=0
+for test; do
+    cat "$task_dir/privacy-$test.log"
+    [ "$(cat "$task_dir/privacy-$test.status")" -eq 0 ] || privacy_status=1
+done
+[ "$privacy_status" -eq 0 ]
 stage sanitizers
 
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
@@ -288,7 +305,7 @@ for test; do
             >"$task_dir/private-$test.log" 2>&1 || status=$?
         echo "$status" >"$task_dir/private-$test.status"
     ) &
-    private_pids="$private_pids $!"
+    parallel_pids="$parallel_pids $!"
 done
 wait
 private_status=0
