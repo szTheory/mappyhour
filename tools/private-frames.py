@@ -66,32 +66,77 @@ def fields(line):
     return line.split("#", 1)[0].split()
 
 
-def parse_script(text):
-    """The runner's step lines for a script, which takes both shots once."""
+# The MAME frame that matches our frame N is N + MAME_LEAD. It was measured
+# against MAME 0.289 at the pinned driver commit: a hold that starts after E
+# frames is set at MAME frame E + MAME_LEAD, and a shot taken after T frames is
+# MAME's snapshot at T + MAME_LEAD. Inputs and snapshots share it, because the
+# input phase is part of the alignment.
+MAME_LEAD = 1
+
+
+def timeline(text):
+    """The events of a script, in order: ("hold", start, frames, mask),
+    ("shot", frame, name) and ("play", frame). Frames count from reset."""
     refused = Stop("ERROR", "script")
-    steps, shots, total = [], [], 0
+    events, shots, total = [], [], 0
     for line in text.splitlines():
         words = fields(line)
         if not words:
             continue
         if words[0] == "play":  # where qualification starts to measure
-            steps.append("P\n")
+            events.append(("play", total))
         elif words[0] == "hold" and len(words) >= 2 and \
                 re.fullmatch("[0-9]{1,5}", words[1]) and \
                 set(words[2:]) <= set(BUTTONS):
             frames = int(words[1])
-            total += frames
             mask = sum(1 << BUTTONS.index(button)
                        for button in set(words[2:]))
-            steps.append("H %d %d\n" % (frames, mask))
+            events.append(("hold", total, frames, mask))
+            total += frames
         elif words[0] == "shot" and len(words) == 2 and words[1] in SHOTS:
             shots.append(words[1])
-            steps.append("S %s\n" % words[1])
+            events.append(("shot", total, words[1]))
         else:
             raise refused
     if sorted(shots) != sorted(SHOTS) or total > FRAME_BOUND:
         raise refused
-    return "".join(steps)
+    return events
+
+
+def step_text(events):
+    """The runner's step lines for a timeline."""
+    lines = []
+    for event in events:
+        if event[0] == "play":
+            lines.append("P\n")
+        elif event[0] == "hold":
+            lines.append("H %d %d\n" % (event[2], event[3]))
+        else:
+            lines.append("S %s\n" % event[2])
+    return "".join(lines)
+
+
+def parse_script(text):
+    """The runner's step lines for a script, which takes both shots once."""
+    return step_text(timeline(text))
+
+
+def mame_schedule(events):
+    """What MAME is told for a timeline: the changes of the held inputs as
+    (frame, mask) and the snapshots as (name, frame)."""
+    changes, snaps, held = [], [], 0
+    end = 0
+    for event in events:
+        if event[0] == "hold" and event[2] > 0:
+            end = event[1] + event[2]
+            if event[3] != held:
+                changes.append((event[1] + MAME_LEAD, event[3]))
+                held = event[3]
+        elif event[0] == "shot":
+            snaps.append((event[2], event[1] + MAME_LEAD))
+    if held:
+        changes.append((end + MAME_LEAD, 0))
+    return changes, snaps
 
 
 def read_tolerate(path):
@@ -213,17 +258,22 @@ def play(inputs, steps):
     return frames
 
 
-def read_script(root):
-    """The step lines of the root's script."""
-    script = os.path.join(root, "reference", "script.txt")
+def read_timeline(root, folder="reference"):
+    """The timeline of the script in the root's folder."""
+    script = os.path.join(root, folder, "script.txt")
     if not os.path.isfile(script):
         raise Stop("SKIPPED", "no-script")
-    return parse_script(read_bounded(script, TEXT_BOUND, "script"))
+    return timeline(read_bounded(script, TEXT_BOUND, "script"))
 
 
-def read_references(root):
+def read_script(root, folder="reference"):
+    """The step lines of the root's script."""
+    return step_text(read_timeline(root, folder))
+
+
+def read_references(root, folder="reference"):
     """Each shot's reference and tolerated pixels."""
-    folder = os.path.join(root, "reference")
+    folder = os.path.join(root, folder)
     numbers = colour_numbers()
     references = {}
     for name in SHOTS:

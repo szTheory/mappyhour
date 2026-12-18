@@ -244,6 +244,10 @@ python3 -I tests/private_trace.py
 python3 -I tests/private_boot.py
 # The private frame comparison, on authored images and stand-ins only.
 python3 -I tests/private_frames.py
+# The private reference capture, on a stand-in emulator and authored images.
+python3 -I tests/private_reference.py
+# The private state oracle, on video memory taken from the machine itself.
+python3 -I tests/private_oracle.py
 # The private qualification's verdicts and log, on stand-ins only.
 python3 -I tests/private_qualify.py
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null

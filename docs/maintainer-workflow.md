@@ -149,10 +149,68 @@ Each shot has a line with `differing`, the pixels that do not match, and
 | `FAIL reason=` | `wrong-size`, `reference-missing`, `reference-format`, `reference-size`, `reference-colour`, `reference-uniform`, `reference-same`, `guest-stop`, `video-unsupported` or `mismatch` | 1 |
 | `ERROR reason=` | `character-rom`, `script`, `tolerate`, `build`, `run`, `timeout` or `internal`: the check did not run to a verdict | 2 |
 
-SKIPPED is not a pass. So far no reference has been captured and no real run has
-been made. How MAME's frame count lines up with a script frame is not yet known:
-guest cycle 0 is taken as the start of blanking (A5 in
-[the retail profile](retail.md)).
+SKIPPED is not a pass. References were captured on one machine under MAME
+0.289, and the state oracle below shows how a script frame lines up with a MAME
+frame; guest cycle 0 is taken as the start of blanking (A5 in
+[the retail profile](retail.md)). The comparisons of the title and gameplay
+pictures and the owner's comparison with real hardware remain open.
+
+## Reference capture
+
+`python3 -I tools/private-reference.py` runs the script of
+`.local/reference/script.txt` under MAME, headless (`-video none -sound none
+-nothrottle`) and bounded by `tools/deadline.pl`, and keeps the two snapshots
+for `private-frames.py`. The options are `--root DIR` (not `.local`),
+`--reference NAME` (the folder under the root, default `reference`; lowercase
+letters, digits and hyphens, each with its own `script.txt`), `--mame PATH`
+(default the `mame` on the path) and `--replace`. It needs the files of
+`.local/owner/` as the private boot does. Every directory that MAME writes to
+and its home path are inside a work directory under the folder, MAME's output
+is never printed, and the work directory is removed at the end.
+
+The folder ends up with `title.png` and `gameplay.png`, `title.vram` and
+`gameplay.vram` (video memory from 2000h to 3403h at the snapshot's frame),
+`title.near` and `gameplay.near` (that memory at the seven frames from three
+before to three after), and `capture.local` (the MAME version, the source
+revision and the Git blob hash of `src/video.c` at capture time, which shows
+whether a capture preceded any change to the renderer). All of it is
+firmware-derived and stays in ignored storage; inside a Git work tree the
+folder must be ignored.
+
+Alignment: our frame N is MAME's snapshot N+1. One function in
+`tools/private-frames.py` turns the script into both the runner's steps and the
+MAME schedule, with the single constant `MAME_LEAD = 1` for inputs and
+snapshots alike: a hold that starts after E frames is set at MAME frame E+1,
+and a shot taken after T frames is the snapshot at frame T+1. The input phase is
+part of the alignment, so the constant may not be changed for one of them.
+
+Stability: across the seven dumps of a shot the four video registers may not
+change and at most 32 map cells (an assumed limit, `MAP_CHANGE_MAX`) may. A
+shot next to a scene change fails with `shot-unstable`, and the shot moves. Keep
+a shot at least four frames away from the next press and from any scene change.
+Each shot line has `reg_changes` and `map_changes`.
+
+| Last line | Meaning | Exit |
+| --- | --- | --- |
+| `PASS` | both shots were captured, valid and stable, and kept | 0 |
+| `SKIPPED reason=` | `no-files`, `cartridge-count`, `no-script` or `no-emulator`: nothing was run | 0 |
+| `FAIL reason=` | `reference-missing`, `reference-format`, `reference-size`, `reference-colour`, `reference-uniform`, `reference-same` or `shot-unstable`; nothing is kept | 1 |
+| `ERROR reason=` | `script`, `timeout`, `emulator`, `capture`, `input-name`, `root-not-ignored`, `work-directory`, `reference-exists`, `character-rom` or `internal` | 2 |
+
+An existing capture is refused with `reference-exists` unless `--replace` is
+given, so a reference cannot be replaced by accident after our picture exists.
+
+`python3 -I tools/private-oracle.py state [--root DIR] [--reference NAME]` is
+the state oracle. It runs the same script on our machine and compares our video
+memory at each shot with MAME's, with no renderer involved. Each shot line has
+`differing_bytes` at the snapshot's own frame, `best_offset` (the frame offset
+from -3 to 3 whose dump is closest, the smallest offset when two tie) and the
+differing bytes of the pattern, map, sprite and register regions. `PASS` needs
+no difference at both shots. `FAIL reason=` is `alignment` (another offset
+matches better), `state-differs`, `shot-missing` (the run stopped before a
+shot) or `reference-format` (a near file of the wrong size or all zero, or video
+memory of ours that is all zero, which proves nothing); `SKIPPED reason=` is
+`no-files`, `cartridge-count`, `no-script` or `no-reference`.
 
 ## Qualification
 
