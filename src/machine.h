@@ -135,12 +135,16 @@ typedef struct {
     uint64_t cart_writes;       /* bytes written to the cartridge, ignored */
     uint64_t cart_instructions; /* instructions fetched at 8000h and above */
     uint64_t bank_selects;      /* PC5 or PC6 newly driven high */
+    uint8_t bank_value;         /* pins newly driven at the latest select: bit 0
+                                 * PC5, bit 1 PC6; 0 until one (see bank_selects) */
     uint64_t port_modes;        /* MB left FFh, or PC3, 5 or 6 left port mode */
     uint64_t per;               /* PER executed */
     uint64_t video_register_writes; /* bytes written to 3400h-3403h */
     uint64_t vblank_irqs; /* interrupts taken to 0020h */
     uint64_t sound_bytes;   /* bytes written to 3600h, taken silently */
     uint64_t sound_unknown; /* of those, unknown first bytes of a command */
+    uint8_t sound_unknown_byte; /* first byte of the first unknown command; 0
+                                 * until one (see sound_unknown) */
     uint64_t sound_acks;    /* acknowledges delivered on INT1 */
 } MappyCounters;
 
