@@ -24,7 +24,7 @@ enum {
     /* The whole mode byte is compared, never its bits one by one. These are:
      * background mode none, sprites off; the same with an unused bit set;
      * background mode blocks; and background mode semi-graphics with sprites
-     * enabled, one colour each, and the normal text clip polarity. */
+     * enabled, two-colour sprites enabled, and the normal text clip polarity. */
     MODE_BACKGROUND = 0x00,
     MODE_BACKGROUND_PLAIN = 0x08,
     MODE_BLOCKS = 0x03,
