@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """In-container driver of tools/retroarch-check.sh.
 
-usage: retroarch-check.py ARCHIVE CONTROLS OUTPUT
+usage: retroarch-check.py ARCHIVE CONTROLS OUTPUT [SHARD COUNT]
 
 Installs the module and fixture of ARCHIVE, runs them in RetroArch and checks
 the frontend log, its own screenshots and the samples that reached the ALSA
 device. CONTROLS holds the negative-control images. Each case passes only on
-its own assertions.
+its own assertions. With SHARD and COUNT, runs only the cases whose index
+modulo COUNT is SHARD, and names the total case count in its last line so the
+caller can tell that every case ran once.
 """
 
 import array
@@ -720,8 +722,26 @@ CASES = (
 )
 
 
+def usage():
+    print("usage: retroarch-check.py ARCHIVE CONTROLS OUTPUT [SHARD COUNT]")
+    return 2
+
+
 def main():
-    archive, controls, output = sys.argv[1:4]
+    arguments = sys.argv[1:]
+    if len(arguments) not in (3, 5):
+        return usage()
+    archive, controls, output = arguments[:3]
+    shard, count = 0, 1
+    if len(arguments) == 5:
+        try:
+            shard, count = int(arguments[3]), int(arguments[4])
+        except ValueError:
+            return usage()
+        if count < 1 or shard < 0 or shard >= count:
+            return usage()
+    cases = tuple(case for index, case in enumerate(CASES)
+                  if index % count == shard)
     sys.stdout.reconfigure(line_buffering=True)
     with tempfile.TemporaryDirectory(prefix="mappyhour-ra-") as work:
         try:
@@ -730,7 +750,7 @@ def main():
             print("install failed: %s" % error)
             return 1
         passed = 0
-        for name, case in CASES:
+        for name, case in cases:
             try:
                 case(install)
             except (Failure, OSError, ValueError,
@@ -739,7 +759,10 @@ def main():
                 return 1
             passed += 1
             print("case %s ok" % name)
-    print("retroarch check ok cases=%d" % passed)
+    if count == 1:
+        print("retroarch check ok cases=%d" % passed)
+    else:
+        print("retroarch check ok cases=%d total=%d" % (passed, len(CASES)))
     return 0
 
 

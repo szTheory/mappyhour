@@ -34,7 +34,7 @@ jobs:
       - if: steps.images.outputs.cache-hit == 'true'
         run: gunzip -c ci-images/images.tar.gz | docker load
       - run: tools/package-linux.sh
-      - run: tools/retroarch-check.sh dist/mappyhour-*-linux-x86_64.tar.gz
+      - run: tools/retroarch-check.sh --shards 3 dist/mappyhour-*-linux-x86_64.tar.gz
       - if: steps.images.outputs.cache-hit != 'true'
         run: |
           mkdir ci-images

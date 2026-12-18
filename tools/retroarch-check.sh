@@ -1,19 +1,36 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 #
-# usage: tools/retroarch-check.sh [archive]
+# usage: tools/retroarch-check.sh [--shards N] [archive]
 #
 # Launches the module and fixture of a preview archive (default: the one in
 # dist/, with its .sha256 beside it) in a real RetroArch inside an x86-64
 # container with a virtual display and no network. Logs, screenshots and audio
 # captures go to dist/retroarch-check/. The output names the revision the
 # archive was built from, marked "(stale archive)" if that is not HEAD, and the
-# harness revision. Needs
+# harness revision. --shards N splits the cases across N containers that run
+# together; the default is one. Needs
 # Docker, and a network for a first image build. It is not part of
 # tools/check.sh. Emulated runs are slow.
 set -eu
 
-[ "$#" -le 1 ] || { printf '%s\n' "usage: $0 [archive]" >&2; exit 2; }
+usage()
+{
+    printf '%s\n' "usage: $0 [--shards N] [archive]" >&2
+    exit 2
+}
+
+shards=1
+if [ "${1:-}" = --shards ]; then
+    [ "$#" -ge 2 ] || usage
+    shards=$2
+    shift 2
+fi
+[ "$#" -le 1 ] || usage
+case $shards in
+    [1-9]|[1-9][0-9]) ;;
+    *) usage ;;
+esac
 root=$(git rev-parse --show-toplevel)
 archive=${1:-$root/dist/mappyhour-0.1.0-preview-linux-x86_64.tar.gz}
 [ -f "$archive" ] && [ -f "$archive.sha256" ] ||
@@ -24,10 +41,16 @@ cd "$root"
 mkdir -p dist
 work=$(mktemp -d "$PWD/dist/.retroarch.XXXXXX")
 container=mappyhour-ra-check-$$
+pids=
 cleanup()
 {
-    # Only the container named above; --rm has usually removed it already.
-    perl tools/deadline.pl 60 docker rm -f "$container" >/dev/null 2>&1 || true
+    # Only the containers named above; --rm has usually removed them already.
+    [ -z "$pids" ] || kill $pids 2>/dev/null || true
+    shard=0
+    while [ "$shard" -lt "$shards" ]; do
+        perl tools/deadline.pl 60 docker rm -f "$container-$shard" >/dev/null 2>&1 || true
+        shard=$((shard + 1))
+    done
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -74,13 +97,57 @@ mkdir dist/retroarch-check
 dirty=$(git status --porcelain -- tools tests/fixture.c src)
 printf 'harness revision %s%s\n' "$(git rev-parse HEAD)" "${dirty:+ (dirty)}"
 name=$(basename "$archive")
-perl tools/deadline.pl 900 docker run --rm --init --pull never \
-    --name "$container" --network none --platform linux/amd64 \
-    --user "$(id -u):$(id -g)" -e "HARNESS_HEAD=$(git rev-parse HEAD)" \
-    -v "$archive:/in/$name:ro" \
-    -v "$archive.sha256:/in/$name.sha256:ro" \
-    -v "$PWD/tools/retroarch-check.py:/in/driver.py:ro" \
-    -v "$work/controls:/in/controls:ro" \
-    -v "$PWD/dist/retroarch-check:/out" \
-    "$image" timeout --kill-after=30 840 \
-    python3 -I /in/driver.py "/in/$name" /in/controls /out
+run_shard()
+{
+    # The first argument names the container; the rest go to the driver.
+    container_shard=$1
+    shift
+    perl tools/deadline.pl 900 docker run --rm --init --pull never \
+        --name "$container-$container_shard" --network none --platform linux/amd64 \
+        --user "$(id -u):$(id -g)" -e "HARNESS_HEAD=$(git rev-parse HEAD)" \
+        -v "$archive:/in/$name:ro" \
+        -v "$archive.sha256:/in/$name.sha256:ro" \
+        -v "$PWD/tools/retroarch-check.py:/in/driver.py:ro" \
+        -v "$work/controls:/in/controls:ro" \
+        -v "$PWD/dist/retroarch-check:/out" \
+        "$image" timeout --kill-after=30 840 \
+        python3 -I /in/driver.py "/in/$name" /in/controls /out "$@"
+}
+
+if [ "$shards" -eq 1 ]; then
+    run_shard 0
+    exit
+fi
+
+# Each shard runs every count-th case in its own container. The cases are
+# independent and write distinct files, so they share the output directory.
+shard=0
+while [ "$shard" -lt "$shards" ]; do
+    (
+        status=0
+        run_shard "$shard" "$shard" "$shards" >"$work/shard-$shard.log" 2>&1 ||
+            status=$?
+        echo "$status" >"$work/shard-$shard.status"
+    ) &
+    pids="$pids $!"
+    shard=$((shard + 1))
+done
+wait
+failed=0
+shard=0
+while [ "$shard" -lt "$shards" ]; do
+    cat "$work/shard-$shard.log"
+    [ "$(cat "$work/shard-$shard.status")" -eq 0 ] || failed=1
+    shard=$((shard + 1))
+done
+[ "$failed" -eq 0 ] || exit 1
+# Every case ran exactly once: the shards' counts add up to the driver's total.
+counts=$(sed -n \
+    's/^retroarch check ok cases=\([0-9][0-9]*\) total=\([0-9][0-9]*\)$/\1 \2/p' \
+    "$work"/shard-*.log | awk '{cases += $1; total = $2} END {print cases + 0, total + 0}')
+set -- $counts
+if [ "$2" -lt 1 ] || [ "$1" -ne "$2" ]; then
+    printf 'retroarch check: %s cases of %s ran\n' "$1" "$2" >&2
+    exit 1
+fi
+printf 'retroarch check ok cases=%s total=%s\n' "$1" "$2"
