@@ -26,7 +26,10 @@ tools/check-public-tree.sh --history HEAD
 python3 -I tests/public_tree.py
 
 task_dir=$(mktemp -d "${TMPDIR:-/tmp}/mappyhour-check.XXXXXX")
-trap 'code=$?; [ "$code" -eq 0 ] || printf "check: failed stage=%s elapsed=%ss\n" "$stage_name" "$(( $(date +%s) - stage_started ))" >&2; rm -rf -- "$task_dir"' EXIT
+# The private-tool tests run together; their pids are killed if the gate is
+# interrupted before they finish.
+private_pids=
+trap 'code=$?; [ "$code" -eq 0 ] || printf "check: failed stage=%s elapsed=%ss\n" "$stage_name" "$(( $(date +%s) - stage_started ))" >&2; [ -z "$private_pids" ] || kill $private_pids 2>/dev/null || :; rm -rf -- "$task_dir"' EXIT
 trap 'exit 1' HUP INT TERM
 stage contracts
 
@@ -272,18 +275,27 @@ stage package-instructions
 python3 -I tests/package_instructions.py \
     "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
 stage private-tools
-# The private trace, on a stand-in emulator and an authored trace.
-python3 -I tests/private_trace.py
-# The private boot, on authored stand-ins in temporary private directories.
-python3 -I tests/private_boot.py
-# The private frame comparison, on authored images and stand-ins only.
-python3 -I tests/private_frames.py
-# The private reference capture, on a stand-in emulator and authored images.
-python3 -I tests/private_reference.py
-# The private state oracle, on video memory taken from the machine itself.
-python3 -I tests/private_oracle.py
-# The private qualification's verdicts and log, on stand-ins only.
-python3 -I tests/private_qualify.py
+# The private trace, boot, frames, reference capture, state oracle and
+# qualification tests each build their own stand-ins and use their own
+# temporary directories, so they run together; each writes its log and status
+# beside them and the logs are printed in this order once all have finished.
+set -- trace boot frames reference oracle qualify
+for test; do
+    (
+        status=0
+        python3 -I "tests/private_$test.py" \
+            >"$task_dir/private-$test.log" 2>&1 || status=$?
+        echo "$status" >"$task_dir/private-$test.status"
+    ) &
+    private_pids="$private_pids $!"
+done
+wait
+private_status=0
+for test; do
+    cat "$task_dir/private-$test.log"
+    [ "$(cat "$task_dir/private-$test.status")" -eq 0 ] || private_status=1
+done
+[ "$private_status" -eq 0 ]
 stage diagnostics
 dd if="$task_dir/witness.mhd" of="$task_dir/truncated.mhd" bs=1 count=10 2>/dev/null
 

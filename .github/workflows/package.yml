@@ -15,8 +15,8 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-latest
-    # Measured 4m40s on 2026-12-17.
-    timeout-minutes: 45
+    # Measured 3m55s on 2026-12-18; the bound is about four times that.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
