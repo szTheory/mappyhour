@@ -73,6 +73,33 @@ matches MAME's.
    block and its low nibble the lower one, and nibble 0 is the fill. This is
    the diagnostic profile's map, kept as it was.
 
+## Sprites
+
+The sprite table is 128 entries of four bytes at `3200h`: Y (bit 0 selects a
+32-tall sprite), the clip nibble and colour nibble, X (bit 0 selects a 32-wide
+sprite), and the tile (bit 7 selects a half sprite, bits 6 to 0 the tile). A
+tile is 32 bytes of pattern RAM at `2000h` plus tile times 32. Each four-byte
+group is two rows: the high nibbles the even row, the low nibbles the odd one,
+four pixels each, the leftmost pixel bit 3.
+
+- A sprite's pixels land at plane (X - 4 + bit, Y + 2 + row); a part whose X is
+  below 4 is not drawn. Coordinates are 8-bit and wrap, so a tall sprite's
+  second tile at Y + 16 can reappear at the top.
+- A zero colour nibble or a Y with no bit above the tall bit skips the entry.
+- A wide sprite draws a second tile at X + 16, a tall sprite a second tile at
+  Y + 16. A half sprite keeps one quadrant: it drops the right half unless the
+  wide bit is set (which also shifts X by 8), and drops the bottom half unless
+  tile bit 6 and the tall bit select the bottom (which also shifts Y by 8).
+- The clip nibble skips two pixel rows per step from the top. The lower half of
+  a tall sprite uses the clip's low three bits when bit 3 is set, otherwise no
+  clip.
+- Earlier entries draw first, so a later entry covers an earlier one. Clear
+  tile bits leave whatever lies beneath.
+
+Two-colour sprites (mode bit 5 and sprite index bit 5) use the two lookup
+tables and a second tile with a mapped colour. They are not built and are
+refused, as the table below says.
+
 ## What is refused
 
 A scene the renderer cannot draw completely is refused with
@@ -85,7 +112,7 @@ is written.
 | --- | --- | --- |
 | any mode byte but `00h`, `03h`, `08h`, `31h` | nothing is known about it | plan 06-06, by a measured need |
 | text needed but no character ROM | the glyphs are unknown | never: there is nothing to draw |
-| `31h` with an active sprite | sprites are not built | plan 06-05 |
+| `31h` with an active two-colour sprite (mode bit 5 and index bit 5) | the two-colour lookup tables are not built | plan 06-06 |
 | `31h` with a visible map byte outside the clip | those cells are semi-graphics, not built | plan 06-06 |
 | `00h`, `03h`, `08h` with a non-empty clip | nothing verifies text in those modes | plan 06-06, or never if the target does not need it |
 
@@ -112,6 +139,16 @@ sprite's box, `cell` in a map cell inside the clip or holding a nonzero byte,
 `other` elsewhere. `PASS` needs `video=ok`, every pixel of the picture compared
 and nothing differing. A dump that is zero or the wrong size, a reference that
 is uniform, and a shot the run never reached each fail; none passes.
+
+## Title comparison
+
+At the title frame of the reference script, our render of MAME's video memory,
+our render of our own machine's video memory at the aligned frame, and the
+state oracle all agree: every one of the 42,624 pixels is compared and none
+differs, and the tolerated list below stays empty. This is agreement with MAME
+0.289's model at the pinned driver commit on one machine's private files.
+MAME's own source marks its screen parameters unverified, so it is not evidence
+about the hardware on the owner's desk.
 
 ## Tolerated differences
 
