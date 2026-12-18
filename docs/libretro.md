@@ -315,4 +315,6 @@ part of `tools/check.sh`. From a committed revision:
 The first writes the archive and its `.sha256` to `dist/`; the second launches
 that archive and leaves logs, screenshots and captures in
 `dist/retroarch-check/`. Both directories are ignored by Git. An archive built
-from another revision has another digest.
+from another revision has another digest. `--shards N` splits the cases across
+N containers that run together and prints the summed count against the driver's
+total, so a missed case fails; the default is one container.
