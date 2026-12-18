@@ -122,9 +122,115 @@ VIDEO_MUTANTS = [
      "colours.fill = machine->video[BACKGROUND_OFFSET] & 0x0f;",
      "colours.fill = (uint8_t)(machine->video[BACKGROUND_OFFSET] >> 4);",
      "Assertion"),
-    ("sprite guard removed", "src/video.c",
-     "if (sprites_active(machine))",
-     "if (sprites_active(machine) && 0)", "Assertion"),
+    ("two-colour guard removed", "src/video.c",
+     "if (two_colour_active(machine))",
+     "if (two_colour_active(machine) && 0)", "Assertion"),
+    ("sprite x offset off by one", "src/video.c",
+     "unsigned plane_x = (unsigned)x - 4u;",
+     "unsigned plane_x = (unsigned)x - 3u;", "Assertion"),
+    ("sprite y offset off by one", "src/video.c",
+     "size_t plane_y = (size_t)y + 2;",
+     "size_t plane_y = (size_t)y + 3;", "Assertion"),
+    ("sprite bit order reversed", "src/video.c",
+     "    if (pat & 0x8u)\n"
+     "        put_pixel(pixels, plane_x, plane_y, colour);\n"
+     "    if ((pat & 0x4u) && plane_x < 255u)\n"
+     "        put_pixel(pixels, plane_x + 1u, plane_y, colour);\n"
+     "    if ((pat & 0x2u) && plane_x < 254u)\n"
+     "        put_pixel(pixels, plane_x + 2u, plane_y, colour);\n"
+     "    if ((pat & 0x1u) && plane_x < 253u)\n"
+     "        put_pixel(pixels, plane_x + 3u, plane_y, colour);",
+     "    if (pat & 0x1u)\n"
+     "        put_pixel(pixels, plane_x, plane_y, colour);\n"
+     "    if ((pat & 0x2u) && plane_x < 255u)\n"
+     "        put_pixel(pixels, plane_x + 1u, plane_y, colour);\n"
+     "    if ((pat & 0x4u) && plane_x < 254u)\n"
+     "        put_pixel(pixels, plane_x + 2u, plane_y, colour);\n"
+     "    if ((pat & 0x8u) && plane_x < 253u)\n"
+     "        put_pixel(pixels, plane_x + 3u, plane_y, colour);",
+     "Assertion"),
+    ("sprite tile row order reversed", "src/video.c",
+     "            sprite_part(pixels, x, y, (uint8_t)(pat0 >> 4), colour);\n"
+     "            sprite_part(pixels, (uint8_t)(x + 4), y, "
+     "(uint8_t)(pat1 >> 4),\n"
+     "                        colour);\n"
+     "            sprite_part(pixels, x, (uint8_t)(y + 1), "
+     "(uint8_t)(pat0 & 0x0f),\n"
+     "                        colour);\n"
+     "            sprite_part(pixels, (uint8_t)(x + 4), (uint8_t)(y + 1),\n"
+     "                        (uint8_t)(pat1 & 0x0f), colour);",
+     "            sprite_part(pixels, x, y, (uint8_t)(pat0 & 0x0f), colour);\n"
+     "            sprite_part(pixels, (uint8_t)(x + 4), y, "
+     "(uint8_t)(pat1 & 0x0f),\n"
+     "                        colour);\n"
+     "            sprite_part(pixels, x, (uint8_t)(y + 1), "
+     "(uint8_t)(pat0 >> 4),\n"
+     "                        colour);\n"
+     "            sprite_part(pixels, (uint8_t)(x + 4), (uint8_t)(y + 1),\n"
+     "                        (uint8_t)(pat1 >> 4), colour);",
+     "Assertion"),
+    ("sprite right half read from the left bytes", "src/video.c",
+     "uint8_t pat2 = pattern[j + 2];",
+     "uint8_t pat2 = pattern[j + 0];", "Assertion"),
+    ("sprite clip rows off by one", "src/video.c",
+     "y = (uint8_t)(y + clip * 2);",
+     "y = (uint8_t)(y + clip * 2 + 1);", "Assertion"),
+    ("sprite wide second tile dropped", "src/video.c",
+     "        if (x_32)\n"
+     "            sprite_tile(machine, pixels, next_x, spr_y, "
+     "(uint8_t)(tile | 8),\n"
+     "                        colour, 1, 1, top, bottom, clip);",
+     "        if (0)\n"
+     "            sprite_tile(machine, pixels, next_x, spr_y, "
+     "(uint8_t)(tile | 8),\n"
+     "                        colour, 1, 1, top, bottom, clip);",
+     "Assertion"),
+    ("sprite tall second tile dropped", "src/video.c",
+     "        if (y_32) {\n"
+     "            clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;",
+     "        if (0) {\n"
+     "            clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;",
+     "Assertion"),
+    ("sprite half x shift missing", "src/video.c",
+     "spr_x = (uint8_t)(spr_x - 8);",
+     "spr_x = (uint8_t)(spr_x - 0);", "Assertion"),
+    ("sprite half y shift missing", "src/video.c",
+     "spr_y = (uint8_t)(spr_y - 8);",
+     "spr_y = (uint8_t)(spr_y - 0);", "Assertion"),
+    ("sprite half horizontal drop ignored", "src/video.c",
+     "                right = 0;",
+     "                right = 1;", "Assertion"),
+    ("sprite half vertical drop ignored", "src/video.c",
+     "                    bottom = 0;",
+     "                    bottom = 1;", "Assertion"),
+    ("sprite reduced lower clip ignored", "src/video.c",
+     "clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;",
+     "clip = 0;", "Assertion"),
+    ("sprite entries drawn in reverse order", "src/video.c",
+     "    for (size_t i = 0; i < SPRITE_COUNT; ++i) {\n"
+     "        const uint8_t *entry = machine->video + SPRITE_OFFSET +",
+     "    for (size_t i = SPRITE_COUNT; i-- > 0;) {\n"
+     "        const uint8_t *entry = machine->video + SPRITE_OFFSET +",
+     "Assertion"),
+    ("sprite zero-Y skip removed", "src/video.c",
+     "if (colour == 0 || spr_y == 0)",
+     "if (colour == 0)", "Assertion"),
+    ("sprite zero-colour skip removed", "src/video.c",
+     "if (colour == 0 || spr_y == 0)",
+     "if (spr_y == 0)", "Assertion"),
+    ("sprite colour taken from the high nibble", "src/video.c",
+     "uint8_t colour = entry[1] & 0x0f;",
+     "uint8_t colour = (uint8_t)(entry[1] >> 4);", "Assertion"),
+    ("sprite 8-bit wrap replaced by a plain cut", "src/video.c",
+     "uint8_t next_y = (uint8_t)(spr_y + 16);",
+     "uint8_t next_y = (uint8_t)(spr_y < 240 ? spr_y + 16 : 240);",
+     "Assertion"),
+    ("sprite window x crop removed", "src/video.c",
+     "    if (plane_x < (size_t)VISIBLE_X ||\n"
+     "        plane_x >= (size_t)VISIBLE_X + MAPPY_SCREEN_WIDTH)\n"
+     "        return;",
+     "    if (plane_x < (size_t)VISIBLE_X || plane_x >= 256)\n"
+     "        return;", "Assertion"),
     ("semi guard removed", "src/video.c",
      "if (semi_cells_present(machine, columns, rows))",
      "if (semi_cells_present(machine, columns, rows) && 0)", "Assertion"),

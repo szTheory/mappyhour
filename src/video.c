@@ -67,11 +67,16 @@ static size_t last_row(void)
     return (VISIBLE_Y + MAPPY_SCREEN_HEIGHT - 1) / CELL_HEIGHT;
 }
 
-/* A sprite is drawn when its colour nibble and its Y (low bit aside) are
- * nonzero. */
-static int sprites_active(const MappyMachine *machine)
+/* MAME draws indices 32 to 63 and 96 to 127 in two-colour mode when the mode
+ * enables sprites and two-colour sprites (bit 4 and bit 5). That form is not
+ * built, so an active such sprite is refused rather than drawn wrongly. */
+static int two_colour_active(const MappyMachine *machine)
 {
+    if ((machine->video[MODE_OFFSET] & 0x30) != 0x30)
+        return 0;
     for (size_t i = 0; i < SPRITE_COUNT; ++i) {
+        if (!(i & 0x20))
+            continue;
         const uint8_t *sprite = machine->video + SPRITE_OFFSET +
                                 i * SPRITE_BYTES;
         if ((sprite[1] & 0x0f) != 0 && (sprite[0] & 0xfe) != 0)
@@ -109,7 +114,7 @@ static MappyRender validate(const MappyMachine *machine, size_t columns,
     }
     if (text_needed && !machine->chr_present)
         return MAPPY_RENDER_UNSUPPORTED;
-    if (sprites_active(machine))
+    if (two_colour_active(machine))
         return MAPPY_RENDER_UNSUPPORTED;
     if (semi_cells_present(machine, columns, rows))
         return MAPPY_RENDER_UNSUPPORTED;
@@ -149,6 +154,137 @@ static uint8_t block_pixel(const MappyMachine *machine, size_t plane_x,
     return color ? color : colours->fill;
 }
 
+/* One pixel of a sprite part: four bits, the leftmost pixel bit 3, at plane
+ * (x - 4 + bit, y + 2). A part whose X is below 4 is not drawn, and MAME does
+ * not write past plane x 255. */
+static void put_pixel(uint8_t *pixels, size_t plane_x, size_t plane_y,
+                      uint8_t colour)
+{
+    if (plane_x < (size_t)VISIBLE_X ||
+        plane_x >= (size_t)VISIBLE_X + MAPPY_SCREEN_WIDTH)
+        return;
+    if (plane_y < (size_t)VISIBLE_Y ||
+        plane_y >= (size_t)VISIBLE_Y + MAPPY_SCREEN_HEIGHT)
+        return;
+    pixels[(plane_y - VISIBLE_Y) * MAPPY_SCREEN_WIDTH +
+           (plane_x - VISIBLE_X)] = colour;
+}
+
+static void sprite_part(uint8_t *pixels, uint8_t x, uint8_t y, uint8_t pat,
+                        uint8_t colour)
+{
+    if (x < 4)
+        return;
+    unsigned plane_x = (unsigned)x - 4u;
+    size_t plane_y = (size_t)y + 2;
+    if (pat & 0x8u)
+        put_pixel(pixels, plane_x, plane_y, colour);
+    if ((pat & 0x4u) && plane_x < 255u)
+        put_pixel(pixels, plane_x + 1u, plane_y, colour);
+    if ((pat & 0x2u) && plane_x < 254u)
+        put_pixel(pixels, plane_x + 2u, plane_y, colour);
+    if ((pat & 0x1u) && plane_x < 253u)
+        put_pixel(pixels, plane_x + 3u, plane_y, colour);
+}
+
+/* One tile of a sprite, sixteen rows of sixteen pixels from 32 pattern bytes
+ * at tile times 32. Each four-byte group is two rows: the high nibbles the
+ * even row, the low nibbles the odd one, four pixels each. The clip skips
+ * whole row pairs from the top; top and bottom select the halves of the tile,
+ * which a half sprite drops one of. */
+static void sprite_tile(const MappyMachine *machine, uint8_t *pixels,
+                        uint8_t x, uint8_t y, uint8_t tile, uint8_t colour,
+                        int left, int right, int top, int bottom,
+                        uint8_t clip)
+{
+    const uint8_t *pattern = machine->video + (size_t)tile * 32;
+    y = (uint8_t)(y + clip * 2);
+    for (int j = clip * 4; j < 32; j += 4, y = (uint8_t)(y + 2)) {
+        if (!((top && j < 16) || (bottom && j >= 16)))
+            continue;
+        if (left) {
+            uint8_t pat0 = pattern[j + 0];
+            uint8_t pat1 = pattern[j + 1];
+            sprite_part(pixels, x, y, (uint8_t)(pat0 >> 4), colour);
+            sprite_part(pixels, (uint8_t)(x + 4), y, (uint8_t)(pat1 >> 4),
+                        colour);
+            sprite_part(pixels, x, (uint8_t)(y + 1), (uint8_t)(pat0 & 0x0f),
+                        colour);
+            sprite_part(pixels, (uint8_t)(x + 4), (uint8_t)(y + 1),
+                        (uint8_t)(pat1 & 0x0f), colour);
+        }
+        if (right) {
+            uint8_t pat2 = pattern[j + 2];
+            uint8_t pat3 = pattern[j + 3];
+            sprite_part(pixels, (uint8_t)(x + 8), y, (uint8_t)(pat2 >> 4),
+                        colour);
+            sprite_part(pixels, (uint8_t)(x + 12), y, (uint8_t)(pat3 >> 4),
+                        colour);
+            sprite_part(pixels, (uint8_t)(x + 8), (uint8_t)(y + 1),
+                        (uint8_t)(pat2 & 0x0f), colour);
+            sprite_part(pixels, (uint8_t)(x + 12), (uint8_t)(y + 1),
+                        (uint8_t)(pat3 & 0x0f), colour);
+        }
+    }
+}
+
+/* The sprite table, earlier entries first so a later one draws over them. A
+ * zero colour or a Y with no bit above the tall bit skips the entry. A half
+ * sprite drops two quadrants and shifts its position by eight. Wide and tall
+ * sprites add a tile to the right and below; the lower half of a tall sprite
+ * takes a reduced clip. */
+static void draw_sprites(const MappyMachine *machine, uint8_t *pixels)
+{
+    for (size_t i = 0; i < SPRITE_COUNT; ++i) {
+        const uint8_t *entry = machine->video + SPRITE_OFFSET +
+                               i * SPRITE_BYTES;
+        uint8_t spr_y = entry[0] & 0xfe;
+        int y_32 = entry[0] & 0x01;
+        uint8_t clip = (uint8_t)(entry[1] >> 4);
+        uint8_t colour = entry[1] & 0x0f;
+        uint8_t spr_x = entry[2] & 0xfe;
+        int x_32 = entry[2] & 0x01;
+        uint8_t tile = entry[3] & 0x7f;
+        int half = entry[3] & 0x80;
+        int left = 1, right = 1, top = 1, bottom = 1;
+        if (colour == 0 || spr_y == 0)
+            continue;
+        if (half) {
+            if (tile & 0x40) {
+                if (y_32) {
+                    spr_y = (uint8_t)(spr_y - 8);
+                    top = 0;
+                    y_32 = 0;
+                } else {
+                    bottom = 0;
+                }
+            }
+            if (x_32) {
+                spr_x = (uint8_t)(spr_x - 8);
+                left = 0;
+                x_32 = 0;
+            } else {
+                right = 0;
+            }
+        }
+        uint8_t next_x = (uint8_t)(spr_x + 16);
+        uint8_t next_y = (uint8_t)(spr_y + 16);
+        sprite_tile(machine, pixels, spr_x, spr_y, tile, colour, left, right,
+                    top, bottom, clip);
+        if (x_32)
+            sprite_tile(machine, pixels, next_x, spr_y, (uint8_t)(tile | 8),
+                        colour, 1, 1, top, bottom, clip);
+        if (y_32) {
+            clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;
+            sprite_tile(machine, pixels, spr_x, next_y, (uint8_t)(tile | 1),
+                        colour, left, right, 1, 1, clip);
+            if (x_32)
+                sprite_tile(machine, pixels, next_x, next_y,
+                            (uint8_t)(tile | 9), colour, 1, 1, 1, 1, clip);
+        }
+    }
+}
+
 MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
                          size_t capacity)
 {
@@ -180,5 +316,7 @@ MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
             pixels[y * MAPPY_SCREEN_WIDTH + x] = color;
         }
     }
+    if (mode == MODE_TEXT)
+        draw_sprites(machine, pixels);
     return MAPPY_RENDER_OK;
 }

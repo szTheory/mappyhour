@@ -56,6 +56,24 @@ static void cell(size_t column, size_t row, uint8_t value)
     machine.video[MAP + row * 32 + column] = value;
 }
 
+/* Sprite slot, with the entry bytes as the guest writes them: Y (bit0 tall),
+ * clip and colour, X (bit0 wide), tile (bit7 half). */
+static void sprite(size_t slot, uint8_t y, uint8_t colour, uint8_t x,
+                   uint8_t tile)
+{
+    uint8_t *entry = machine.video + 0x1200 + slot * 4;
+    entry[0] = y;
+    entry[1] = colour;
+    entry[2] = x;
+    entry[3] = tile;
+}
+
+/* A sprite tile's 32 pattern bytes, at 2000h plus tile times 32. */
+static void pattern(uint8_t tile, const uint8_t *bytes)
+{
+    memcpy(machine.video + (size_t)tile * 32, bytes, 32);
+}
+
 static void registers(uint8_t mode, uint8_t fill, uint8_t clip,
                       uint8_t colours)
 {
@@ -329,39 +347,286 @@ static void check_chr(void)
         assert(PIXELS[p] == 2);
 }
 
-/* The guards that the next plans retire: a scene that needs a sprite or a
- * semi-graphics cell, or text in a mode that does not verify it, is refused
- * with the buffer untouched. */
+/* One 16 by 16 sprite over text, by hand. The registers are those of
+ * check_scene: mode 31h, fill 2, clip 43h (6 columns, 4 rows), text 11 on 5.
+ * Cell (3, 2) holds the glyph, so it starts at output (0, 9). The sprite is
+ * slot 0 with Y 1Eh, colour 7 (clip 0), X 1Ch, tile 0. Its pixels land at
+ * plane (X - 4 + bit, Y + 2 + row), so the tile's first pixel is at plane
+ * (24, 32), output (0, 9). The authored tile lights one pixel per row, at
+ * x = row: a diagonal from output (0, 9) to (15, 24). A clear sprite bit shows
+ * the glyph or its background beneath; a set bit covers both with colour 7. */
+static void check_sprite(void)
+{
+    static const uint8_t diagonal[32] = {
+        0x84, 0x00, 0x00, 0x00,   /* rows 0, 1: x 0, 1 */
+        0x21, 0x00, 0x00, 0x00,   /* rows 2, 3: x 2, 3 */
+        0x00, 0x84, 0x00, 0x00,   /* rows 4, 5: x 4, 5 */
+        0x00, 0x21, 0x00, 0x00,   /* rows 6, 7: x 6, 7 */
+        0x00, 0x00, 0x84, 0x00,   /* rows 8, 9: x 8, 9 */
+        0x00, 0x00, 0x21, 0x00,   /* rows 10, 11: x 10, 11 */
+        0x00, 0x00, 0x00, 0x84,   /* rows 12, 13: x 12, 13 */
+        0x00, 0x00, 0x00, 0x21};  /* rows 14, 15: x 14, 15 */
+    static uint8_t beneath[MAPPY_SCREEN_PIXELS];
+    reset();
+    put_glyph(CODE);
+    registers(MODE_TEXT, 0x62, 0x43, 0xb5);
+    cell(3, 2, CODE);
+    assert(render() == MAPPY_RENDER_OK);
+    memcpy(beneath, PIXELS, sizeof(beneath));
+    reset();
+    put_glyph(CODE);
+    registers(MODE_TEXT, 0x62, 0x43, 0xb5);
+    cell(3, 2, CODE);
+    pattern(0, diagonal);
+    sprite(0, 0x1e, 0x07, 0x1c, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    guards_intact();
+    for (size_t row = 0; row < 16; ++row)
+        assert(at(row, 9 + row) == 7);
+    /* A set bit covers a lit glyph pixel and a text background one; a clear
+     * bit leaves each as it was. (0, 9) and (0, 10) are lit glyph pixels,
+     * (1, 9) a glyph background one, and row 8 is below the glyph, so (8, 17)
+     * is the cell's background. */
+    assert(beneath[9 * W + 0] == 11 && at(0, 9) == 7);
+    assert(beneath[10 * W + 0] == 11 && at(0, 10) == 11);
+    assert(beneath[9 * W + 1] == 5 && at(1, 9) == 5);
+    assert(beneath[17 * W + 8] == 5 && at(8, 17) == 7);
+    assert(beneath[17 * W + 9] == 5 && at(9, 17) == 5);
+    /* One pixel past the sprite's box and one row above it are untouched. */
+    assert(at(16, 9) == beneath[9 * W + 16]);
+    assert(at(0, 8) == beneath[8 * W + 0]);
+    /* A sprite whose X is below 4 draws nothing at all. */
+    reset();
+    put_glyph(CODE);
+    registers(MODE_TEXT, 0x62, 0x43, 0xb5);
+    cell(3, 2, CODE);
+    pattern(0, diagonal);
+    sprite(0, 0x1e, 0x07, 0x02, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    assert(memcmp(PIXELS, beneath, MAPPY_SCREEN_PIXELS) == 0);
+}
+
+/* Sprite shape variants, each alone on the fill (clip 0), by hand. The solid
+ * patterns make the drawn box visible; the half patterns make the dropped
+ * quadrants visible. */
+static const uint8_t SOLID[32] = {
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+/* Bytes 0 and 1 are the left eight pixels of a row pair; bytes 2 and 3 the
+ * right eight. */
+static const uint8_t LEFT_HALF[32] = {
+    0xff, 0xff, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00,
+    0xff, 0xff, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00,
+    0xff, 0xff, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00,
+    0xff, 0xff, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00};
+static const uint8_t RIGHT_HALF[32] = {
+    0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0xff,
+    0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0xff,
+    0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0xff,
+    0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0xff};
+/* The first 16 bytes are the top eight rows, the last 16 the bottom eight. */
+static const uint8_t TOP_HALF[32] = {
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t BOTTOM_HALF[32] = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+
+static void all_fill(void)
+{
+    for (size_t p = 0; p < MAPPY_SCREEN_PIXELS; ++p)
+        assert(PIXELS[p] == 2);
+}
+
+/* Exactly the box [x0, x1) by [y0, y1) is colour, the rest is the fill. */
+static void box(size_t x0, size_t y0, size_t x1, size_t y1, uint8_t colour)
+{
+    for (size_t y = 0; y < H; ++y)
+        for (size_t x = 0; x < W; ++x) {
+            uint8_t want = (x >= x0 && x < x1 && y >= y0 && y < y1)
+                               ? colour : 2;
+            assert(at(x, y) == want);
+        }
+}
+
+static void check_sprite_shapes(void)
+{
+    /* Wide: the second tile at X + 16, a 32 by 16 box. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    pattern(8, SOLID);
+    sprite(0, 0x1e, 0x07, 0x1d, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 32, 25, 7);
+    /* Tall: the second tile at Y + 16, a 16 by 32 box. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    pattern(1, SOLID);
+    sprite(0, 0x1f, 0x07, 0x1c, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 16, 41, 7);
+    /* Wide and tall together: four tiles, a 32 by 32 box. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    pattern(8, SOLID);
+    pattern(1, SOLID);
+    pattern(9, SOLID);
+    sprite(0, 0x1f, 0x07, 0x1d, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 32, 41, 7);
+    /* A half sprite with tile bit 6 clear drops only the right half: the left
+     * eight columns, full height. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, LEFT_HALF);
+    sprite(0, 0x1e, 0x07, 0x1c, 0x80);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 8, 25, 7);
+    /* With the wide bit it shifts left by 8 and keeps the right half. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, RIGHT_HALF);
+    sprite(0, 0x1e, 0x07, 0x1d, 0x80);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 8, 25, 7);
+    /* With tile bit 6 set and no tall bit it keeps the top left eight by
+     * eight, from the top half of the tile. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0x40, TOP_HALF);
+    sprite(0, 0x1e, 0x07, 0x1c, 0xc0);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 8, 17, 7);
+    /* With tile bit 6 and the tall bit it shifts up by 8 and keeps the bottom
+     * left, from the bottom half of the tile. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0x40, BOTTOM_HALF);
+    sprite(0, 0x1f, 0x07, 0x1c, 0xc0);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 8, 17, 7);
+    /* The clip skips two rows per step: clip 2 starts at output row 13. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    sprite(0, 0x1e, 0x27, 0x1c, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 13, 16, 25, 7);
+    /* A clip of 8 starts past the tile: nothing is drawn. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    sprite(0, 0x1e, 0x87, 0x1c, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    all_fill();
+    /* A tall sprite's lower half takes the clip's low three bits: clip 10
+     * draws nothing above and skips four rows of the lower tile. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    pattern(1, SOLID);
+    sprite(0, 0x1f, 0xa7, 0x1c, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 29, 16, 41, 7);
+    /* A later entry draws over an earlier one. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    sprite(0, 0x1e, 0x07, 0x1c, 0x00);
+    sprite(1, 0x1e, 0x09, 0x1c, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 16, 25, 9);
+    /* X below 4 is not drawn; the wide second tile still is, shifted. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    pattern(8, SOLID);
+    sprite(0, 0x1e, 0x07, 0x03, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 6, 25, 7);
+    /* X of 4 is drawn: its second tile reaches two pixels further right. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    pattern(8, SOLID);
+    sprite(0, 0x1e, 0x07, 0x05, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 9, 8, 25, 7);
+    /* Y near the bottom wraps at 8 bits: the tall second tile appears at the
+     * top of the window. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    pattern(1, SOLID);
+    sprite(0, 0xfb, 0x07, 0x1c, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    box(0, 0, 16, 5, 7);
+    /* Y of zero is skipped even when the tall bit would put the second tile
+     * in the window. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    pattern(1, SOLID);
+    sprite(0, 0x01, 0x07, 0x1c, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    all_fill();
+    /* A zero colour nibble is skipped; drawn, it would write colour 0. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    pattern(0, SOLID);
+    sprite(0, 0x1e, 0xf0, 0x1c, 0x00);
+    assert(render() == MAPPY_RENDER_OK);
+    all_fill();
+}
+
+/* The guards: a scene that needs a two-colour sprite or a semi-graphics cell,
+ * or text in a mode that does not verify it, is refused with the buffer
+ * untouched. A regular sprite is drawn. */
 static void check_guards(void)
 {
-    static const uint8_t sprites[][4] = {
-        {0x02, 0x01, 0x00, 0x00}, {0xfe, 0x0f, 0x10, 0x80},
-        {0x03, 0x01, 0x00, 0x00}};
-    for (size_t i = 0; i < sizeof(sprites) / sizeof(sprites[0]); ++i)
-        for (size_t slot = 0; slot < 128; slot += 127) {
-            reset();
-            registers(MODE_TEXT, 0x62, 0x00, 0xb5);
-            memcpy(machine.video + 0x1200 + slot * 4, sprites[i], 4);
-            assert(render() == MAPPY_RENDER_UNSUPPORTED);
-            untouched();
-        }
+    static const uint8_t active[] = {0x02, 0x01, 0x00, 0x00};
+    /* A regular sprite is drawn now. This one's X is below 4, so it changes no
+     * pixel, but the scene is accepted. */
+    reset();
+    registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+    memcpy(machine.video + 0x1200, active, 4);
+    assert(render() == MAPPY_RENDER_OK);
+    /* MAME draws indices 32 to 63 and 96 to 127 in two-colour mode when mode
+     * bit 5 is set, and mode 31h sets it. */
+    for (size_t slot = 32; slot < 128; slot += 64) {
+        reset();
+        registers(MODE_TEXT, 0x62, 0x00, 0xb5);
+        memcpy(machine.video + 0x1200 + slot * 4, active, 4);
+        assert(render() == MAPPY_RENDER_UNSUPPORTED);
+        untouched();
+    }
     /* A sprite that is not drawn: no colour nibble, or no Y beyond the tall
-     * bit. */
+     * bit. Such a slot is not a two-colour sprite either. */
     static const uint8_t hidden[][4] = {
         {0x02, 0xf0, 0x40, 0x07}, {0x01, 0x01, 0x40, 0x07},
         {0x00, 0x0f, 0x40, 0x07}};
     for (size_t i = 0; i < sizeof(hidden) / sizeof(hidden[0]); ++i) {
         reset();
         registers(MODE_TEXT, 0x62, 0x00, 0xb5);
-        memcpy(machine.video + 0x1200 + 7 * 4, hidden[i], 4);
+        memcpy(machine.video + 0x1200 + 32 * 4, hidden[i], 4);
         assert(render() == MAPPY_RENDER_OK);
     }
-    /* Sprites are off in the modes without the sprite bit. */
+    /* Sprites are off in the modes without the sprite bit, so the two-colour
+     * guard does not apply there. */
     static const uint8_t plain[] = {0x00, 0x03, 0x08};
     for (size_t i = 0; i < sizeof(plain); ++i) {
         reset();
         registers(plain[i], 0x62, 0x00, 0xb5);
-        memcpy(machine.video + 0x1200, sprites[0], 4);
+        memcpy(machine.video + 0x1200 + 32 * 4, active, 4);
         assert(render() == MAPPY_RENDER_OK);
     }
     /* A map byte outside the text clip is a semi-graphics cell where it is
@@ -400,7 +665,93 @@ static void check_guards(void)
     }
 }
 
-/* The independent derivation: a 256 by 256 plane first, then the crop. */
+/* The independent derivation: a 256 by 256 plane first, then the crop. Sprites
+ * are derived pixel by pixel from the written rule, separately from the
+ * renderer's part-based drawing. */
+static void model_pixel(uint8_t plane[256][256], int x, int y, uint8_t colour)
+{
+    if (x >= 0 && x < 256 && y >= 0 && y < 256)
+        plane[y][x] = colour;
+}
+
+static void model_tile(const MappyMachine *m, uint8_t plane[256][256],
+                       uint8_t x, uint8_t y, uint8_t tile, uint8_t colour,
+                       int left, int right, int top, int bottom, uint8_t clip)
+{
+    const uint8_t *pat = m->video + (size_t)(tile & 0x7f) * 32;
+    y = (uint8_t)(y + clip * 2);
+    for (int j = clip * 4; j < 32; j += 4, y = (uint8_t)(y + 2)) {
+        if (!((top && j < 16) || (bottom && j >= 16)))
+            continue;
+        for (int b = 0; b < 4; ++b) {
+            if ((b < 2 && !left) || (b >= 2 && !right))
+                continue;
+            uint8_t base = (uint8_t)(x + b * 4);
+            if (base < 4)
+                continue;
+            for (int row = 0; row < 2; ++row) {
+                uint8_t nib = row ? (uint8_t)(pat[j + b] & 0x0f)
+                                  : (uint8_t)(pat[j + b] >> 4);
+                for (int bit = 0; bit < 4; ++bit)
+                    if (nib & (0x8u >> bit))
+                        model_pixel(plane, (int)base - 4 + bit,
+                                    (int)y + 2 + row, colour);
+            }
+        }
+    }
+}
+
+static void model_sprites(const MappyMachine *m, uint8_t plane[256][256])
+{
+    for (size_t i = 0; i < 128; ++i) {
+        const uint8_t *e = m->video + 0x1200 + i * 4;
+        uint8_t sy = e[0] & 0xfe;
+        int y32 = e[0] & 1;
+        uint8_t clip = e[1] >> 4;
+        uint8_t colour = e[1] & 0x0f;
+        uint8_t sx = e[2] & 0xfe;
+        int x32 = e[2] & 1;
+        uint8_t tile = e[3] & 0x7f;
+        int half = e[3] & 0x80;
+        int left = 1, right = 1, top = 1, bottom = 1;
+        if (colour == 0 || sy == 0)
+            continue;
+        if (half) {
+            if (tile & 0x40) {
+                if (y32) {
+                    sy = (uint8_t)(sy - 8);
+                    top = 0;
+                    y32 = 0;
+                } else {
+                    bottom = 0;
+                }
+            }
+            if (x32) {
+                sx = (uint8_t)(sx - 8);
+                left = 0;
+                x32 = 0;
+            } else {
+                right = 0;
+            }
+        }
+        uint8_t nx = (uint8_t)(sx + 16);
+        uint8_t ny = (uint8_t)(sy + 16);
+        model_tile(m, plane, sx, sy, tile, colour, left, right, top, bottom,
+                   clip);
+        if (x32)
+            model_tile(m, plane, nx, sy, (uint8_t)(tile | 8), colour, 1, 1,
+                       top, bottom, clip);
+        if (y32) {
+            clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;
+            model_tile(m, plane, sx, ny, (uint8_t)(tile | 1), colour, left,
+                       right, 1, 1, clip);
+            if (x32)
+                model_tile(m, plane, nx, ny, (uint8_t)(tile | 9), colour, 1, 1,
+                           1, 1, clip);
+        }
+    }
+}
+
 static void model(const MappyMachine *m, uint8_t *out)
 {
     static uint8_t plane[256][256];
@@ -421,6 +772,7 @@ static void model(const MappyMachine *m, uint8_t *out)
                     plane[row * 16 + y][column * 8 + x] = lit ? fg : bg;
                 }
         }
+    model_sprites(m, plane);
     for (size_t y = 0; y < H; ++y)
         for (size_t x = 0; x < W; ++x)
             out[y * W + x] = plane[23 + y][24 + x];
@@ -450,8 +802,10 @@ static void check_properties(void)
         machine.chr_present = 1;
         for (size_t i = 0; i < 0x1400; ++i)
             machine.video[i] = random_byte();
+        /* The two-colour slots stay inactive, so the render is OK. */
         for (size_t slot = 0; slot < 128; ++slot)
-            machine.video[0x1201 + slot * 4] &= 0xf0; /* none is drawn */
+            if (slot & 0x20)
+                machine.video[0x1201 + slot * 4] &= 0xf0;
         registers(MODE_TEXT, random_byte(), random_byte(), random_byte());
         size_t columns = (size_t)(machine.video[CLIP] & 15) * 2;
         size_t rows = (size_t)(machine.video[CLIP] >> 4);
@@ -512,6 +866,8 @@ int main(void)
     check_edges();
     check_colours();
     check_chr();
+    check_sprite();
+    check_sprite_shapes();
     check_guards();
     check_properties();
     return 0;
