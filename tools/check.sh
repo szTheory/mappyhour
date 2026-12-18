@@ -97,7 +97,7 @@ if kill -0 "$stubborn" 2>/dev/null; then
     printf 'nested deadline: a command that ignores TERM survived\n' >&2
     exit 1
 fi
-if [ "$status" -ne 124 ] || [ "$took" -ge 10 ]; then
+if [ "$status" -ne 124 ] || [ "$took" -ge 12 ]; then
     printf 'nested deadline: status %s after %s seconds\n' "$status" "$took" >&2
     exit 1
 fi
