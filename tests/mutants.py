@@ -122,9 +122,31 @@ VIDEO_MUTANTS = [
      "colours.fill = machine->video[BACKGROUND_OFFSET] & 0x0f;",
      "colours.fill = (uint8_t)(machine->video[BACKGROUND_OFFSET] >> 4);",
      "Assertion"),
-    ("two-colour guard removed", "src/video.c",
-     "if (two_colour_active(machine))",
-     "if (two_colour_active(machine) && 0)", "Assertion"),
+    ("two-colour table entry changed", "src/video.c",
+     "0, 15, 12, 13, 10, 11, 8, 9,",
+     "0, 14, 12, 13, 10, 11, 8, 9,", "Assertion"),
+    ("two-colour tables exchanged", "src/video.c",
+     "(i & 0x10) ? TWO_COLOUR_1[colour]\n                                            : TWO_COLOUR_0[colour]",
+     "(i & 0x10) ? TWO_COLOUR_0[colour]\n                                            : TWO_COLOUR_1[colour]",
+     "Assertion"),
+    ("two-colour table chosen by the wrong bit", "src/video.c",
+     "uint8_t mapped = (i & 0x10) ? TWO_COLOUR_1[colour]",
+     "uint8_t mapped = (i & 0x08) ? TWO_COLOUR_1[colour]", "Assertion"),
+    ("two-colour second tile repeats the base tile", "src/video.c",
+     "uint8_t second = (uint8_t)(tile ^ (8 * x_32 + y_32));",
+     "uint8_t second = tile;", "Assertion"),
+    ("wide two-colour sprite adds a tile", "src/video.c",
+     "                sprite_tile(machine, pixels, spr_x, spr_y, second, mapped,\n"
+     "                            left, right, top, bottom, clip);",
+     "                sprite_tile(machine, pixels, next_x, spr_y, second, mapped,\n"
+     "                            left, right, top, bottom, clip);", "Assertion"),
+    ("semi block bit order reversed", "src/video.c",
+     "(data & (0x80u >> block))",
+     "(data & (0x01u << block))", "Assertion"),
+    ("semi foreground taken from the text foreground", "src/video.c",
+     "return (data & (0x80u >> block)) ? colours->graphics : colours->fill;",
+     "return (data & (0x80u >> block)) ? colours->foreground : colours->fill;",
+     "Assertion"),
     ("sprite x offset off by one", "src/video.c",
      "unsigned plane_x = (unsigned)x - 4u;",
      "unsigned plane_x = (unsigned)x - 3u;", "Assertion"),
@@ -176,20 +198,22 @@ VIDEO_MUTANTS = [
      "y = (uint8_t)(y + clip * 2);",
      "y = (uint8_t)(y + clip * 2 + 1);", "Assertion"),
     ("sprite wide second tile dropped", "src/video.c",
-     "        if (x_32)\n"
-     "            sprite_tile(machine, pixels, next_x, spr_y, "
-     "(uint8_t)(tile | 8),\n"
-     "                        colour, 1, 1, top, bottom, clip);",
-     "        if (0)\n"
-     "            sprite_tile(machine, pixels, next_x, spr_y, "
-     "(uint8_t)(tile | 8),\n"
-     "                        colour, 1, 1, top, bottom, clip);",
+     "            if (x_32)\n"
+     "                sprite_tile(machine, pixels, next_x, spr_y,\n"
+     "                            (uint8_t)(tile | 8), colour, 1, 1, top, "
+     "bottom,\n"
+     "                            clip);",
+     "            if (0)\n"
+     "                sprite_tile(machine, pixels, next_x, spr_y,\n"
+     "                            (uint8_t)(tile | 8), colour, 1, 1, top, "
+     "bottom,\n"
+     "                            clip);",
      "Assertion"),
     ("sprite tall second tile dropped", "src/video.c",
-     "        if (y_32) {\n"
-     "            clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;",
-     "        if (0) {\n"
-     "            clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;",
+     "            if (y_32) {\n"
+     "                clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;",
+     "            if (0) {\n"
+     "                clip = (clip & 0x08) ? (uint8_t)(clip & 0x07) : 0;",
      "Assertion"),
     ("sprite half x shift missing", "src/video.c",
      "spr_x = (uint8_t)(spr_x - 8);",
@@ -231,9 +255,6 @@ VIDEO_MUTANTS = [
      "        return;",
      "    if (plane_x < (size_t)VISIBLE_X || plane_x >= 256)\n"
      "        return;", "Assertion"),
-    ("semi guard removed", "src/video.c",
-     "if (semi_cells_present(machine, columns, rows))",
-     "if (semi_cells_present(machine, columns, rows) && 0)", "Assertion"),
     ("text drawn without a character ROM", "src/video.c",
      "if (text_needed && !machine->chr_present)",
      "if (text_needed && !machine->chr_present && 0)", "Assertion"),

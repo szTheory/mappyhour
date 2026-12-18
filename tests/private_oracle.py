@@ -446,12 +446,12 @@ def overlay(numbers, box, colour):
     return numbers
 
 
-def attribute_dump(entry, tiles):
+def attribute_dump(entry, tiles, slot=0):
     """The text scene with solid authored tiles and the given sprite entry."""
     dump = bytearray(scene_dump())
     for tile in tiles:
         dump[tile * 32:(tile + 1) * 32] = SOLID_TILE
-    dump[0x1200:0x1204] = bytes(entry)
+    dump[0x1200 + slot * 4:0x1204 + slot * 4] = bytes(entry)
     return bytes(dump)
 
 
@@ -463,15 +463,15 @@ def pair(clip=0x43):
 
 
 def draw_line(shot, result="PASS", video="ok", compared=42624, differing=0,
-              sprite=0, cell=0, other=0, bad_sprites=None, wide=0, tall=0,
-              half=0, clipped=0):
+              sprite=0, cell=0, semi=0, other=0, bad_sprites=None, wide=0,
+              tall=0, half=0, clipped=0, two=0):
     line = ("private-oracle: shot=%s result=%s video=%s compared=%d "
-            "differing=%d sprite=%d cell=%d other=%d" % (
+            "differing=%d sprite=%d cell=%d semi=%d other=%d" % (
                 shot, result, video, compared, differing, sprite, cell,
-                other))
+                semi, other))
     if bad_sprites is not None:
-        line += (" bad_sprites=%d wide=%d tall=%d half=%d clipped=%d" % (
-            bad_sprites, wide, tall, half, clipped))
+        line += (" bad_sprites=%d wide=%d tall=%d half=%d clipped=%d two=%d"
+                 % (bad_sprites, wide, tall, half, clipped, two))
     return line
 
 
@@ -531,14 +531,32 @@ def check_sprite_render(top, dumps, firmware, cart):
                  hidden_pictures)
     assert run_as("render", top, 0) == [
         draw_line("title"), draw_line("gameplay"), "private-oracle: PASS"]
-    # An active two-colour sprite is refused, the buffer untouched.
+    # A two-colour sprite draws. The authored entry has no wide or tall bit,
+    # so only the base tile shows and the picture is the same diagonal.
     two = sprite_dump(two_colour=True)
     plant_render(top, firmware, cart, {"title": two, "gameplay": two},
                  pictures)
-    refused = draw_line("title", "FAIL", "unsupported", 0)
-    assert run_as("render", top, 1) == [
-        refused, refused.replace("title", "gameplay"),
-        "private-oracle: FAIL reason=video-unsupported"]
+    assert run_as("render", top, 0) == [
+        draw_line("title"), draw_line("gameplay"), "private-oracle: PASS"]
+    # A wide two-colour sprite overdraws: the second tile, in the table's
+    # colour, covers the same 16 by 16 box. Colour 1 maps to 15 in table 0.
+    wide = attribute_dump((0x1e, 0x01, 0x1d, 0x00), (0, 8), slot=32)
+    wide_numbers = overlay(scene_numbers(wide), (0, 9, 16, 25), 15)
+    wide_picture = rgb_png(wide_numbers)
+    plant_render(top, firmware, cart, {"title": wide, "gameplay": wide},
+                 {"title": wide_picture, "gameplay": wide_picture})
+    assert run_as("render", top, 0) == [
+        draw_line("title"), draw_line("gameplay"), "private-oracle: PASS"]
+    # A difference inside that sprite names both attributes.
+    picture = rgb_png(wide_numbers, [(0, 9, 3)])
+    case = os.path.join(top, "attr-two")
+    plant_render(case, firmware, cart, {"title": wide, "gameplay": wide},
+                 {"title": picture, "gameplay": picture})
+    line = draw_line("title", "FAIL", differing=1, sprite=1, bad_sprites=1,
+                     wide=1, two=1)
+    assert run_as("render", case, 1) == [
+        line, line.replace("title", "gameplay"),
+        "private-oracle: FAIL reason=mismatch"]
     # A differing pixel in a wide, tall, half or clipped sprite names that
     # attribute. The drawn rectangle and the one changed pixel are authored.
     attributes = (
@@ -560,6 +578,28 @@ def check_sprite_render(top, dumps, firmware, cart):
         assert run_as("render", case, 1) == [
             line, line.replace("title", "gameplay"),
             "private-oracle: FAIL reason=mismatch"], name
+
+
+def check_semi_render(top, dumps, firmware, cart):
+    """A semi-graphics cell outside the text clip through the oracle."""
+    dump = bytearray(scene_dump())
+    dump[0x1000 + 3 * 32 + 6] = 0xff
+    dump = bytes(dump)
+    numbers = overlay(scene_numbers(dump), (24, 25, 32, 41), 6)
+    picture = rgb_png(numbers)
+    plant_render(top, firmware, cart, {"title": dump, "gameplay": dump},
+                 {"title": picture, "gameplay": picture})
+    assert run_as("render", top, 0) == [
+        draw_line("title"), draw_line("gameplay"), "private-oracle: PASS"]
+    # One differing pixel in the semi cell is classed as semi.
+    case = os.path.join(top, "semi-mismatch")
+    changed = rgb_png(numbers, [(24, 25, 3)])
+    plant_render(case, firmware, cart, {"title": dump, "gameplay": dump},
+                 {"title": changed, "gameplay": changed})
+    line = draw_line("title", "FAIL", differing=1, semi=1)
+    assert run_as("render", case, 1) == [
+        line, line.replace("title", "gameplay"),
+        "private-oracle: FAIL reason=mismatch"]
 
 
 def check_render_floors(top, dumps, firmware, cart):
@@ -616,10 +656,10 @@ def check_layers(top, dumps, firmware, cart):
     for at in (sprite_at, cell_at, clip_at, other_at):
         theirs[at] = 1
     assert tool.layers(bytes(dump), ours, bytes(theirs)) == \
-        {"sprite": 1, "cell": 2, "other": 1}
+        {"sprite": 1, "cell": 1, "semi": 1, "other": 1}
     # The same pixels all differ in no layer when the pictures are equal.
     assert tool.layers(bytes(dump), ours, ours) == \
-        {"sprite": 0, "cell": 0, "other": 0}
+        {"sprite": 0, "cell": 0, "semi": 0, "other": 0}
 
 
 MAPPY_PIXELS = 192 * 222
@@ -633,13 +673,13 @@ def check_frames(top, dumps, firmware, cart):
         draw_line("title"), draw_line("gameplay"), "private-oracle: PASS"]
     assert run_as("frames", top, 0, "--only", "gameplay") == [
         draw_line("gameplay"), "private-oracle: PASS"]
-    # The pictures exchanged: the stand-in's block (8 by 16 pixels, inside a
-    # map cell) is the other colour in each.
+    # The pictures exchanged: the stand-in's block (8 by 16 pixels, in a map
+    # cell outside the text clip) is the other colour in each.
     case = os.path.join(top, "exchanged")
     frames_test.plant(case, firmware, cart, title=gameplay, gameplay=title)
     assert run_as("frames", case, 1) == [
-        draw_line("title", "FAIL", differing=128, cell=128),
-        draw_line("gameplay", "FAIL", differing=128, cell=128),
+        draw_line("title", "FAIL", differing=128, semi=128),
+        draw_line("gameplay", "FAIL", differing=128, semi=128),
         "private-oracle: FAIL reason=mismatch"]
     # A guest that stopped, a mode that is not drawn, and a machine that held
     # nothing at the first shot.
@@ -682,8 +722,8 @@ def check_frames(top, dumps, firmware, cart):
 
 CHECKS = (check_notes, check_shareable, check_pass, check_shifted,
           check_regions, check_reference, check_missing, check_skipped,
-          check_usage, check_render, check_sprite_render, check_render_floors,
-          check_layers, check_frames)
+          check_usage, check_render, check_sprite_render, check_semi_render,
+          check_render_floors, check_layers, check_frames)
 
 
 def main():

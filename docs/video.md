@@ -36,7 +36,7 @@ mode semantics and the exact bytes the renderer accepts:
 | `00h` | background mode none, sprites off | background fill |
 | `08h` | background mode none, an unused bit set, sprites off | background fill |
 | `03h` | background mode blocks, sprites off | the low-resolution block map |
-| `31h` | background mode semi-graphics, sprites on, two-colour sprites off, 64-sprite off, clip polarity normal | background fill and text |
+| `31h` | background mode semi-graphics, sprites on, two-colour sprites on, 64-sprite off, clip polarity normal | background fill, text inside the clip, semi-graphics outside it, and sprites |
 
 Bits 0 and 1 are the background mode (none, semi-graphics, blocks), bit 2
 limits sprites to 64, bit 4 enables them, bit 5 makes them two-colour, and
@@ -72,6 +72,11 @@ matches MAME's.
 4. Block graphics (`03h`): the map byte's high nibble colours the upper 8 by 8
    block and its low nibble the lower one, and nibble 0 is the fill. This is
    the diagnostic profile's map, kept as it was.
+5. Semi-graphics (`31h`, outside the clip): the map byte's eight bits light
+   eight 4 by 4 blocks, bit 7 at the cell's top left, bit 6 to its right, then
+   the next row down to bit 0 at the bottom right. A set bit takes the
+   graphics foreground (the high nibble of `3401h`); a clear bit leaves the
+   fill. A zero byte draws nothing.
 
 ## Sprites
 
@@ -96,29 +101,40 @@ four pixels each, the leftmost pixel bit 3.
 - Earlier entries draw first, so a later entry covers an earlier one. Clear
   tile bits leave whatever lies beneath.
 
-Two-colour sprites (mode bit 5 and sprite index bit 5) use the two lookup
-tables and a second tile with a mapped colour. They are not built and are
-refused, as the table below says.
+Two-colour sprites are the entries whose index bit 5 is set when mode bit 5 is
+set (indices 32 to 63 and 96 to 127). The base tile draws in its colour, then
+a second tile draws at the same position in a colour from one of two lookup
+tables, selected by the index bit 4:
+
+```
+table 0: 0 15 12 13 10 11 8 9 6 7 4 5 2 3 1 1
+table 1: 0  1  8 11  2  3 10 9 4 5 12 13 6 7 14 15
+```
+
+The second tile is the base tile number XOR 8 when wide, XOR 1 when tall, XOR
+9 for both. Because it is drawn at the same position, a wide or tall
+two-colour sprite overdraws rather than adding tiles. A half sprite clears the
+wide and tall bits before this step, so only its base tile draws. Entry 0 of
+each table is never reached: a zero colour skips the sprite first.
 
 ## What is refused
 
 A scene the renderer cannot draw completely is refused with
 `MAPPY_RENDER_UNSUPPORTED` and the caller's buffer untouched, so a partly
-drawn picture is never returned. The decision is made from the registers, the
-map, the sprite table and whether a character ROM is loaded, before any pixel
-is written.
+drawn picture is never returned. The decision is made from the registers and
+whether a character ROM is loaded, before any pixel is written.
 
-| Scene | Why | Retired by |
-| --- | --- | --- |
-| any mode byte but `00h`, `03h`, `08h`, `31h` | nothing is known about it | plan 06-06, by a measured need |
-| text needed but no character ROM | the glyphs are unknown | never: there is nothing to draw |
-| `31h` with an active two-colour sprite (mode bit 5 and index bit 5) | the two-colour lookup tables are not built | plan 06-06 |
-| `31h` with a visible map byte outside the clip | those cells are semi-graphics, not built | plan 06-06 |
-| `00h`, `03h`, `08h` with a non-empty clip | nothing verifies text in those modes | plan 06-06, or never if the target does not need it |
+After the target's video is complete, these are the only refusals:
+
+| Scene | Why |
+| --- | --- |
+| any mode byte but `00h`, `03h`, `08h`, `31h` | nothing is known about it; a measured need adds one |
+| text needed but no character ROM | the glyphs are unknown; there is nothing to draw |
+| `00h`, `03h`, `08h` with a non-empty clip | text is drawn in mode `31h` only, as built |
 
 An active sprite is one whose colour nibble is nonzero and whose Y byte, after
 its low bit, is nonzero. A sprite in a mode that has sprites disabled is not
-active.
+active. A cell outside the clip in mode `31h` is semi-graphics, not a refusal.
 
 ## Oracle
 
@@ -140,15 +156,16 @@ sprite's box, `cell` in a map cell inside the clip or holding a nonzero byte,
 and nothing differing. A dump that is zero or the wrong size, a reference that
 is uniform, and a shot the run never reached each fail; none passes.
 
-## Title comparison
+## Frame comparison
 
-At the title frame of the reference script, our render of MAME's video memory,
-our render of our own machine's video memory at the aligned frame, and the
-state oracle all agree: every one of the 42,624 pixels is compared and none
-differs, and the tolerated list below stays empty. This is agreement with MAME
-0.289's model at the pinned driver commit on one machine's private files.
-MAME's own source marks its screen parameters unverified, so it is not evidence
-about the hardware on the owner's desk.
+At the title and gameplay frames of the reference script, our render of MAME's
+video memory, our render of our own machine's video memory at the aligned
+frame, and the state oracle all agree: every one of the 42,624 pixels is
+compared and none differs, and the tolerated list below stays empty. The
+formal frame check also passes both shots with no tolerated pixels. This is
+agreement with MAME 0.289's model at the pinned driver commit on one machine's
+private files. MAME's own source marks its screen parameters unverified, so it
+is not evidence about the hardware on the owner's desk.
 
 ## Tolerated differences
 
