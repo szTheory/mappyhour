@@ -734,9 +734,10 @@ static void check_two_colour(void)
     box(0, 9, 16, 25, TWO_0[2]);
 }
 
-/* The guards: a scene that needs a two-colour sprite or a semi-graphics cell,
- * or text in a mode that does not verify it, is refused with the buffer
- * untouched. A regular sprite is drawn. */
+/* The scenes the retired guards no longer refuse: a regular sprite, a
+ * two-colour sprite, a hidden sprite and a semi-graphics cell all draw. The
+ * refusals that remain are checked in check_modes, check_chr and
+ * check_properties. */
 static void check_guards(void)
 {
     static const uint8_t active[] = {0x02, 0x01, 0x00, 0x00};

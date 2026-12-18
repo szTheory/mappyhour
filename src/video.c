@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* The raw picture from video memory: background fill, low-resolution block
- * graphics and character-ROM text. A mode byte that is not listed, and any
- * scene that needs a feature not built yet (sprites, semi-graphics cells), is
- * refused before a pixel is written, so a partly drawn picture is never
- * returned. */
+ * graphics, character-ROM text, semi-graphics cells and sprites. A mode byte
+ * outside the whitelist, text without a character ROM, or a non-empty clip in
+ * a non-text mode is refused before a pixel is written, so a partly drawn
+ * picture is never returned. */
 #include "machine.h"
 
 #include <string.h>

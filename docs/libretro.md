@@ -18,9 +18,10 @@ The extension is not trusted. Content that begins `MHDG` or is exactly the size
 of a `.mhd` image loads as an image, and content of 8192 bytes as a cartridge.
 
 A cartridge needs `upd7801g.s01` (4096 bytes) in the frontend's system
-directory, and takes `epochtv.chr.s02` (1024 bytes) if it is there; the
-character ROM is not drawn yet. The core reads both at load only. The
-`.info` file marks both optional because the diagnostic needs neither.
+directory, and `epochtv.chr.s02` (1024 bytes) for text: the title and gameplay
+use it, and a text scene without it is refused as unsupported video. The core
+reads both at load only. The `.info` file marks both optional because the
+diagnostic needs neither.
 
 The core logs refusals, guest stops and unsupported video at the libretro error
 level, and `content loaded` and `unloaded` at the info level. The error level
@@ -324,8 +325,9 @@ launched in containers. It is not published; publishing is a separate decision.
 #### Gates on the same revision
 
 - Local gate: `tools/check.sh` passed under Apple clang, 151 s.
-- Hosted: the linux job passed in 2m46s and the package job in 2m22s, both
-  with GCC on the runner.
+- Hosted: the linux job passed in 2m46s with GCC on the runner; the package
+  job passed in 2m22s, its module built by GCC 11.4.0 in the pinned 22.04
+  image.
 
 #### RetroArch launch
 
@@ -357,9 +359,12 @@ real content.
 #### Private qualification
 
 At the same revision, `python3 -I tools/private-qualify.py` over the owner's
-private files ended `PASS`, with every stage `PASS`:
+private files ended `PASS`, with every stage `PASS` (the stage verdicts; the
+full figures are in the local log):
 
 ```
+private-qualify: firmware=known chr=known
+private-qualify: stage=boot result=PASS reason=none
 private-qualify: stage=frames result=PASS reason=none
 private-qualify: stage=play result=PASS reason=none play_frames=3940 still_max=0 nonzero_samples=0 effect=256
 private-qualify: stage=replay result=PASS reason=none
@@ -380,8 +385,9 @@ comparison shows and what it does not.
 - The title and gameplay on real hardware; the owner's comparison is
   outstanding.
 - ES-DE dispatch, Deck play, audible sound, physical controllers, native
-  x86-64 hardware, Flatpak or Steam RetroArch, the launch command as written,
-  the menu path, messages at other window sizes, and latency or cadence.
+  x86-64 hardware, Flatpak or Steam RetroArch, the launch command in a real
+  frontend (the gate runs the command strings with stub programs), the menu
+  path, messages at other window sizes, and latency or cadence.
 - The qualification tests a source build, not the archive; acceptance records
   the archive digest separately.
 
