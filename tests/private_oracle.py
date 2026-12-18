@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """usage: private_oracle.py
 
-Runs the state oracle, tools/private-oracle.py, on authored stand-ins only.
+Runs the state, renderer and frames oracles of tools/private-oracle.py on
+authored stand-ins only.
 The stand-in video memory that stands for MAME's comes from the machine itself
 (the built play-run with raw dumps at chosen frames), so no byte of any real
 file is involved. Each case is a temporary private directory; the real one is
@@ -105,12 +106,12 @@ def plant(top, firmware, cart, near=None, script=SCRIPT, folder="reference"):
         write(os.path.join(local, folder, shot + ".near"), data)
 
 
-def run(top, status, *arguments, **environment):
+def run_as(command, top, status, *arguments, **environment):
     """The lines of one run, which leaves its root as it was."""
     local = os.path.join(top, "local")
     before = files(local)
     result = subprocess.run(
-        [sys.executable, "-I", TOOL, "state", "--root", local, *arguments],
+        [sys.executable, "-I", TOOL, command, "--root", local, *arguments],
         cwd=top, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         universal_newlines=True, timeout=600,
         env=dict(os.environ, **environment))
@@ -121,6 +122,10 @@ def run(top, status, *arguments, **environment):
     for planted in (top, "planted", ".rom", "upd", "local", "owner", "/"):
         assert planted not in result.stdout, (planted, result.stdout)
     return result.stdout.splitlines()
+
+
+def run(top, status, *arguments, **environment):
+    return run_as("state", top, status, *arguments, **environment)
 
 
 def shot(name, differing, best, **regions):
@@ -230,12 +235,14 @@ def check_skipped(top, dumps, firmware, cart):
 
 def check_usage(top, dumps, firmware, cart):
     """A usage error names no argument."""
-    usage = ("usage: private-oracle.py {state|notes} [--root DIR] "
-             "[--reference NAME]\n")
+    usage = ("usage: private-oracle.py {state|notes|render|frames} "
+             "[--root DIR] [--reference NAME] [--only SHOT]\n")
     for arguments in ([], ["/planted/title"], ["state", "--root"],
                       ["state", "--reference", "A/B"],
                       ["state", "--reference", ""], ["state", "--planted=/x"],
-                      ["render"]):
+                      ["render", "--only", "other"],
+                      ["render", "--only", "/planted/title"],
+                      ["frames", "--only"], ["state", "--only", "title"]):
         result = subprocess.run(
             [sys.executable, "-I", TOOL, *arguments], cwd=top,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -340,8 +347,236 @@ def check_shareable(top, dumps, firmware, cart):
         assert not os.path.exists(os.path.join(top, "x"))
 
 
-CHECKS = (check_notes, check_shareable, check_pass, check_shifted, check_regions, check_reference,
-          check_missing, check_skipped, check_usage)
+# The renderer and frames oracles. The video memory here is authored: a text
+# scene whose picture is worked out below by a plane model that shares no code
+# with the renderer.
+CHARACTER_NAME = "epochtv.chr.s02"
+GLYPH = bytes([0x80, 0xc1, 0xa2, 0x94, 0x88, 0x84, 0x82, 0x01])
+CODE = 0x25
+CHR = (bytes(CODE * 8) + GLYPH).ljust(1024, b"\x00")
+BLANK_CHR = bytes(1024)
+
+
+def scene_dump(clip=0x43, colours=0xb5, mode=0x31, fill=0x62, sprite=False):
+    dump = bytearray(DUMP_SIZE)
+    dump[0x1400:0x1404] = bytes([mode, fill, clip, colours])
+    dump[0x1000 + 3 * 32 + 5] = CODE
+    dump[0x1000 + 2 * 32 + 3] = 0x80 | CODE
+    if sprite:
+        dump[0x1200:0x1204] = bytes([0x40, 0x03, 0x60, 0x01])
+    return bytes(dump)
+
+
+def scene_numbers(dump, chr_rom=CHR):
+    """The color numbers of a mode 31h scene with no sprites, as rows of a
+    256 by 256 plane cropped at (24, 23)."""
+    fill, clip, colours = dump[0x1401] & 15, dump[0x1402], dump[0x1403]
+    plane = [[fill] * 256 for _ in range(256)]
+    for row in range(clip >> 4):
+        for column in range((clip & 15) * 2):
+            code = dump[0x1000 + row * 32 + column] & 0x7f
+            for y in range(16):
+                for x in range(8):
+                    lit = y < 8 and chr_rom[code * 8 + y] >> (7 - x) & 1
+                    plane[row * 16 + y][column * 8 + x] = \
+                        colours >> 4 if lit else colours & 15
+    return [plane[23 + y][24:24 + 192] for y in range(222)]
+
+
+def rgb_png(numbers, change=()):
+    """A PNG of color numbers; change is (x, y, number) triples."""
+    rows = [list(row) for row in numbers]
+    for x, y, number in change:
+        rows[y][x] = number
+    palette = {number: int.from_bytes(rgb, "big")
+               for rgb, number in tool.frames.colour_numbers().items()}
+    return frames_test.png([[palette[n] for n in row] for row in rows])
+
+
+def plant_render(top, firmware, cart, dumps, pictures, chr_rom=CHR):
+    """Near files whose middle dump is each shot's dump, and each shot's
+    reference image."""
+    plant(top, firmware, cart, script=None,
+          near={shot: b"".join([dump] * (2 * SPREAD + 1))
+                for shot, dump in dumps.items()})
+    local = os.path.join(top, "local")
+    if chr_rom is not None:
+        write(os.path.join(local, "owner", "roms", "scv", CHARACTER_NAME),
+              chr_rom)
+    for shot, picture in pictures.items():
+        write(os.path.join(local, "reference", shot + ".png"), picture)
+
+
+def pair(clip=0x43):
+    """The two authored shots' dumps and their reference pictures."""
+    dumps = {"title": scene_dump(clip=clip),
+             "gameplay": scene_dump(clip=clip, colours=0x3c)}
+    return dumps, {shot: scene_numbers(dump) for shot, dump in dumps.items()}
+
+
+def draw_line(shot, result="PASS", video="ok", compared=42624, differing=0,
+              sprite=0, cell=0, other=0):
+    return ("private-oracle: shot=%s result=%s video=%s compared=%d "
+            "differing=%d sprite=%d cell=%d other=%d" % (
+                shot, result, video, compared, differing, sprite, cell,
+                other))
+
+
+def check_render(top, dumps, firmware, cart):
+    """The renderer oracle on authored video memory and authored pictures."""
+    video, numbers = pair()
+    pictures = {shot: rgb_png(rows) for shot, rows in numbers.items()}
+    plant_render(top, firmware, cart, video, pictures)
+    both = [draw_line("title"), draw_line("gameplay"), "private-oracle: PASS"]
+    assert run_as("render", top, 0) == both
+    assert run_as("render", top, 0, "--only", "gameplay") == both[1:]
+    assert run_as("render", top, 0, "--only", "title") == [both[0], both[2]]
+    # One pixel of the reference changed: in the fill, then in the text cell.
+    for name, change, layer in (("fill", (100, 100, 7), "other"),
+                                ("cell", (17, 25, 9), "cell")):
+        case = os.path.join(top, name)
+        changed = dict(pictures, title=rgb_png(numbers["title"], [change]))
+        plant_render(case, firmware, cart, video, changed)
+        counts = {"other": 0, "cell": 0, "sprite": 0}
+        counts[layer] = 1
+        assert run_as("render", case, 1) == [
+            draw_line("title", "FAIL", differing=1, **counts), both[1],
+            "private-oracle: FAIL reason=mismatch"], name
+    # A scene the renderer refuses is told as such and compares nothing.
+    for name, dump, chr_rom in (
+            ("sprite", scene_dump(sprite=True), CHR),
+            ("no-chr", scene_dump(), None)):
+        case = os.path.join(top, name)
+        plant_render(case, firmware, cart, {"title": dump, "gameplay": dump},
+                     pictures, chr_rom=chr_rom)
+        refused = draw_line("title", "FAIL", "unsupported", 0)
+        assert run_as("render", case, 1) == [
+            refused, refused.replace("title", "gameplay"),
+            "private-oracle: FAIL reason=video-unsupported"], name
+
+
+def check_render_floors(top, dumps, firmware, cart):
+    """Nothing passes on a dump or a picture that shows nothing."""
+    video, numbers = pair()
+    pictures = {shot: rgb_png(rows) for shot, rows in numbers.items()}
+    cases = (
+        ("zero", dict(video, title=bytes(DUMP_SIZE)), pictures,
+         "FAIL reason=reference-format", 1),
+        ("short", dict(video, title=video["title"][:-1]), pictures,
+         "FAIL reason=reference-format", 1),
+        ("uniform", video,
+         dict(pictures, title=rgb_png([[1] * 192] * 222)),
+         "FAIL reason=reference-uniform", 1),
+        ("no-picture", video, {"title": pictures["title"]},
+         "SKIPPED reason=no-reference", 0),
+        ("no-dumps", {}, pictures, "SKIPPED reason=no-reference", 0))
+    for name, dumps_, pictures_, last, status in cases:
+        case = os.path.join(top, name)
+        plant_render(case, firmware, cart, dumps_, pictures_)
+        assert run_as("render", case, status) == ["private-oracle: " + last], \
+            name
+    # An image of the wrong size, and one that is not an image.
+    for name, bad in (("size", frames_test.png([[1] * 100] * 100)),
+                      ("garbage", b"not a png")):
+        case = os.path.join(top, name)
+        plant_render(case, firmware, cart, video,
+                     dict(pictures, title=bad))
+        lines = run_as("render", case, 1)
+        assert len(lines) == 1 and lines[0].startswith(
+            "private-oracle: FAIL reason=reference-"), lines
+    # No owner files is a skip.
+    os.makedirs(os.path.join(top, "empty", "local"))
+    assert run_as("render", os.path.join(top, "empty"), 0) == \
+        ["private-oracle: SKIPPED reason=no-files"]
+
+
+def check_layers(top, dumps, firmware, cart):
+    """Where differing pixels fall: a sprite's box first, then a cell, else
+    the rest. The renderer cannot draw sprites yet, so this is the function
+    alone."""
+    dump = bytearray(DUMP_SIZE)
+    dump[0x1200:0x1204] = bytes([0x40, 0x03, 0x60, 0x01])  # y 64, x 96
+    dump[0x1000 + 6 * 32 + 20] = 1                       # cell (20, 6)
+    dump[0x1402] = 0x21                                  # 2 columns, 2 rows
+    ours = bytes(MAPPY_PIXELS)
+    sprite_at = (96 - 4 - 24 + 3) + (64 + 2 - 23 + 3) * 192
+    cell_at = (20 * 8 - 24 + 2) + (6 * 16 - 23 + 2) * 192
+    clip_at = (3 * 8 - 24) + (1 * 16 - 23 + 12) * 192     # column 3, row 1
+    other_at = 5 + 200 * 192
+    # Column 3 is outside a two-column clip, so make that cell a text one.
+    dump[0x1402] = 0x24                                  # 8 columns, 2 rows
+    theirs = bytearray(ours)
+    for at in (sprite_at, cell_at, clip_at, other_at):
+        theirs[at] = 1
+    assert tool.layers(bytes(dump), ours, bytes(theirs)) == \
+        {"sprite": 1, "cell": 2, "other": 1}
+    # The same pixels all differ in no layer when the pictures are equal.
+    assert tool.layers(bytes(dump), ours, ours) == \
+        {"sprite": 0, "cell": 0, "other": 0}
+
+
+MAPPY_PIXELS = 192 * 222
+
+
+def check_frames(top, dumps, firmware, cart):
+    """The frames oracle: our own machine's video memory at each shot."""
+    title, gameplay = frames_test.references()
+    frames_test.plant(top, firmware, cart, title=title, gameplay=gameplay)
+    assert run_as("frames", top, 0) == [
+        draw_line("title"), draw_line("gameplay"), "private-oracle: PASS"]
+    assert run_as("frames", top, 0, "--only", "gameplay") == [
+        draw_line("gameplay"), "private-oracle: PASS"]
+    # The pictures exchanged: the stand-in's block (8 by 16 pixels, inside a
+    # map cell) is the other colour in each.
+    case = os.path.join(top, "exchanged")
+    frames_test.plant(case, firmware, cart, title=gameplay, gameplay=title)
+    assert run_as("frames", case, 1) == [
+        draw_line("title", "FAIL", differing=128, cell=128),
+        draw_line("gameplay", "FAIL", differing=128, cell=128),
+        "private-oracle: FAIL reason=mismatch"]
+    # A guest that stopped, a mode that is not drawn, and a machine that held
+    # nothing at the first shot.
+    stopped = os.path.join(top, "stopped")
+    frames_test.plant(stopped, firmware, frames_test.ILLEGAL.ljust(8192, b"\0"),
+                      title=title, gameplay=gameplay)
+    assert run_as("frames", stopped, 1) == [
+        "private-oracle: shot=title result=FAIL reason=shot-missing",
+        "private-oracle: shot=gameplay result=FAIL reason=shot-missing",
+        "private-oracle: FAIL reason=shot-missing"]
+    mode = os.path.join(top, "mode")
+    frames_test.plant(mode, firmware, frames_test.BAD_MODE.ljust(8192, b"\0"),
+                      title=title, gameplay=gameplay)
+    refused = draw_line("title", "FAIL", "unsupported", 0)
+    assert run_as("frames", mode, 1) == [
+        refused, refused.replace("title", "gameplay"),
+        "private-oracle: FAIL reason=video-unsupported"]
+    zero = os.path.join(top, "zero")
+    frames_test.plant(zero, firmware, cart, title=title, gameplay=gameplay,
+                      script="shot title\nhold 30\nshot gameplay\n")
+    lines = run_as("frames", zero, 1)
+    assert lines[0] == ("private-oracle: shot=title result=FAIL "
+                        "reason=reference-format"), lines
+    assert lines[-1] == "private-oracle: FAIL reason=reference-format", lines
+    # No script, and no picture, are skips.
+    bare = os.path.join(top, "bare")
+    frames_test.plant(bare, firmware, cart, script=None, title=title,
+                      gameplay=gameplay)
+    assert run_as("frames", bare, 0) == ["private-oracle: SKIPPED reason=no-script"]
+    blank = os.path.join(top, "blank")
+    frames_test.plant(blank, firmware, cart, title=title)
+    assert run_as("frames", blank, 0) == \
+        ["private-oracle: SKIPPED reason=no-reference"]
+    uniform = os.path.join(top, "uniform")
+    frames_test.plant(uniform, firmware, cart, title=title,
+                      gameplay=frames_test.png(frames_test.picture()))
+    assert run_as("frames", uniform, 1) == \
+        ["private-oracle: FAIL reason=reference-uniform"]
+
+
+CHECKS = (check_notes, check_shareable, check_pass, check_shifted,
+          check_regions, check_reference, check_missing, check_skipped,
+          check_usage, check_render, check_render_floors, check_layers,
+          check_frames)
 
 
 def main():
