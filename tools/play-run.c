@@ -5,10 +5,11 @@
  * the cartridge, a step file, an existing output directory or "-" to write no
  * frame, and 0 or 255, the byte that fills the CPU's RAM and the video RAM
  * after loading. A step is "H frames mask", which holds those inputs for that
- * many frames, "P", which starts the play window, or "S name", which renders
- * and writes the screen's color numbers to that name in the directory. It ends
- * at the first guest stop or unsupported "S" render and prints one line of
- * fixed words and integers. Every frame is rendered too: the digest is over
+ * many frames, "P", which starts the play window, "S name", which renders and
+ * writes the screen's color numbers to that name in the directory, or
+ * "V name", which writes the raw video memory there and renders nothing. It
+ * ends at the first guest stop or unsupported "S" render and prints one line
+ * of fixed words and integers. Every frame is rendered too: the digest is over
  * all of them, and one that cannot be rendered is counted and leaves the
  * picture as it was. Exit status: 0 it ran, 2 something could not be read,
  * loaded or written. */
@@ -63,6 +64,22 @@ static int write_screen(const char *directory, const char *name,
         return 0;
     size_t put = fwrite(pixels, 1, MAPPY_SCREEN_PIXELS, file);
     return fclose(file) == 0 && put == MAPPY_SCREEN_PIXELS;
+}
+
+/* Write the raw video memory, which is MAPPY_VIDEO_SIZE bytes from the
+ * video base, to name in directory. Returns zero on failure. */
+static int write_video(const char *directory, const char *name,
+                       const MappyMachine *machine)
+{
+    char path[4096];
+    int length = snprintf(path, sizeof(path), "%s/%s", directory, name);
+    if (length < 0 || (size_t)length >= sizeof(path))
+        return 0;
+    FILE *file = fopen(path, "wb");
+    if (!file)
+        return 0;
+    size_t put = fwrite(machine->video, 1, sizeof(machine->video), file);
+    return fclose(file) == 0 && put == sizeof(machine->video);
 }
 
 /* The video chip's registers are the last bytes of video memory. */
@@ -210,6 +227,9 @@ int main(int argc, char **argv)
                 MAPPY_RENDER_OK)
                 video = "unsupported";
             else if (writes && !write_screen(argv[5], name, pixels))
+                status = 2;
+        } else if (sscanf(line, "V %15s", name) == 1) {
+            if (!writes || !write_video(argv[5], name, &machine))
                 status = 2;
         } else {
             status = 2;
