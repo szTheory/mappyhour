@@ -265,8 +265,11 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof(latencies) / sizeof(latencies[0]); ++i) {
         if (mappy_load_retail(&machine, firmware, firmware_size,
                               has_chr ? chr : NULL, chr_size, cart,
-                              cart_size) != MAPPY_LOAD_OK)
+                              cart_size) != MAPPY_LOAD_OK) {
+            if (notes)
+                (void)fclose(notes);
             return 2;
+        }
         machine.ack.latency = latencies[i];
         Boot boot = boot_run(&machine);
         report(&machine, &boot, latencies[i]);
@@ -278,8 +281,10 @@ int main(int argc, char **argv)
                     latencies[i], machine.counters.bank_selects,
                     (unsigned)machine.counters.bank_value,
                     machine.counters.sound_unknown,
-                    (unsigned)machine.counters.sound_unknown_byte) < 0)
+                    (unsigned)machine.counters.sound_unknown_byte) < 0) {
+            (void)fclose(notes);
             return 2;
+        }
         if (latencies[i] == VERDICT_LATENCY) {
             verdict = failure(&machine, &boot);
             if (strcmp(verdict, "none") != 0)
