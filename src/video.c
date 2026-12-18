@@ -132,8 +132,8 @@ static uint8_t text_pixel(const MappyMachine *machine, size_t plane_x,
     size_t code = machine->video[MAP_OFFSET + cell_y * MAP_COLUMNS + cell_x] &
                   0x7fu;
     uint8_t glyph = machine->chr[code * GLYPH_ROWS + row];
-    return ((glyph >> (7u - column)) & 1u) ? colours->foreground
-                                           : colours->background;
+    return (((unsigned)glyph >> (7u - column)) & 1u) ? colours->foreground
+                                                    : colours->background;
 }
 
 /* One pixel of block graphics: the high nibble is the upper block, the low

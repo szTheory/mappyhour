@@ -99,7 +99,7 @@ VIDEO_MUTANTS = [
      "size_t rows = (size_t)(machine->video[CLIP_OFFSET] >> 4) + 1;",
      "Assertion"),
     ("glyph bit order reversed", "src/video.c",
-     "(glyph >> (7u - column))", "(glyph >> column)",
+     "((unsigned)glyph >> (7u - column))", "((unsigned)glyph >> column)",
      "Assertion"),
     ("glyph row order reversed", "src/video.c",
      "size_t row = plane_y % CELL_HEIGHT;",
