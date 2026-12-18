@@ -357,13 +357,11 @@ CHR = (bytes(CODE * 8) + GLYPH).ljust(1024, b"\x00")
 BLANK_CHR = bytes(1024)
 
 
-def scene_dump(clip=0x43, colours=0xb5, mode=0x31, fill=0x62, sprite=False):
+def scene_dump(clip=0x43, colours=0xb5, mode=0x31, fill=0x62):
     dump = bytearray(DUMP_SIZE)
     dump[0x1400:0x1404] = bytes([mode, fill, clip, colours])
     dump[0x1000 + 3 * 32 + 5] = CODE
     dump[0x1000 + 2 * 32 + 3] = 0x80 | CODE
-    if sprite:
-        dump[0x1200:0x1204] = bytes([0x40, 0x03, 0x60, 0x01])
     return bytes(dump)
 
 
@@ -407,6 +405,56 @@ def plant_render(top, firmware, cart, dumps, pictures, chr_rom=CHR):
         write(os.path.join(local, "reference", shot + ".png"), picture)
 
 
+# A 16 by 16 sprite tile that lights one pixel per row at x = row: a diagonal,
+# asymmetric under mirroring and flipping. The sprite entry puts its first
+# pixel at plane (24, 32), output (0, 9), in colour 7.
+SPRITE_TILE = bytes([
+    0x84, 0x00, 0x00, 0x00, 0x21, 0x00, 0x00, 0x00,
+    0x00, 0x84, 0x00, 0x00, 0x00, 0x21, 0x00, 0x00,
+    0x00, 0x00, 0x84, 0x00, 0x00, 0x00, 0x21, 0x00,
+    0x00, 0x00, 0x00, 0x84, 0x00, 0x00, 0x00, 0x21])
+
+
+def sprite_dump(hidden=False, two_colour=False):
+    """The text scene with one authored sprite over cell (3, 2)."""
+    dump = bytearray(scene_dump())
+    dump[0x0000:0x0020] = SPRITE_TILE
+    slot = 32 if two_colour else 0
+    colour = 0x00 if hidden else 0x07
+    dump[0x1200 + slot * 4:0x1204 + slot * 4] = \
+        bytes([0x1e, colour, 0x1c, 0x00])
+    return bytes(dump)
+
+
+def sprite_numbers(dump):
+    """The text picture with the authored sprite's diagonal drawn over it."""
+    numbers = scene_numbers(dump)
+    for row in range(16):
+        numbers[9 + row][row] = 7
+    return numbers
+
+
+SOLID_TILE = bytes([0xff] * 32)
+
+
+def overlay(numbers, box, colour):
+    """Fill a drawn sprite's authored rectangle in a picture."""
+    x0, y0, x1, y1 = box
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            numbers[y][x] = colour
+    return numbers
+
+
+def attribute_dump(entry, tiles):
+    """The text scene with solid authored tiles and the given sprite entry."""
+    dump = bytearray(scene_dump())
+    for tile in tiles:
+        dump[tile * 32:(tile + 1) * 32] = SOLID_TILE
+    dump[0x1200:0x1204] = bytes(entry)
+    return bytes(dump)
+
+
 def pair(clip=0x43):
     """The two authored shots' dumps and their reference pictures."""
     dumps = {"title": scene_dump(clip=clip),
@@ -415,11 +463,16 @@ def pair(clip=0x43):
 
 
 def draw_line(shot, result="PASS", video="ok", compared=42624, differing=0,
-              sprite=0, cell=0, other=0):
-    return ("private-oracle: shot=%s result=%s video=%s compared=%d "
+              sprite=0, cell=0, other=0, bad_sprites=None, wide=0, tall=0,
+              half=0, clipped=0):
+    line = ("private-oracle: shot=%s result=%s video=%s compared=%d "
             "differing=%d sprite=%d cell=%d other=%d" % (
                 shot, result, video, compared, differing, sprite, cell,
                 other))
+    if bad_sprites is not None:
+        line += (" bad_sprites=%d wide=%d tall=%d half=%d clipped=%d" % (
+            bad_sprites, wide, tall, half, clipped))
+    return line
 
 
 def check_render(top, dumps, firmware, cart):
@@ -443,9 +496,7 @@ def check_render(top, dumps, firmware, cart):
             draw_line("title", "FAIL", differing=1, **counts), both[1],
             "private-oracle: FAIL reason=mismatch"], name
     # A scene the renderer refuses is told as such and compares nothing.
-    for name, dump, chr_rom in (
-            ("sprite", scene_dump(sprite=True), CHR),
-            ("no-chr", scene_dump(), None)):
+    for name, dump, chr_rom in (("no-chr", scene_dump(), None),):
         case = os.path.join(top, name)
         plant_render(case, firmware, cart, {"title": dump, "gameplay": dump},
                      pictures, chr_rom=chr_rom)
@@ -453,6 +504,62 @@ def check_render(top, dumps, firmware, cart):
         assert run_as("render", case, 1) == [
             refused, refused.replace("title", "gameplay"),
             "private-oracle: FAIL reason=video-unsupported"], name
+
+
+def check_sprite_render(top, dumps, firmware, cart):
+    """A 16 by 16 sprite over text through the renderer oracle."""
+    dump = sprite_dump()
+    numbers = sprite_numbers(dump)
+    pictures = {"title": rgb_png(numbers), "gameplay": rgb_png(numbers)}
+    plant_render(top, firmware, cart, {"title": dump, "gameplay": dump},
+                 pictures)
+    assert run_as("render", top, 0) == [
+        draw_line("title"), draw_line("gameplay"), "private-oracle: PASS"]
+    # One set sprite pixel changed: the difference is classed as a sprite.
+    case = os.path.join(top, "sprite-mismatch")
+    plant_render(case, firmware, cart, {"title": dump, "gameplay": dump},
+                 dict(pictures, title=rgb_png(numbers, [(0, 9, 3)])))
+    assert run_as("render", case, 1) == [
+        draw_line("title", "FAIL", differing=1, sprite=1, bad_sprites=1),
+        draw_line("gameplay"), "private-oracle: FAIL reason=mismatch"]
+    # A sprite with no colour nibble draws nothing: the text picture is exact.
+    hidden = sprite_dump(hidden=True)
+    hidden_numbers = scene_numbers(hidden)
+    hidden_pictures = {"title": rgb_png(hidden_numbers),
+                       "gameplay": rgb_png(hidden_numbers)}
+    plant_render(top, firmware, cart, {"title": hidden, "gameplay": hidden},
+                 hidden_pictures)
+    assert run_as("render", top, 0) == [
+        draw_line("title"), draw_line("gameplay"), "private-oracle: PASS"]
+    # An active two-colour sprite is refused, the buffer untouched.
+    two = sprite_dump(two_colour=True)
+    plant_render(top, firmware, cart, {"title": two, "gameplay": two},
+                 pictures)
+    refused = draw_line("title", "FAIL", "unsupported", 0)
+    assert run_as("render", top, 1) == [
+        refused, refused.replace("title", "gameplay"),
+        "private-oracle: FAIL reason=video-unsupported"]
+    # A differing pixel in a wide, tall, half or clipped sprite names that
+    # attribute. The drawn rectangle and the one changed pixel are authored.
+    attributes = (
+        ("wide", (0x1e, 0x07, 0x1d, 0x00), (0, 8), (0, 9, 32, 25), (16, 9)),
+        ("tall", (0x1f, 0x07, 0x1c, 0x00), (0, 1), (0, 9, 16, 41), (0, 25)),
+        ("half", (0x1e, 0x07, 0x1c, 0x80), (0,), (0, 9, 8, 25), (0, 9)),
+        ("clipped", (0x1e, 0x27, 0x1c, 0x00), (0,), (0, 13, 16, 25),
+         (0, 13)),
+    )
+    for name, entry, tiles, drawn, changed in attributes:
+        dump = attribute_dump(entry, tiles)
+        numbers = overlay(scene_numbers(dump), drawn, 7)
+        picture = rgb_png(numbers, [(changed[0], changed[1], 3)])
+        case = os.path.join(top, "attr-" + name)
+        plant_render(case, firmware, cart, {"title": dump, "gameplay": dump},
+                     {"title": picture, "gameplay": picture})
+        counts = {"bad_sprites": 1, name: 1}
+        line = draw_line("title", "FAIL", differing=1, sprite=1, **counts)
+        assert run_as("render", case, 1) == [
+            line, line.replace("title", "gameplay"),
+            "private-oracle: FAIL reason=mismatch"], name
 
 
 def check_render_floors(top, dumps, firmware, cart):
@@ -575,8 +682,8 @@ def check_frames(top, dumps, firmware, cart):
 
 CHECKS = (check_notes, check_shareable, check_pass, check_shifted,
           check_regions, check_reference, check_missing, check_skipped,
-          check_usage, check_render, check_render_floors, check_layers,
-          check_frames)
+          check_usage, check_render, check_sprite_render, check_render_floors,
+          check_layers, check_frames)
 
 
 def main():

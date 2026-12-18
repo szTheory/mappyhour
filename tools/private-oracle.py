@@ -180,21 +180,46 @@ def run(root, reference):
     return 0
 
 
-def sprite_boxes(dump):
-    """A box, in output pixels, around each sprite the dump would draw: from
-    12 pixels left of its X (a half sprite sits 8 left, the draw 4 more) and
-    6 above its Y, as wide as the widest sprite of that kind plus the same
-    margin. Wrap-around is not followed."""
-    boxes = []
+def sprite_entries(dump):
+    """A box, in output pixels, around each sprite the dump would draw, with
+    its attribute bits: from 12 pixels left of its X (a half sprite sits 8
+    left, the draw 4 more) and 6 above its Y, as wide as the widest sprite of
+    that kind plus the same margin. Wrap-around is not followed. The
+    attributes are the ones docs/video.md names: wide, tall, half and a
+    nonzero clip nibble."""
+    entries = []
     for at in range(0x1200, 0x1400, 4):
-        top, colour, left = dump[at], dump[at + 1], dump[at + 2]
+        top, colour, left, tile = (dump[at], dump[at + 1], dump[at + 2],
+                                   dump[at + 3])
         if colour & 0x0f == 0 or top & 0xfe == 0:
             continue
         x = (left & 0xfe) - 12 - VISIBLE_X
         y = (top & 0xfe) - 6 - VISIBLE_Y
-        boxes.append((x, y, x + 8 + 16 * (1 + (left & 1)) + 4,
-                      y + 8 + 16 * (1 + (top & 1)) + 2))
-    return boxes
+        box = (x, y, x + 8 + 16 * (1 + (left & 1)) + 4,
+               y + 8 + 16 * (1 + (top & 1)) + 2)
+        entries.append((box, bool(left & 1), bool(top & 1),
+                        bool(tile & 0x80), (colour >> 4) != 0))
+    return entries
+
+
+def sprite_boxes(dump):
+    return [box for box, *_ in sprite_entries(dump)]
+
+
+def sprite_attributes(ours, theirs, dump):
+    """The sprites whose box holds a differing pixel, counted by attribute."""
+    differing = [at for at, (a, b) in enumerate(zip(ours, theirs)) if a != b]
+    found = {"bad_sprites": 0, "wide": 0, "tall": 0, "half": 0, "clipped": 0}
+    for box, wide, tall, half, clipped in sprite_entries(dump):
+        x0, y0, x1, y1 = box
+        if any(x0 <= at % frames.WIDTH < x1 and
+               y0 <= at // frames.WIDTH < y1 for at in differing):
+            found["bad_sprites"] += 1
+            found["wide"] += wide
+            found["tall"] += tall
+            found["half"] += half
+            found["clipped"] += clipped
+    return found
 
 
 def layers(dump, ours, theirs):
@@ -295,11 +320,19 @@ def comparison(root, reference, only, ours_run):
             differing = sum(found.values())
             if differing:
                 reasons.append("mismatch")
-            print(line + "result=%s video=%s compared=%d differing=%d "
-                  "sprite=%d cell=%d other=%d" % (
-                      "FAIL" if differing else "PASS", video, len(pixels),
-                      differing, found["sprite"], found["cell"],
-                      found["other"]))
+            fields = ("result=%s video=%s compared=%d differing=%d "
+                      "sprite=%d cell=%d other=%d" % (
+                          "FAIL" if differing else "PASS", video,
+                          len(pixels), differing, found["sprite"],
+                          found["cell"], found["other"]))
+            if found["sprite"]:
+                attributes = sprite_attributes(pixels, references[shot], dump)
+                fields += (" bad_sprites=%d wide=%d tall=%d half=%d "
+                           "clipped=%d" % (
+                               attributes["bad_sprites"], attributes["wide"],
+                               attributes["tall"], attributes["half"],
+                               attributes["clipped"]))
+            print(line + fields)
     failure = next((reason for reason in DRAW_PRIORITY if reason in reasons),
                    None)
     if failure:
