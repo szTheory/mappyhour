@@ -112,9 +112,9 @@ def supported_extensions(path):
 class Stand:
     """An extracted package, the stub programs and a HOME in use."""
 
-    def __init__(self, work, module, fixture):
+    def __init__(self, work, module, fixture, package=None):
         # The space checks that the commands quote the extraction path.
-        self.top = os.path.join(work, "extracted preview")
+        self.top = package or os.path.join(work, "extracted preview")
         self.home = os.path.join(work, "home")
         self.stubs = os.path.join(work, "stubs")
         os.mkdir(self.stubs)
@@ -123,16 +123,17 @@ class Stand:
             os.makedirs(os.path.dirname(path))
             with open(path, "wb") as stream:
                 stream.write(content)
-        with open("tools/package-linux-build.sh") as stream:
-            packaged = {line.rstrip("'") for line in stream.read().split("\n")}
-        for name, source in ((MODULE, module), (FIXTURE, fixture),
-                             (SYSTEMS, "packaging/es_systems.xml"),
-                             (QUIT, "packaging/mappyhour-quit.cfg"),
-                             (INFO, "src/mappyhour_libretro.info")):
-            assert name in packaged, "the package does not list %s" % name
-            target = os.path.join(self.top, name)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            shutil.copy(source, target)
+        if package is None:
+            with open("tools/package-linux-build.sh") as stream:
+                packaged = {line.rstrip("'") for line in stream.read().split("\n")}
+            for name, source in ((MODULE, module), (FIXTURE, fixture),
+                                 (SYSTEMS, "packaging/es_systems.xml"),
+                                 (QUIT, "packaging/mappyhour-quit.cfg"),
+                                 (INFO, "src/mappyhour_libretro.info")):
+                assert name in packaged, "the package does not list %s" % name
+                target = os.path.join(self.top, name)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copy(source, target)
         path = os.path.join(self.stubs, "retroarch")
         with open(path, "w") as stream:
             stream.write(STUB)
@@ -227,16 +228,32 @@ def check_readme(readme):
 
 
 def main():
-    module, fixture = sys.argv[1:3]
-    with open("packaging/README.txt", encoding="utf-8") as stream:
-        readme = stream.read()
-    with tempfile.TemporaryDirectory(prefix="mappyhour-instructions-") as work:
-        stand = Stand(os.path.realpath(work), module, fixture)
-        check_launch(stand, readme)
-        check_es_de(stand, readme)
-        check_readme(readme)
-    print("package instructions ok launch=checked es-de=checked quit=checked "
-          "readme=checked")
+    if len(sys.argv) == 4:
+        module, fixture, package = sys.argv[1:4]
+        package = os.path.realpath(package)
+        with open(os.path.join(package, "README.txt"), encoding="utf-8") as stream:
+            readme = stream.read()
+        with tempfile.TemporaryDirectory(prefix="mappyhour-archive-") as work:
+            stand = Stand(os.path.realpath(work), module, fixture, package=package)
+            check_launch(stand, readme)
+            check_es_de(stand, readme)
+            check_readme(readme)
+        print("package archive ok launch=checked es-de=checked quit=checked "
+              "readme=checked")
+    elif len(sys.argv) == 3:
+        module, fixture = sys.argv[1:3]
+        with open("packaging/README.txt", encoding="utf-8") as stream:
+            readme = stream.read()
+        with tempfile.TemporaryDirectory(prefix="mappyhour-instructions-") as work:
+            stand = Stand(os.path.realpath(work), module, fixture)
+            check_launch(stand, readme)
+            check_es_de(stand, readme)
+            check_readme(readme)
+        print("package instructions ok launch=checked es-de=checked quit=checked "
+              "readme=checked")
+    else:
+        raise SystemExit("usage: package_instructions.py MODULE FIXTURE "
+                         "[PACKAGE_ROOT]")
 
 
 if __name__ == "__main__":

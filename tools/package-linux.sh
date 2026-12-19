@@ -83,6 +83,10 @@ grep -qF -- 'input_exit_emulator_btn = "7"' "$quit" ||
     { printf '%s\n' 'package: the quit fragment does not set the exit hotkey' >&2; exit 1; }
 grep -qF -- 'config_save_on_exit = "false"' "$quit" ||
     { printf '%s\n' 'package: the quit fragment does not disable the config save' >&2; exit 1; }
+# The player instructions in the archive itself: the README's fixed words, the
+# system file's fields, the quit fragment and the extension list.
+python3 -I tests/package_instructions.py cores/mappyhour_libretro.so \
+    content/diag.mhd "$work/installed/$name"
 # Stops on a match or an error. Without .local/owner, as in CI, it skips.
 python3 -I tools/check-private-content.py --package "$work/out/$archive"
 mv -f "$work/out/$archive" "$work/out/$archive.sha256" dist/
