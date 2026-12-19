@@ -13,12 +13,37 @@ Release workflow takes an existing tag and leaves a draft only when Linux,
 macOS, Windows and the RetroArch package check all pass. Publish only such a
 draft; a release made by hand skips these gates. Publishing the draft is
 a separate decision.
-The runner has no private files, so before publishing, download the draft's
-archive and check it on the machine that holds `.local/owner`:
 
-    python3 -I tools/check-private-content.py --package path/to/archive.tar.gz
+## Release sequence
 
-Publish only on PASS. SKIPPED means nothing was compared.
+The release notes are checked in at `docs/releases/<version>.md`; the version
+in the name is the core's `display_version`. The Release workflow reads the
+notes from the dispatched ref, asserts the recorded `digest:` against the
+downloaded `.sha256` and `revision:` against the resolved tag SHA, and creates
+a draft with `gh release create --notes-file`. It leaves a draft only and never
+publishes.
+
+1. Create the tag at the tested revision (`v0.2.0-preview` at `62a2f7c`) and
+   push it.
+2. Dispatch Release from the branch that carries `docs/releases/<version>.md`
+   (`--ref <branch>`), not from the tag. The tag predates the checked-in notes,
+   so a checkout at the tag cannot read them. The gate and package jobs check
+   out the resolved tag SHA and run that tag's own scripts, so the HEAD
+   packaging script is never run against an older tag.
+3. The draft job re-reads the tag SHA and refuses a moved tag or an existing
+   release. A failed run may leave a stale draft; delete it before a rerun.
+4. Download the draft's archive and check it on the machine that holds
+   `.local/owner`:
+
+       python3 -I tools/check-private-content.py --package path/to/archive.tar.gz
+
+   Publish only on PASS. SKIPPED means nothing was compared.
+5. After publishing, update the `0.2.0-preview` line in `docs/libretro.md` from
+   not published to published with the date. The notes remain the release
+   record.
+
+The `0.3.0-preview` record is `docs/releases/0.3.0-preview.md`; publishing it is
+a separate decision.
 
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed. Require the Actions job when

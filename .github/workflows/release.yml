@@ -89,6 +89,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Must run before download-artifact: checkout cleans the workspace.
+      # The notes live on the dispatched ref, not on the tag.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
@@ -99,8 +104,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           archive=mappyhour-${TAG#v}-linux-x86_64.tar.gz
+          notes="docs/releases/${TAG#v}.md"
           test -f "$archive"
           test -f "$archive.sha256"
+          test -f "$notes"
           sha256sum -c "$archive.sha256"
           now=$(gh api "repos/$REPO/commits/refs/tags/$TAG" --jq .sha)
           [ "$now" = "$SHA" ] || { echo 'the tag moved' >&2; exit 1; }
@@ -108,9 +115,16 @@ jobs:
             echo 'a release for this tag already exists' >&2
             exit 1
           fi
+          digest=$(sed -n 's/^digest: //p' "$notes")
+          revision=$(sed -n 's/^revision: //p' "$notes")
+          [ "$digest" = "$(cut -d' ' -f1 "$archive.sha256")" ] ||
+            { echo 'the archive digest differs from the notes' >&2; exit 1; }
+          [ "$revision" = "$SHA" ] ||
+            { echo 'the notes revision differs from the tag' >&2; exit 1; }
           prerelease=
           case $TAG in *-*) prerelease=--prerelease ;; esac
+          { cat "$notes"; printf '\nAsset: %s\n' "$(cat "$archive.sha256")"; } > draft-notes.md
           gh release create "$TAG" --repo "$REPO" --verify-tag --draft \
             $prerelease --title "MappyHour ${TAG#v}" \
-            --notes "Draft. Commit $SHA. $(cat "$archive.sha256")" \
+            --notes-file draft-notes.md \
             "$archive" "$archive.sha256"

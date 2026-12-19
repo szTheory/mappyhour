@@ -36,8 +36,8 @@ of the same name elsewhere on your system is not used.
 
      retroarch --load-menu-on-error -L "$(pwd)/cores/mappyhour_libretro.so" "$(pwd)/content/diag.mhd"
 
-Neither this command nor the --appendconfig isolation below has been run as
-written. The frontend check used its own configuration file.
+Neither this command nor the ES-DE entry below has been run in a real
+frontend. The frontend check used its own configuration file.
 
 Optional: to keep the preview out of your own save and state directories, make
 two empty directories and a file, for example preview.cfg, holding
@@ -63,6 +63,19 @@ Put these in RetroArch's system directory, under exactly these names:
   upd7801g.s01       the CPU's internal ROM, 4096 bytes. Needed.
   epochtv.chr.s02    the character ROM, 1024 bytes. Needed for text: the
                      title and gameplay use it.
+
+The system directory depends on your RetroArch install:
+
+  ~/.var/app/org.libretro.RetroArch/config/retroarch/system  RetroArch Flatpak
+  ~/.config/retroarch/system                                  AppImage or source build
+  <RetroArch AppImage>.home/.config/retroarch/system          portable AppImage
+  ~/retrodeck/bios                                            RetroDECK
+
+The AppImage or source build uses the value in Settings, Directory,
+System/BIOS if you changed it; a portable AppImage uses the value under its
+<RetroArch AppImage>.home directory. RetroDECK's is
+/var/config/retroarch/system from inside the sandbox. ES-DE and RetroArch's
+Online Updater do not install these files.
 
 Then start a cartridge of exactly 8192 bytes (.bin or .0) in place of
 content/diag.mhd in the command above. Other sizes and bank-switched
@@ -210,11 +223,58 @@ target does not use refused. Real hardware has not been compared. No save
 states.
 
 The package build checks the extracted module with a test host, not with a
-frontend. For this archive:
+frontend. The ES-DE entry ships, but ES-DE dispatch and Deck play are not
+observed. For this archive:
 
   ES-DE dispatch: not observed.
   Deck play: not observed.
   Audible sound and physical controllers: not checked.
+
+
+INSTALLING THE ES-DE ENTRY
+
+There is no standalone ES-DE Flatpak: ES-DE is the AppImage, or RetroDECK's
+bundled copy. Copy es-de/es_systems.xml into ES-DE's custom_systems directory:
+
+  ~/ES-DE/custom_systems/            the ES-DE AppImage
+  ~/retrodeck/ES-DE/custom_systems/  RetroDECK
+
+The mappyhour system lists .mhd .bin .0 content from %ROMPATH%/mappyhour. The
+bundled scv system is unchanged. If you followed the 0.2.0 preview recipe,
+remove or replace the old mappyhour-preview block in your custom_systems
+es_systems.xml.
+
+On RetroDECK older than 0.10.10, an update could overwrite your custom_systems
+copy; keep a backup. This was fixed in 0.10.10, so a current install keeps the
+file.
+
+Copy cores/mappyhour_libretro.so into RetroArch's cores directory:
+
+  ~/.var/app/org.libretro.RetroArch/config/retroarch/cores   RetroArch Flatpak
+  ~/.config/retroarch/cores                                  AppImage or source build
+  <RetroArch AppImage>.home/.config/retroarch/cores          portable AppImage
+  /var/config/retroarch/cores                                RetroDECK, from inside the sandbox
+
+The AppImage or source build uses the value in Settings, Directory, Cores if
+you changed it; a portable AppImage uses the value under its
+<RetroArch AppImage>.home directory. RetroDECK's /var/config/retroarch/cores
+is ~/.var/app/net.retrodeck.retrodeck/config/retroarch/cores on the host.
+
+Copy cores/mappyhour-quit.cfg into ROMs/mappyhour/ next to the cartridges.
+Keep the shipped fragment: do not accept a replacement from a cartridge bundle.
+The command loads whatever fragment is in that directory.
+
+The quit chord is View+Menu (Select+Start); Start alone is console pause. The
+shipped fragment pins raw buttons 6 (Select or View) and 7 (Start or Menu),
+which match Xbox-style pads; the Steam Deck's Xbox-compatible Gaming Mode
+mapping should also apply, but Deck play was not observed. For another pad,
+change the two numbers in mappyhour-quit.cfg. config_save_on_exit = "false"
+keeps the appended values out of your main RetroArch config on exit. It also
+stops RetroArch from saving other setting changes made during that session;
+use Save Configuration in the menu if you change something (that will write
+the appended values too).
+
+info/mappyhour_libretro.info is reference only; the core is launched by path.
 
 
 TRYING IT FROM ES-DE, IN ISOLATION
@@ -223,21 +283,23 @@ This adds one system to a new, empty ES-DE home, so your own ES-DE data and
 ROMs are not touched. The isolation covers only those: RetroArch still reads
 your own configuration.
 
-This entry has not been run in ES-DE. It names no theme, and whether ES-DE
-accepts it without one is untested.
+This entry has not been run in ES-DE.
 
 From the extracted top directory:
 
+     es_de="$HOME/ES-DE_x64.AppImage"    # or ES-DE_x64_SteamDeck.AppImage
      preview="$HOME/mappyhour-preview-home"
      mkdir "$preview"
-     mkdir -p "$preview/ES-DE/custom_systems" "$preview/ROMs/mappyhour-preview"
-     sed "s|@CORE_PATH@|$(pwd)/cores/mappyhour_libretro.so|" es-de/es_systems.xml.in \
-         > "$preview/ES-DE/custom_systems/es_systems.xml"
-     cp content/diag.mhd "$preview/ROMs/mappyhour-preview/"
-     es-de --home "$preview"
+     mkdir -p "$preview/ES-DE/custom_systems" "$preview/ROMs/mappyhour" "$preview/.config/retroarch/cores"
+     cp es-de/es_systems.xml "$preview/ES-DE/custom_systems/"
+     cp cores/mappyhour_libretro.so "$preview/.config/retroarch/cores/"
+     cp cores/mappyhour-quit.cfg "$preview/ROMs/mappyhour/"
+     cp content/diag.mhd "$preview/ROMs/mappyhour/"
+     "$es_de" --home "$preview"
 
-Choose a directory that does not exist yet. The path of the extracted
-directory must not contain | & \ " or <.
+es_de is the ES-DE AppImage you downloaded. Choose a directory that does not
+exist yet. RetroDECK runs ES-DE through RetroDECK, so this recipe is for the
+AppImage.
 
 To check later which core ES-DE runs: start it with --debug, launch diag.mhd,
 and look in ES-DE/logs/es_log.txt under the preview home for the expanded

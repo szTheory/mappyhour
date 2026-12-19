@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<systemList>
+  <system>
+    <name>mappyhour</name>
+    <fullname>MappyHour</fullname>
+    <path>%ROMPATH%/mappyhour</path>
+    <extension>.mhd .bin .0</extension>
+    <command>%EMULATOR_RETROARCH% --load-menu-on-error --appendconfig %ROMPATH%/mappyhour/mappyhour-quit.cfg -L "%CORE_RETROARCH%/mappyhour_libretro.so" %ROM%</command>
+    <platform>scv</platform>
+    <theme>scv</theme>
+  </system>
+</systemList>
