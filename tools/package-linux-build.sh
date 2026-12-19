@@ -40,7 +40,8 @@ README.txt
 THIRD-PARTY-NOTICES.txt
 content/diag.mhd
 cores/mappyhour_libretro.so
-es-de/es_systems.xml.in
+cores/mappyhour-quit.cfg
+es-de/es_systems.xml
 info/mappyhour_libretro.info'
 contents="$payload
 SHA256SUMS"
@@ -89,9 +90,10 @@ build()
     install -d -m 0755 "$top" "$top/content" "$top/cores" "$top/es-de" \
         "$top/info"
     install -m 0755 "$tree/mappyhour_libretro.so" "$top/cores/"
+    install -m 0644 packaging/mappyhour-quit.cfg "$top/cores/"
     install -m 0644 "$tree/diag.mhd" "$top/content/"
     install -m 0644 src/mappyhour_libretro.info "$top/info/"
-    install -m 0644 packaging/es_systems.xml.in "$top/es-de/"
+    install -m 0644 packaging/es_systems.xml "$top/es-de/"
     install -m 0644 LICENSE packaging/README.txt \
         packaging/THIRD-PARTY-NOTICES.txt "$top/"
     printf '%s: %s\n' \

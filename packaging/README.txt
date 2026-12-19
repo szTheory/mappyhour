@@ -36,8 +36,8 @@ of the same name elsewhere on your system is not used.
 
      retroarch --load-menu-on-error -L "$(pwd)/cores/mappyhour_libretro.so" "$(pwd)/content/diag.mhd"
 
-Neither this command nor the --appendconfig isolation below has been run as
-written. The frontend check used its own configuration file.
+Neither this command nor the ES-DE entry below has been run in a real
+frontend. The frontend check used its own configuration file.
 
 Optional: to keep the preview out of your own save and state directories, make
 two empty directories and a file, for example preview.cfg, holding
@@ -223,21 +223,20 @@ This adds one system to a new, empty ES-DE home, so your own ES-DE data and
 ROMs are not touched. The isolation covers only those: RetroArch still reads
 your own configuration.
 
-This entry has not been run in ES-DE. It names no theme, and whether ES-DE
-accepts it without one is untested.
+This entry has not been run in ES-DE.
 
 From the extracted top directory:
 
      preview="$HOME/mappyhour-preview-home"
      mkdir "$preview"
-     mkdir -p "$preview/ES-DE/custom_systems" "$preview/ROMs/mappyhour-preview"
-     sed "s|@CORE_PATH@|$(pwd)/cores/mappyhour_libretro.so|" es-de/es_systems.xml.in \
-         > "$preview/ES-DE/custom_systems/es_systems.xml"
-     cp content/diag.mhd "$preview/ROMs/mappyhour-preview/"
+     mkdir -p "$preview/ES-DE/custom_systems" "$preview/ROMs/mappyhour" "$preview/.config/retroarch/cores"
+     cp es-de/es_systems.xml "$preview/ES-DE/custom_systems/"
+     cp cores/mappyhour_libretro.so "$preview/.config/retroarch/cores/"
+     cp cores/mappyhour-quit.cfg "$preview/ROMs/mappyhour/"
+     cp content/diag.mhd "$preview/ROMs/mappyhour/"
      es-de --home "$preview"
 
-Choose a directory that does not exist yet. The path of the extracted
-directory must not contain | & \ " or <.
+Choose a directory that does not exist yet.
 
 To check later which core ES-DE runs: start it with --debug, launch diag.mhd,
 and look in ES-DE/logs/es_log.txt under the preview home for the expanded

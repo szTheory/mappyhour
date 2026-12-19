@@ -16,7 +16,17 @@ import xml.etree.ElementTree as ElementTree
 
 MODULE = "cores/mappyhour_libretro.so"
 FIXTURE = "content/diag.mhd"
-TEMPLATE = "es-de/es_systems.xml.in"
+SYSTEMS = "es-de/es_systems.xml"
+QUIT = "cores/mappyhour-quit.cfg"
+INFO = "info/mappyhour_libretro.info"
+
+# The ready-to-copy system, exactly as shipped.
+COMMAND = ('%EMULATOR_RETROARCH% --load-menu-on-error '
+           '--appendconfig %ROMPATH%/mappyhour/mappyhour-quit.cfg '
+           '-L "%CORE_RETROARCH%/mappyhour_libretro.so" %ROM%')
+FRAGMENT = ('input_enable_hotkey_btn = "6"\n'
+            'input_exit_emulator_btn = "7"\n'
+            'config_save_on_exit = "false"\n')
 
 STUB = """#!/bin/sh
 for argument; do printf '%s\\n' "$argument"; done >"$0.arguments"
@@ -53,6 +63,16 @@ def commands(text, after):
     return "\n".join(block) + "\n"
 
 
+def supported_extensions(path):
+    """The core's extension list, from its metadata file."""
+    with open(path, encoding="utf-8") as stream:
+        for line in stream:
+            key, _, value = line.partition("=")
+            if key.strip() == "supported_extensions":
+                return value.strip().strip('"').split("|")
+    raise AssertionError("no supported_extensions")
+
+
 class Stand:
     """An extracted package, the stub programs and a HOME in use."""
 
@@ -68,12 +88,14 @@ class Stand:
             with open(path, "wb") as stream:
                 stream.write(content)
         with open("tools/package-linux-build.sh") as stream:
-            packaged = stream.read().split("\n")
+            packaged = {line.rstrip("'") for line in stream.read().split("\n")}
         for name, source in ((MODULE, module), (FIXTURE, fixture),
-                             (TEMPLATE, "packaging/es_systems.xml.in")):
+                             (SYSTEMS, "packaging/es_systems.xml"),
+                             (QUIT, "packaging/mappyhour-quit.cfg"),
+                             (INFO, "src/mappyhour_libretro.info")):
             assert name in packaged, "the package does not list %s" % name
             target = os.path.join(self.top, name)
-            os.makedirs(os.path.dirname(target))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.copy(source, target)
         for name in ("retroarch", "es-de"):
             path = os.path.join(self.stubs, name)
@@ -81,10 +103,10 @@ class Stand:
                 stream.write(STUB)
             os.chmod(path, 0o755)
 
-    def run(self, script, program):
+    def run(self, script, program, cwd=None):
         """Run the commands and return what the stub program was given."""
         path = self.stubs + os.pathsep + os.environ["PATH"]
-        subprocess.run(["sh", "-e", "-u", "-c", script], cwd=self.top,
+        subprocess.run(["sh", "-e", "-u", "-c", script], cwd=cwd or self.top,
                        env={"HOME": self.home, "PATH": path}, check=True,
                        timeout=30)
         with open(os.path.join(self.stubs, program + ".arguments")) as stream:
@@ -112,19 +134,45 @@ def check_es_de(stand, readme):
     assert systems.tag == "systemList", systems.tag
     assert [child.tag for child in systems] == ["system"]
     system = systems[0]
+    assert system.findtext("name") == "mappyhour", system.findtext("name")
+    assert system.findtext("fullname") == "MappyHour", system.findtext("fullname")
+    assert system.findtext("path") == "%ROMPATH%/mappyhour", system.findtext("path")
+    extension = system.findtext("extension")
+    assert extension == ".mhd .bin .0", extension
+    assert system.findtext("platform") == "scv", system.findtext("platform")
+    assert system.findtext("theme") == "scv", system.findtext("theme")
 
     command = system.findtext("command")
-    assert command == '%%EMULATOR_RETROARCH%% --load-menu-on-error -L "%s" %%ROM%%' % os.path.join(
-        stand.top, MODULE), command
+    assert command == COMMAND, command
+    assert command.count("%CORE_") == 1, command
 
-    path = system.findtext("path")
-    assert path.startswith("%ROMPATH%/"), path
-    roms = os.path.join(preview, "ROMs", path.removeprefix("%ROMPATH%/"))
-    assert os.listdir(roms) == ["diag.mhd"], os.listdir(roms)
-    assert ".mhd" in system.findtext("extension").split()
+    info = supported_extensions(os.path.join(stand.top, INFO))
+    assert set(extension.split()) == {"." + name for name in info}, (extension, info)
+
+    roms = os.path.join(preview, "ROMs", "mappyhour")
+    assert sorted(os.listdir(roms)) == ["diag.mhd", "mappyhour-quit.cfg"], \
+        os.listdir(roms)
+    fragment = os.path.join(roms, "mappyhour-quit.cfg")
+    with open(fragment, encoding="utf-8") as stream:
+        assert stream.read() == FRAGMENT, "the quit fragment differs"
+    core = os.path.join(preview, ".config", "retroarch", "cores", MODULE.rsplit("/", 1)[1])
+    assert os.path.isfile(core), core
     with open(os.path.join(roms, "diag.mhd"), "rb") as copy:
         with open(os.path.join(stand.top, FIXTURE), "rb") as original:
             assert copy.read() == original.read(), "the fixture changed"
+
+    assert "This entry has not been run in ES-DE." in readme, "the README claim is gone"
+    assert "names no theme" not in readme, "the README still names the theme gap"
+
+    # Expand the command as ES-DE does, run it, and check the arguments.
+    expanded = (command
+                .replace("%EMULATOR_RETROARCH%", os.path.join(stand.stubs, "retroarch"))
+                .replace("%CORE_RETROARCH%", os.path.dirname(core))
+                .replace("%ROMPATH%", os.path.join(preview, "ROMs"))
+                .replace("%ROM%", os.path.join(roms, "diag.mhd")))
+    arguments = stand.run(expanded, "retroarch", cwd=preview)
+    assert arguments == ["--load-menu-on-error", "--appendconfig", fragment,
+                         "-L", core, os.path.join(roms, "diag.mhd")], arguments
 
 
 def main():
@@ -135,7 +183,7 @@ def main():
         stand = Stand(os.path.realpath(work), module, fixture)
         check_launch(stand, readme)
         check_es_de(stand, readme)
-    print("package instructions ok launch=checked es-de=checked")
+    print("package instructions ok launch=checked es-de=checked quit=checked")
 
 
 if __name__ == "__main__":
