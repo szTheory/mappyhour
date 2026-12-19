@@ -266,7 +266,8 @@ The command loads whatever fragment is in that directory.
 
 The quit chord is View+Menu (Select+Start); Start alone is console pause. The
 shipped fragment pins raw buttons 6 (Select or View) and 7 (Start or Menu),
-which match Xbox-style pads including Steam Deck Gaming Mode. For another pad,
+which match Xbox-style pads; the Steam Deck's Xbox-compatible Gaming Mode
+mapping should also apply, but Deck play was not observed. For another pad,
 change the two numbers in mappyhour-quit.cfg. config_save_on_exit = "false"
 keeps the appended values out of your main RetroArch config.
 
