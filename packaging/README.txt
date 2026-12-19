@@ -68,12 +68,14 @@ The system directory depends on your RetroArch install:
 
   ~/.var/app/org.libretro.RetroArch/config/retroarch/system  RetroArch Flatpak
   ~/.config/retroarch/system                                  AppImage or source build
+  <RetroArch AppImage>.home/.config/retroarch/system          portable AppImage
   ~/retrodeck/bios                                            RetroDECK
 
 The AppImage or source build uses the value in Settings, Directory,
-System/BIOS if you changed it; RetroDECK's is /var/config/retroarch/system
-from inside the sandbox. ES-DE and RetroArch's Online Updater do not install
-these files.
+System/BIOS if you changed it; a portable AppImage uses the value under its
+<RetroArch AppImage>.home directory. RetroDECK's is
+/var/config/retroarch/system from inside the sandbox. ES-DE and RetroArch's
+Online Updater do not install these files.
 
 Then start a cartridge of exactly 8192 bytes (.bin or .0) in place of
 content/diag.mhd in the command above. Other sizes and bank-switched
@@ -250,11 +252,13 @@ Copy cores/mappyhour_libretro.so into RetroArch's cores directory:
 
   ~/.var/app/org.libretro.RetroArch/config/retroarch/cores   RetroArch Flatpak
   ~/.config/retroarch/cores                                  AppImage or source build
+  <RetroArch AppImage>.home/.config/retroarch/cores          portable AppImage
   /var/config/retroarch/cores                                RetroDECK, from inside the sandbox
 
 The AppImage or source build uses the value in Settings, Directory, Cores if
-you changed it. RetroDECK's /var/config/retroarch/cores is
-~/.var/app/net.retrodeck.retrodeck/config/retroarch/cores on the host.
+you changed it; a portable AppImage uses the value under its
+<RetroArch AppImage>.home directory. RetroDECK's /var/config/retroarch/cores
+is ~/.var/app/net.retrodeck.retrodeck/config/retroarch/cores on the host.
 
 Copy cores/mappyhour-quit.cfg into ROMs/mappyhour/ next to the cartridges.
 Keep the shipped fragment: do not accept a replacement from a cartridge bundle.
