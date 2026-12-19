@@ -28,6 +28,28 @@ FRAGMENT = ('input_enable_hotkey_btn = "6"\n'
             'input_exit_emulator_btn = "7"\n'
             'config_save_on_exit = "false"\n')
 
+# The fixed words the player instructions must keep.
+README_STRINGS = (
+    "View+Menu",
+    "Start alone is console pause",
+    "config_save_on_exit",
+    "Keep the shipped",
+    "do not accept a replacement from a cartridge bundle",
+    "reference only",
+    "upd7801g.s01",
+    "epochtv.chr.s02",
+    "4096 bytes",
+    "1024 bytes",
+    "~/.var/app/org.libretro.RetroArch/config/retroarch/cores",
+    "~/.config/retroarch/cores",
+    "/var/config/retroarch/cores",
+    "~/ES-DE/custom_systems",
+    "~/retrodeck/ES-DE/custom_systems",
+    "remove or replace",
+    "ES-DE dispatch: not observed.",
+    "Deck play: not observed.",
+)
+
 STUB = """#!/bin/sh
 for argument; do printf '%s\\n' "$argument"; done >"$0.arguments"
 """
@@ -175,6 +197,14 @@ def check_es_de(stand, readme):
                          "-L", core, os.path.join(roms, "diag.mhd")], arguments
 
 
+def check_readme(readme):
+    """The fixed words the player instructions must keep, and no private paths."""
+    for text in README_STRINGS:
+        assert text in readme, "the README does not say %r" % text
+    for path in ("/home/", "/Users/"):
+        assert path not in readme, "the README names %r" % path
+
+
 def main():
     module, fixture = sys.argv[1:3]
     with open("packaging/README.txt", encoding="utf-8") as stream:
@@ -183,7 +213,9 @@ def main():
         stand = Stand(os.path.realpath(work), module, fixture)
         check_launch(stand, readme)
         check_es_de(stand, readme)
-    print("package instructions ok launch=checked es-de=checked quit=checked")
+        check_readme(readme)
+    print("package instructions ok launch=checked es-de=checked quit=checked "
+          "readme=checked")
 
 
 if __name__ == "__main__":

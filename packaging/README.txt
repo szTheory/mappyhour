@@ -217,6 +217,42 @@ frontend. For this archive:
   Audible sound and physical controllers: not checked.
 
 
+INSTALLING THE ES-DE ENTRY
+
+There is no standalone ES-DE Flatpak: ES-DE is the AppImage, or RetroDECK's
+bundled copy. Copy es-de/es_systems.xml into ES-DE's custom_systems directory:
+
+  ~/ES-DE/custom_systems/            the ES-DE AppImage
+  ~/retrodeck/ES-DE/custom_systems/  RetroDECK
+
+The mappyhour system lists .mhd .bin .0 content from %ROMPATH%/mappyhour. The
+bundled scv system is unchanged. If you followed the 0.2.0 preview recipe,
+remove or replace the old mappyhour-preview block in your custom_systems
+es_systems.xml.
+
+Copy cores/mappyhour_libretro.so into RetroArch's cores directory:
+
+  ~/.var/app/org.libretro.RetroArch/config/retroarch/cores   RetroArch Flatpak
+  ~/.config/retroarch/cores                                  AppImage or source build
+  /var/config/retroarch/cores                                RetroDECK, from inside the sandbox
+
+The AppImage or source build uses the value in Settings, Directory, Cores if
+you changed it. RetroDECK's /var/config/retroarch/cores is
+~/.var/app/net.retrodeck.retrodeck/config/retroarch/cores on the host.
+
+Copy cores/mappyhour-quit.cfg into ROMs/mappyhour/ next to the cartridges.
+Keep the shipped fragment: do not accept a replacement from a cartridge bundle.
+The command loads whatever fragment is in that directory.
+
+The quit chord is View+Menu (Select+Start); Start alone is console pause. The
+shipped fragment pins raw buttons 6 (Select or View) and 7 (Start or Menu),
+which match Xbox-style pads including Steam Deck Gaming Mode. For another pad,
+change the two numbers in mappyhour-quit.cfg. config_save_on_exit = "false"
+keeps the appended values out of your main RetroArch config.
+
+info/mappyhour_libretro.info is reference only; the core is launched by path.
+
+
 TRYING IT FROM ES-DE, IN ISOLATION
 
 This adds one system to a new, empty ES-DE home, so your own ES-DE data and
