@@ -48,6 +48,10 @@ python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/package_archive.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/package_gate.py
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-receipt.py
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_receipt.py
 # perl -c reports success on stderr too, so its output is shown only on failure.
 perl_check=$(perl -c tools/deadline.pl 2>&1) ||
     { printf '%s\n' "$perl_check" >&2; exit 1; }
@@ -300,6 +304,7 @@ python3 -I tests/package_instructions.py \
     "$task_dir/mappyhour_libretro.so" "$task_dir/diag.mhd"
 python3 -I tests/release_notes.py
 python3 -I tests/package_archive.py
+python3 -I tests/check_receipt.py
 python3 -I tests/package_gate.py
 stage private-tools
 # The private trace, boot, frames, reference capture, state oracle and
