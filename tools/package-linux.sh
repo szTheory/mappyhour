@@ -10,6 +10,7 @@ set -eu
 
 [ "$#" -le 1 ] || { printf '%s\n' "usage: $0 [revision]" >&2; exit 2; }
 cd "$(git rev-parse --show-toplevel)"
+. tools/sources.sh
 command -v xmllint >/dev/null 2>&1 ||
     { printf '%s\n' 'package: xmllint is needed to check the ES-DE system file' >&2; exit 1; }
 revision=$(git rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
@@ -62,6 +63,18 @@ perl tools/deadline.pl 900 docker run --rm -i --init --pull never \
 (cd "$work/out" && shasum -a 256 -c "$archive.sha256" >/dev/null)
 module_digest=$(tar -xzf "$work/out/$archive" -O "$name/cores/mappyhour_libretro.so" |
     shasum -a 256 | cut -d ' ' -f 1)
+# The artifact that will ship, checked against the one list the build uses:
+# exact members in order, no extras or directory entries, and the .info and
+# module agreeing on the version.
+expected=$work/expected
+for file in $PACKAGE_CONTENTS; do
+    printf '%s/%s\n' "$name" "$file"
+done >"$expected"
+tar -tzf "$work/out/$archive" >"$work/members"
+diff "$expected" "$work/members" ||
+    { printf '%s\n' 'package: the archive members differ from the list' >&2; exit 1; }
+python3 -I tools/check-package.py "$work/out/$archive" "$version" "$expected" ||
+    { printf '%s\n' 'package: the archive check failed' >&2; exit 1; }
 # The ready-to-copy ES-DE system file and the quit fragment from the new
 # archive.
 mkdir "$work/installed"
