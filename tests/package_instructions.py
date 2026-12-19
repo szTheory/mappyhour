@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""usage: package_instructions.py MODULE FIXTURE
+"""usage: package_instructions.py MODULE FIXTURE [PACKAGE_ROOT]
 
-Runs the launch and ES-DE commands of packaging/README.txt, as written, in a
-stand-in for the extracted package, with stub retroarch and es-de programs and
-a fresh HOME. It shows what the commands hand to those programs, not that
-either program accepts it.
+With two arguments, runs the launch and ES-DE commands of packaging/README.txt,
+as written, in a stand-in for the extracted package, with stub retroarch and
+ES-DE AppImage programs and a fresh HOME. It shows what the commands hand to
+those programs, not that either program accepts it.
+
+With PACKAGE_ROOT, does the same with an extracted archive's own files, so the
+instructions that archive ships are checked rather than the working tree's.
 """
 
 import os
@@ -51,6 +54,7 @@ README_STRINGS = (
     "~/retrodeck/bios",
     "Online Updater",
     "AppImage",
+    "ES-DE_x64.AppImage",
     "RetroDECK",
     "0.10.10",
     "backup",
@@ -127,11 +131,16 @@ class Stand:
             target = os.path.join(self.top, name)
             os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.copy(source, target)
-        for name in ("retroarch", "es-de"):
-            path = os.path.join(self.stubs, name)
-            with open(path, "w") as stream:
-                stream.write(STUB)
-            os.chmod(path, 0o755)
+        path = os.path.join(self.stubs, "retroarch")
+        with open(path, "w") as stream:
+            stream.write(STUB)
+        os.chmod(path, 0o755)
+        # The README recipe runs the downloaded ES-DE AppImage by its own name,
+        # not a command from a package install.
+        self.es_de = os.path.join(self.home, "ES-DE_x64.AppImage")
+        with open(self.es_de, "w") as stream:
+            stream.write(STUB)
+        os.chmod(self.es_de, 0o755)
 
     def run(self, script, program, cwd=None):
         """Run the commands and return what the stub program was given."""
@@ -139,7 +148,9 @@ class Stand:
         subprocess.run(["sh", "-e", "-u", "-c", script], cwd=cwd or self.top,
                        env={"HOME": self.home, "PATH": path}, check=True,
                        timeout=30)
-        with open(os.path.join(self.stubs, program + ".arguments")) as stream:
+        if not os.path.isabs(program):
+            program = os.path.join(self.stubs, program)
+        with open(program + ".arguments") as stream:
             return stream.read().splitlines()
 
 
@@ -151,7 +162,7 @@ def check_launch(stand, readme):
 
 def check_es_de(stand, readme):
     arguments = stand.run(commands(readme, "From the extracted top directory:"),
-                          "es-de")
+                          stand.es_de)
     assert len(arguments) == 2 and arguments[0] == "--home", arguments
     preview = arguments[1]
     # A new directory of its own, leaving the user's data as it was.

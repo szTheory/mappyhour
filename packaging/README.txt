@@ -279,6 +279,7 @@ This entry has not been run in ES-DE.
 
 From the extracted top directory:
 
+     es_de="$HOME/ES-DE_x64.AppImage"    # or ES-DE_x64_SteamDeck.AppImage
      preview="$HOME/mappyhour-preview-home"
      mkdir "$preview"
      mkdir -p "$preview/ES-DE/custom_systems" "$preview/ROMs/mappyhour" "$preview/.config/retroarch/cores"
@@ -286,9 +287,11 @@ From the extracted top directory:
      cp cores/mappyhour_libretro.so "$preview/.config/retroarch/cores/"
      cp cores/mappyhour-quit.cfg "$preview/ROMs/mappyhour/"
      cp content/diag.mhd "$preview/ROMs/mappyhour/"
-     es-de --home "$preview"
+     "$es_de" --home "$preview"
 
-Choose a directory that does not exist yet.
+es_de is the ES-DE AppImage you downloaded. Choose a directory that does not
+exist yet. RetroDECK runs ES-DE through RetroDECK, so this recipe is for the
+AppImage.
 
 To check later which core ES-DE runs: start it with --debug, launch diag.mhd,
 and look in ES-DE/logs/es_log.txt under the preview home for the expanded
