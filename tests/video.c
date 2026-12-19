@@ -17,6 +17,7 @@ enum {
     H = MAPPY_SCREEN_HEIGHT,
     GUARD = 64,
     MODE_TEXT = 0x31,
+    MODE_TEXT_ALT = 0x39,
     CODE = 0x25
 };
 
@@ -171,9 +172,9 @@ static void check_scene(void)
     assert(at(16, 25) == 11 && at(17, 25) == 5);
 }
 
-/* Every mode byte but 00h, 03h, 08h and 31h is refused, the buffer untouched;
- * the four are drawn. This includes each byte that differs from one of them
- * in a single bit. */
+/* Every mode byte but 00h, 03h, 08h, 31h and 39h is refused, the buffer
+ * untouched; the five are drawn. This includes each byte that differs from one
+ * of them in a single bit. */
 static void check_modes(void)
 {
     for (unsigned mode = 0; mode < 256; ++mode) {
@@ -181,7 +182,7 @@ static void check_modes(void)
         put_glyph(CODE);
         registers((uint8_t)mode, 0x62, 0x00, 0xb5);
         int supported = mode == 0x00 || mode == 0x03 || mode == 0x08 ||
-                        mode == 0x31;
+                        mode == 0x31 || mode == 0x39;
         if (supported) {
             assert(render() == MAPPY_RENDER_OK);
             guards_intact();
@@ -190,14 +191,45 @@ static void check_modes(void)
             untouched();
         }
     }
-    /* The fill alone, in each of the three modes that draw no text. */
-    for (unsigned i = 0; i < 3; ++i) {
-        static const uint8_t modes[3] = {0x00, 0x08, 0x31};
+    /* The fill alone, in each of the four modes that draw no text at an
+     * empty clip. */
+    for (unsigned i = 0; i < 4; ++i) {
+        static const uint8_t modes[4] = {0x00, 0x08, 0x31, 0x39};
         reset();
         registers(modes[i], 0x6a, 0x00, 0xb5);
         assert(render() == MAPPY_RENDER_OK);
         for (size_t p = 0; p < MAPPY_SCREEN_PIXELS; ++p)
             assert(PIXELS[p] == 10);
+    }
+}
+
+/* 39h is 31h with bit 3 set. MAME ignores that bit, so the two bytes must
+ * render the same scene byte for byte; the retail game writes 39h for one
+ * frame during a transition. The scene covers text inside the clip,
+ * semi-graphics outside it and both sprite forms. */
+static void check_text_alt(void)
+{
+    static uint8_t expected[MAPPY_SCREEN_PIXELS];
+    static const uint8_t PATTERN[32] = {
+        0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00,
+        0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00,
+        0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00,
+        0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00};
+    for (int pass = 0; pass < 2; ++pass) {
+        reset();
+        put_glyph(CODE);
+        pattern(1, PATTERN);
+        registers(pass == 0 ? MODE_TEXT : MODE_TEXT_ALT, 0x62, 0x43, 0xb5);
+        cell(5, 3, CODE);
+        cell(3, 2, 0x80 | CODE);
+        sprite(0, 0x40, 3, 0x20, 1);
+        sprite(32, 0x50, 4, 0x30, 1);
+        assert(render() == MAPPY_RENDER_OK);
+        guards_intact();
+        if (pass == 0)
+            memcpy(expected, PIXELS, sizeof(expected));
+        else
+            assert(memcmp(expected, PIXELS, sizeof(expected)) == 0);
     }
 }
 
@@ -1026,6 +1058,7 @@ int main(void)
 {
     check_scene();
     check_modes();
+    check_text_alt();
     check_clip();
     check_edges();
     check_colours();
