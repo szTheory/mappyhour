@@ -22,8 +22,8 @@ SCANNER = os.path.join(ROOT, "tools", "check-receipt.py")
 PREFIX = "receipt-check: "
 TEMPLATE = os.path.join(ROOT, "docs", "deck-receipt-template.md")
 
-ARCHIVE_SHA256 = "fa1a37aa66fb8e50ed4890c3efcbc7edbfacb766156098e980ebf04eeadcce2d"
-MODULE_SHA256 = "48a8d8db49612ea69f4bbe21aa5bfce6d0bc97fdac74c6906c541d4d5339cfb0"
+ARCHIVE_SHA256 = "017026dddc5b1f334b3fcde9ca8c3b92e1f9baffc428739e66fbe20bb6114c64"
+MODULE_SHA256 = "d30ed219bc70d54f7877642eb6f6b04f733c34a1de1d5ecf1847be921f4a0847"
 INFO_SHA256 = "11" * 32
 COMMIT_SHA256 = "22" * 32
 INFO_MEMBER = ("mappyhour-0.3.0-preview-linux-x86_64"
