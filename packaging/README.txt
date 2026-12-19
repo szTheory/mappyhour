@@ -269,7 +269,10 @@ shipped fragment pins raw buttons 6 (Select or View) and 7 (Start or Menu),
 which match Xbox-style pads; the Steam Deck's Xbox-compatible Gaming Mode
 mapping should also apply, but Deck play was not observed. For another pad,
 change the two numbers in mappyhour-quit.cfg. config_save_on_exit = "false"
-keeps the appended values out of your main RetroArch config.
+keeps the appended values out of your main RetroArch config on exit. It also
+stops RetroArch from saving other setting changes made during that session;
+use Save Configuration in the menu if you change something (that will write
+the appended values too).
 
 info/mappyhour_libretro.info is reference only; the core is launched by path.
 
