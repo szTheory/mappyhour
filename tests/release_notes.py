@@ -3,8 +3,9 @@
 
 Checks every docs/releases/<version>.md for exactly one digest, module and
 revision line, the fixed words, no private path or identity, and the
-display_version of the revision it names. It shows the notes match the record,
-not that the artifact was observed.
+display_version of the revision it names. It also checks that the README's
+current-version sentence names the declared version. It shows the notes match
+the record, not that the artifact was observed.
 """
 
 import os
@@ -13,10 +14,14 @@ import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 RELEASES = os.path.join(ROOT, "docs", "releases")
+README = os.path.join(ROOT, "README.md")
+INFO = os.path.join(ROOT, "src", "mappyhour_libretro.info")
 VERSION = re.compile(r"^(\d+\.\d+\.\d+-preview)\.md$")
 DIGEST = re.compile(r"^digest: ([0-9a-f]{64})$", re.M)
 MODULE = re.compile(r"^module: ([0-9a-f]{64})$", re.M)
 REVISION = re.compile(r"^revision: ([0-9a-f]{40})$", re.M)
+CURRENT = re.compile(r"The Linux x86-64 libretro core is `([^`]+)`")
+DECLARED = re.compile(r'^display_version = "([^"]+)"$', re.M)
 
 # The fixed words the release notes must keep.
 REQUIRED = (
@@ -81,6 +86,19 @@ def check(path):
             "release notes: the recorded artifact is not the qualified one"
 
 
+def check_readme():
+    """The README's current-version sentence names the declared version."""
+    with open(README, encoding="utf-8") as stream:
+        current = CURRENT.findall(stream.read())
+    assert len(current) == 1, \
+        "release notes: expected one current-version sentence"
+    with open(INFO, encoding="utf-8") as stream:
+        declared = DECLARED.findall(stream.read())
+    assert len(declared) == 1, "release notes: expected one display_version"
+    assert current[0] == declared[0], \
+        "release notes: the README does not name the declared version"
+
+
 def main():
     assert os.path.isdir(RELEASES), "release notes: no notes directory"
     files = sorted(os.path.join(RELEASES, name)
@@ -89,6 +107,7 @@ def main():
     assert files, "release notes: no release notes"
     for path in files:
         check(path)
+    check_readme()
     print("release notes ok files=%d" % len(files))
 
 

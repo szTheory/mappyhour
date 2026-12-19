@@ -21,7 +21,7 @@ Linux x86-64 libretro diagnostic preview.
 libfuturo has no Super Cassette Vision profile yet; the
 [native contract check](docs/native-contract.md) records the gap.
 
-The Linux x86-64 libretro core is `0.2.0-preview`. The published 0.1.0 release
+The Linux x86-64 libretro core is `0.3.0-preview`. The published 0.1.0 release
 runs the diagnostic only; this source also starts an 8 KiB cartridge with your
 own firmware, reaching the title and first gameplay screen. Retail play is
 silent, and video the target does not use is refused. On one machine's private
