@@ -33,19 +33,6 @@ version=$(sed -n 's/^display_version = "\([0-9A-Za-z._-]*\)"$/\1/p' \
 name=mappyhour-$version-linux-x86_64
 archive=$name.tar.gz
 
-# The archive's contents, in archive order. SHA256SUMS covers all the others.
-payload='BUILD-INFO.txt
-LICENSE
-README.txt
-THIRD-PARTY-NOTICES.txt
-content/diag.mhd
-cores/mappyhour_libretro.so
-cores/mappyhour-quit.cfg
-es-de/es_systems.xml
-info/mappyhour_libretro.info'
-contents="$payload
-SHA256SUMS"
-
 work=$(mktemp -d /tmp/package.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -107,11 +94,11 @@ build()
     (
         cd "$top"
         # shellcheck disable=SC2086
-        sha256sum $payload >SHA256SUMS
+        sha256sum $PACKAGE_PAYLOAD >SHA256SUMS
         chmod 0644 SHA256SUMS
     )
 
-    for file in $contents; do
+    for file in $PACKAGE_CONTENTS; do
         printf '%s/%s\n' "$name" "$file"
     done >"$tree/list"
     tar --mtime=@0 --owner=0 --group=0 --numeric-owner --format=ustar \
@@ -137,7 +124,7 @@ mkdir "$work/installed" "$work/test"
 tar -xzf "$out/$archive" -C "$work/installed"
 installed=$work/installed/$name
 (cd "$installed" && sha256sum -c SHA256SUMS)
-for file in $contents; do
+for file in $PACKAGE_CONTENTS; do
     printf './%s\n' "$file"
 done | sort >"$work/expected"
 (cd "$installed" && find . ! -type d | sort) >"$work/found"

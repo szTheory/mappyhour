@@ -17,6 +17,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ElementTree
 
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 MODULE = "cores/mappyhour_libretro.so"
 FIXTURE = "content/diag.mhd"
 SYSTEMS = "es-de/es_systems.xml"
@@ -124,8 +125,10 @@ class Stand:
             with open(path, "wb") as stream:
                 stream.write(content)
         if package is None:
-            with open("tools/package-linux-build.sh") as stream:
-                packaged = {line.rstrip("'") for line in stream.read().split("\n")}
+            listed = subprocess.run(
+                ["sh", "-c", ". tools/sources.sh; printf '%s\\n' $PACKAGE_CONTENTS"],
+                cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout.decode()
+            packaged = {line for line in listed.split("\n") if line}
             for name, source in ((MODULE, module), (FIXTURE, fixture),
                                  (SYSTEMS, "packaging/es_systems.xml"),
                                  (QUIT, "packaging/mappyhour-quit.cfg"),
