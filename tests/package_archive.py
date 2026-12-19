@@ -110,12 +110,14 @@ def main():
         stand.expect(0, "PASS members=2 version=" + VERSION,
                      [control, VERSION, members])
 
-        # An extra member and a directory entry are not in the list.
+        # An extra member is not in the list.
         path = stand.path("extra.tar.gz")
         archive(path, good + [(TOP + "/extra.txt", b"extra\n")])
         stand.expect(1, "FAIL reason=members", [path, VERSION, members])
+        # A directory at an expected member name is refused as a directory,
+        # not because the names differ.
         path = stand.path("directory.tar.gz")
-        archive(path, good + [(TOP + "/dir", None)])
+        archive(path, [(INFO, None), good[1]])
         stand.expect(1, "FAIL reason=members", [path, VERSION, members])
 
         # A member the list names but the archive lacks.
