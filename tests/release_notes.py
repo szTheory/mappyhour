@@ -38,8 +38,13 @@ REQUIRED = (
     "audible sound",
     "4096 bytes",
     "1024 bytes",
-    "0.3.0-preview",
 )
+
+# Words a single note must keep because they name its own release, rather than
+# words every note must carry.
+VERSION_WORDS = {
+    "0.3.0-preview": ("0.3.0-preview",),
+}
 
 # Private paths and identities the notes must not name.
 FORBIDDEN = ("/Users/", "/home/", ".local", "owner")
@@ -72,7 +77,7 @@ def check(path):
     digest = once(DIGEST, text, "digest")
     module = once(MODULE, text, "module")
     revision = once(REVISION, text, "revision")
-    for word in REQUIRED:
+    for word in REQUIRED + VERSION_WORDS.get(version, ()):
         assert word in text, "release notes: the notes do not say %r" % word
     for token in FORBIDDEN:
         assert token not in text, "release notes: the notes name a private token"
