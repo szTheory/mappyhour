@@ -64,6 +64,17 @@ Put these in RetroArch's system directory, under exactly these names:
   epochtv.chr.s02    the character ROM, 1024 bytes. Needed for text: the
                      title and gameplay use it.
 
+The system directory depends on your RetroArch install:
+
+  ~/.var/app/org.libretro.RetroArch/config/retroarch/system  RetroArch Flatpak
+  ~/.config/retroarch/system                                  AppImage or source build
+  ~/retrodeck/bios                                            RetroDECK
+
+The AppImage or source build uses the value in Settings, Directory,
+System/BIOS if you changed it; RetroDECK's is /var/config/retroarch/system
+from inside the sandbox. ES-DE and RetroArch's Online Updater do not install
+these files.
+
 Then start a cartridge of exactly 8192 bytes (.bin or .0) in place of
 content/diag.mhd in the command above. Other sizes and bank-switched
 cartridges are not supported.
@@ -210,7 +221,8 @@ target does not use refused. Real hardware has not been compared. No save
 states.
 
 The package build checks the extracted module with a test host, not with a
-frontend. For this archive:
+frontend. The ES-DE entry ships, but ES-DE dispatch and Deck play are not
+observed. For this archive:
 
   ES-DE dispatch: not observed.
   Deck play: not observed.
@@ -229,6 +241,10 @@ The mappyhour system lists .mhd .bin .0 content from %ROMPATH%/mappyhour. The
 bundled scv system is unchanged. If you followed the 0.2.0 preview recipe,
 remove or replace the old mappyhour-preview block in your custom_systems
 es_systems.xml.
+
+On RetroDECK older than 0.10.10, an update could overwrite your custom_systems
+copy; keep a backup. This was fixed in 0.10.10, so a current install keeps the
+file.
 
 Copy cores/mappyhour_libretro.so into RetroArch's cores directory:
 
