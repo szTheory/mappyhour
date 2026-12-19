@@ -351,6 +351,48 @@ evidence. Record the outcome as one line in `.planning/STATE.md`:
 Until that line exists the comparison is OUTSTANDING, and VID-01 and PLAY-03
 are not complete on MAME-equal evidence alone.
 
+## Deck receipt (owner)
+
+Observe in this order. First, on a machine with RetroArch, install the exact
+`0.3.0-preview` archive named in `docs/releases/0.3.0-preview.md` and follow
+the package's launch steps. Put `upd7801g.s01` (4096 bytes) and
+`epochtv.chr.s02` (1024 bytes) in RetroArch's system directory and start the
+8192-byte cartridge; the title and first gameplay screen are the prerequisite.
+Then, on the Deck, install and launch that same exact `0.3.0-preview` archive,
+with ES-DE listing the cartridge under the `mappyhour` system. Step the keypad
+with LB/RB, press the selected key with Y, pause with Menu/Start, quit with
+View+Menu, and relaunch.
+
+The receipt records the Deck ES-DE session; the direct RetroArch session is a
+prerequisite. The `launcher` line carries the ES-DE version and the `frontend`
+line carries the RetroArch version.
+
+The tracked template is `docs/deck-receipt-template.md`. Copy it to
+`.local/owner/deck-receipt.md` and fill one value per fixed word as you
+observe. The filled copy stays outside the source tree and is never committed.
+
+Check the record on the machine that holds it:
+
+    python3 -I tools/check-receipt.py .local/owner/deck-receipt.md
+
+Add `--archive path/to/mappyhour-0.3.0-preview-linux-x86_64.tar.gz` to derive
+the `.info` member's digest and require it to equal `info_sha256`.
+
+| Last line | Meaning | Exit |
+| --- | --- | --- |
+| `PASS` | every fixed word is present once, the values are allowed, the digests match and the not-observed list is complete | 0 |
+| `FAIL reason=` | `words`, `value`, `digest`, `private` or `not-observed`: the record is incomplete or names something it must not | 1 |
+| `ERROR reason=` | `usage`, `receipt` or `archive`: the check did not run to a verdict | 2 |
+
+The validator checks the record's shape, not the truth of the observation.
+`not-observed` is an allowed value for any screen and never counts as a pass.
+A session that stops on an unsupported video mode is `not-observed` for that
+screen. There is no original hardware, so the real-hardware comparison is
+unavailable and must appear in the `not observed:` list.
+
+Until the filled receipt exists and the validator prints `PASS`, HOST-05,
+ESDE-02 and DECK-01 are OUTSTANDING.
+
 ## GCC gate
 
 CI builds with GCC, which finds things Apple clang accepts. On a Mac, run the
