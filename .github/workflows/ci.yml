@@ -45,9 +45,11 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           package=true
+          # The release notes are read by the linux job through tools/check.sh,
+          # so a notes-only pull request skips only the package job.
           if [ -n "$BASE" ] && files=$(git diff --no-renames --name-only "$BASE...HEAD") &&
               [ -n "$files" ] &&
-              ! printf '%s\n' "$files" | grep -qvE '^(docs/[^/]+\.md|README\.md|AGENTS\.md|CLAUDE\.md)$'; then
+              ! printf '%s\n' "$files" | grep -qvE '^(docs/[^/]+\.md|docs/releases/[^/]+\.md|README\.md|AGENTS\.md|CLAUDE\.md)$'; then
             package=false
           fi
           echo "package=$package" | tee -a "$GITHUB_OUTPUT"
