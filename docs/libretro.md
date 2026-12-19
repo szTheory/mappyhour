@@ -304,7 +304,10 @@ must be black at both times. The table above describes the earlier form.
 ### 0.2.0-preview archive
 
 Dated 2026-12-18. The `0.2.0-preview` archive, built from a clean `main` and
-launched in containers. It is not published; publishing is a separate decision.
+launched in containers. Published on 2026-12-19 as a pre-release at
+`v0.2.0-preview`, after the downloaded draft's digest matched `40ff5679` and
+`tools/check-private-content.py` reported PASS on it. The release notes are the
+record of what was and was not observed.
 
 #### Artifact
 
