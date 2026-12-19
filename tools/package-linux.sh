@@ -11,7 +11,7 @@ set -eu
 [ "$#" -le 1 ] || { printf '%s\n' "usage: $0 [revision]" >&2; exit 2; }
 cd "$(git rev-parse --show-toplevel)"
 command -v xmllint >/dev/null 2>&1 ||
-    { printf '%s\n' 'package: xmllint is needed to check the ES-DE template' >&2; exit 1; }
+    { printf '%s\n' 'package: xmllint is needed to check the ES-DE system file' >&2; exit 1; }
 revision=$(git rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
 version=$(git show "$revision:src/mappyhour_libretro.info" |
     sed -n 's/^display_version = "\([0-9A-Za-z._-]*\)"$/\1/p')
@@ -62,17 +62,27 @@ perl tools/deadline.pl 900 docker run --rm -i --init --pull never \
 (cd "$work/out" && shasum -a 256 -c "$archive.sha256" >/dev/null)
 module_digest=$(tar -xzf "$work/out/$archive" -O "$name/cores/mappyhour_libretro.so" |
     shasum -a 256 | cut -d ' ' -f 1)
-# The ES-DE template from the new archive must still be XML once it names the
-# extracted module.
+# The ready-to-copy ES-DE system file and the quit fragment from the new
+# archive.
 mkdir "$work/installed"
 tar -xzf "$work/out/$archive" -C "$work/installed"
 module=$work/installed/$name/cores/mappyhour_libretro.so
 [ -f "$module" ] || { printf '%s\n' 'package: no extracted module' >&2; exit 1; }
-sed "s|@CORE_PATH@|$module|" "$work/installed/$name/es-de/es_systems.xml.in" \
-    >"$work/es_systems.xml"
-grep -qF -- "-L \"$module\"" "$work/es_systems.xml" ||
-    { printf '%s\n' 'package: the ES-DE template does not name the module' >&2; exit 1; }
-xmllint --noout "$work/es_systems.xml"
+systems=$work/installed/$name/es-de/es_systems.xml
+[ -f "$systems" ] ||
+    { printf '%s\n' 'package: no extracted ES-DE system file' >&2; exit 1; }
+grep -qF -- '-L "%CORE_RETROARCH%/mappyhour_libretro.so"' "$systems" ||
+    { printf '%s\n' 'package: the ES-DE system file does not name the core' >&2; exit 1; }
+xmllint --noout "$systems"
+quit=$work/installed/$name/cores/mappyhour-quit.cfg
+[ -f "$quit" ] ||
+    { printf '%s\n' 'package: no extracted quit fragment' >&2; exit 1; }
+grep -qF -- 'input_enable_hotkey_btn = "6"' "$quit" ||
+    { printf '%s\n' 'package: the quit fragment does not set the enable hotkey' >&2; exit 1; }
+grep -qF -- 'input_exit_emulator_btn = "7"' "$quit" ||
+    { printf '%s\n' 'package: the quit fragment does not set the exit hotkey' >&2; exit 1; }
+grep -qF -- 'config_save_on_exit = "false"' "$quit" ||
+    { printf '%s\n' 'package: the quit fragment does not disable the config save' >&2; exit 1; }
 # Stops on a match or an error. Without .local/owner, as in CI, it skips.
 python3 -I tools/check-private-content.py --package "$work/out/$archive"
 mv -f "$work/out/$archive" "$work/out/$archive.sha256" dist/
