@@ -62,6 +62,14 @@ python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-protection.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_protection.py
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-action-pins.py
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_action_pins.py
+python3 -I tools/check-action-pins.py
+python3 -I tests/check_action_pins.py
+# The committed rulesets and settings validate with no network and no token.
+python3 -I tools/check-protection.py --offline
 # perl -c reports success on stderr too, so its output is shown only on failure.
 perl_check=$(perl -c tools/deadline.pl 2>&1) ||
     { printf '%s\n' "$perl_check" >&2; exit 1; }
