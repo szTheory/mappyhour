@@ -77,10 +77,58 @@ jobs:
     with:
       ref: ${{ needs.resolve.outputs.sha }}
 
+  # The receipt control runs on every pull request and every dispatch. It plants
+  # a digest mismatch and proves the receipt names the failing stage; it mints
+  # no OIDC token, so a fork pull request can run it.
+  canary:
+    needs: [package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+      - run: |
+          set -- mappyhour-*-linux-x86_64.tar.gz
+          [ "$#" -eq 1 ] && [ -f "$1" ] ||
+            { echo 'the package artifact is not one archive' >&2; exit 1; }
+          archive=$1
+          # The unchanged control passes first, so a broken harness cannot count.
+          sha256sum -c "$archive.sha256"
+          python3 -I tools/release-receipt.py \
+            --scope canary --stage digest --result pass \
+            --output release-receipt.json
+          python3 -I tools/check-release-receipt.py \
+            --expect-verdict pass release-receipt.json
+          # Plant one byte, require the digest to differ, then require the
+          # receipt to name the digest stage.
+          cp "$archive" altered.tar.gz
+          printf 'X' | dd of=altered.tar.gz bs=1 seek=0 conv=notrunc 2>/dev/null
+          expected=$(cut -d' ' -f1 "$archive.sha256")
+          actual=$(sha256sum altered.tar.gz | cut -d' ' -f1)
+          [ "$expected" != "$actual" ] ||
+            { echo 'the planted archive still matched the recorded digest' >&2; exit 1; }
+          python3 -I tools/release-receipt.py \
+            --scope canary --stage digest --result fail \
+            --output release-receipt.json
+          python3 -I tools/check-release-receipt.py \
+            --expect-stage digest --expect-verdict fail release-receipt.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-receipt-canary
+          path: release-receipt.json
+          if-no-files-found: error
+
   # A skipped job would otherwise skip the draft without failing the run.
   release-gate:
     if: always()
-    needs: [resolve, linux, platforms, package]
+    needs: [resolve, linux, platforms, package, canary]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
