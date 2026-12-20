@@ -85,19 +85,19 @@ def checkout():
     return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
-def read(path, reason=COMMITTED):
+def read(path):
     """The bounded UTF-8 text of a file."""
     try:
         with open(path, "rb") as stream:
             data = stream.read(LIMIT + 1)
     except OSError:
-        raise Stop(reason)
+        raise Stop(COMMITTED)
     if len(data) > LIMIT:
-        raise Stop(reason)
+        raise Stop(COMMITTED)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        raise Stop(reason)
+        raise Stop(COMMITTED)
 
 
 def json_file(path):
