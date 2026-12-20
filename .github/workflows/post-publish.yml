@@ -1,0 +1,149 @@
+# Observes a published release, proves the published bytes, the immutable
+# release and the build provenance, launches the exact archive, and records the
+# publish receipt. Publishing stays a manual owner click.
+name: Post-publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published tag, v<display_version>
+        required: true
+
+permissions:
+  contents: read
+  attestations: read
+
+# Two runs for the same tag serialize; a manual rerun cannot race the first.
+concurrency:
+  group: post-publish-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          echo "STAGE=internal" >>"$GITHUB_ENV"
+          case $TAG in
+            v[0-9]*.[0-9]*.[0-9]*-preview) ;;
+            *) printf '%s\n' 'the tag is not a preview release' >&2; exit 1 ;;
+          esac
+          echo "TAG=$TAG" >>"$GITHUB_ENV"
+          echo "REPO=$REPO" >>"$GITHUB_ENV"
+          archive=dist/mappyhour-${TAG#v}-linux-x86_64.tar.gz
+          echo "ARCHIVE=$archive" >>"$GITHUB_ENV"
+          mkdir -p dist
+          echo "STAGE=download" >>"$GITHUB_ENV"
+          gh release download "$TAG" --repo "$REPO" --dir dist \
+            --pattern 'mappyhour-*-linux-x86_64.tar.gz' \
+            --pattern 'mappyhour-*-linux-x86_64.tar.gz.sha256'
+          echo "SMOKE_DOWNLOAD=pass" >>"$GITHUB_ENV"
+          echo "STAGE=digest" >>"$GITHUB_ENV"
+          (cd dist && sha256sum -c "$(basename "$archive").sha256")
+          echo "SUBJECT_DIGEST=sha256:$(cut -d' ' -f1 "$archive.sha256")" >>"$GITHUB_ENV"
+          echo "SMOKE_DIGEST=pass" >>"$GITHUB_ENV"
+      # The immutable flag and release attestation are generated after publish;
+      # retry only the lookup, never a real verification failure.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "STAGE=publish" >>"$GITHUB_ENV"
+          for attempt in $(seq 1 30); do
+            immutable=$(gh release view "$TAG" --repo "$REPO" \
+              --json isImmutable --jq .isImmutable 2>/dev/null) || immutable=false
+            if [ "$immutable" = true ]; then
+              if err=$(gh release verify "$TAG" --repo "$REPO" 2>&1); then
+                break
+              fi
+              case $err in
+                *"HTTP 404"*|*"Not Found"*|*"no attestations"*) ;;
+                *) printf '%s\n' 'the release did not verify' >&2; exit 1 ;;
+              esac
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              printf '%s\n' 'the release did not become immutable' >&2
+              exit 1
+            fi
+            sleep 20
+          done
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "STAGE=attestation" >>"$GITHUB_ENV"
+          gh release verify-asset "$TAG" "$ARCHIVE" --repo "$REPO"
+          gh attestation verify "$ARCHIVE" \
+            --repo "$REPO" \
+            --signer-workflow "$REPO/.github/workflows/release.yml" \
+            --deny-self-hosted-runners
+          echo "SMOKE_ATTESTATION=pass" >>"$GITHUB_ENV"
+      - run: |
+          echo "ARCHIVE=$ARCHIVE" >>"$GITHUB_ENV"
+          echo "STAGE=launch" >>"$GITHUB_ENV"
+          tools/retroarch-check.sh --shards 3 "$ARCHIVE"
+          echo "SMOKE_LAUNCH=pass" >>"$GITHUB_ENV"
+      # The receipt is most valuable on failure, so it always runs.
+      - if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          result=pass
+          [ "$JOB_STATUS" = success ] || result=fail
+          stage=${STAGE:-internal}
+          tag_revision=
+          if [ -n "${TAG:-}" ]; then
+            tag_revision=$(gh api "repos/$REPO/commits/refs/tags/$TAG" \
+              --jq .sha 2>/dev/null) || tag_revision=
+          fi
+          immutable=false
+          if [ -n "${TAG:-}" ]; then
+            immutable=$(gh release view "$TAG" --repo "$REPO" \
+              --json isImmutable --jq .isImmutable 2>/dev/null) || immutable=false
+          fi
+          subject=${SUBJECT_DIGEST:-}
+          if [ -z "$subject" ] && [ -n "${ARCHIVE:-}" ] && [ -f "$ARCHIVE.sha256" ]; then
+            subject="sha256:$(cut -d' ' -f1 "$ARCHIVE.sha256")"
+          fi
+          args=(--scope publish --stage "$stage" --result "$result" \
+            --output release-receipt.json)
+          if [ -n "${TAG:-}" ]; then
+            args+=(--tag "$TAG" --version "${TAG#v}")
+          fi
+          if [ -n "$tag_revision" ]; then
+            args+=(--tag-revision "$tag_revision")
+          fi
+          args+=(--run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT")
+          args+=(--source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
+            --source-result pass)
+          if [ -n "$subject" ]; then
+            args+=(--subject-digest "$subject")
+          fi
+          args+=(--verify-command 'gh attestation verify "$ARCHIVE" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" --deny-self-hosted-runners')
+          args+=(--publish-observed)
+          if [ "$immutable" = true ]; then
+            args+=(--immutable)
+          fi
+          args+=(--smoke-result "$result")
+          args+=(--smoke-download "${SMOKE_DOWNLOAD:-fail}" \
+            --smoke-digest "${SMOKE_DIGEST:-fail}" \
+            --smoke-attestation "${SMOKE_ATTESTATION:-fail}" \
+            --smoke-launch "${SMOKE_LAUNCH:-fail}")
+          python3 -I tools/release-receipt.py "${args[@]}"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-receipt-publish
+          path: release-receipt.json
+          if-no-files-found: error
