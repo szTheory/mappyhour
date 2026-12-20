@@ -41,19 +41,66 @@ publishes.
    out the resolved tag SHA and run that tag's own scripts, so the HEAD
    packaging script is never run against an older tag.
 3. The draft job re-reads the tag SHA and refuses a moved tag or an existing
-   release. A failed run may leave a stale draft; delete it before a rerun.
+   release. A failed run may leave a stale draft; delete it before a rerun. A
+   rerun deletes and recreates the stale draft without deleting the tag, and a
+   later run refuses a published tag.
 4. Download the draft's archive and check it on the machine that holds
    `.local/owner`:
 
        python3 -I tools/check-private-content.py --package path/to/archive.tar.gz
 
    Publish only on PASS. SKIPPED means nothing was compared.
-5. After publishing, update the `0.2.0-preview` line in `docs/libretro.md` from
-   not published to published with the date. The notes remain the release
-   record.
+5. The draft job attests the exact archive with `actions/attest` build
+   provenance and verifies it with `gh attestation verify`. An altered copy
+   must fail the same command. The draft receipt artifact
+   `release-receipt-draft` reports `verdict=pass`, `failure_stage=null` and
+   `publish.observed=false`.
+6. Review the draft and its receipt, then publish it with the manual Publish
+   click in the Releases UI. Publishing is a separate decision and stays a
+   manual step; do not publish from a command line.
+7. Publishing starts the `post-publish.yml` run from `release: [published]`.
+   That run downloads the published archive and its `.sha256`, checks the
+   digest, polls until the release reports `isImmutable: true`, and runs
+   `gh release verify`, `gh release verify-asset` and `gh attestation verify`
+   on the downloaded bytes before launching the archive.
+8. Download the `release-receipt-publish` artifact from that run and validate it
+   with `python3 -I tools/check-release-receipt.py --expect-verdict pass
+   release-receipt.json`. The PASS line, with `publish.observed=true` and
+   `publish.immutable=true` in the receipt, is the post-publish proof.
+9. Update the version's line in `docs/libretro.md` from not published to
+   published with the date and the observed archive. The notes remain the
+   release record.
 
 The `0.3.0-preview` record is `docs/releases/0.3.0-preview.md`; publishing it is
 a separate decision.
+
+## Release receipt
+
+Each release run writes a schema-versioned `release-receipt.json` and uploads it
+as a CI artifact, including when a stage fails, so the stage that stopped a run
+is never lost. The draft run uploads `release-receipt-draft`, the post-publish
+run uploads `release-receipt-publish`, and the pull request canary uploads
+`release-receipt-canary`. The receipt is evidence, not a release asset, and it
+names no path or private value.
+
+Validate a downloaded receipt:
+
+    python3 -I tools/check-release-receipt.py --expect-verdict pass release-receipt.json
+
+| Last line | Meaning | Exit |
+| --- | --- | --- |
+| `release-receipt-check: PASS schema=1 scope=publish verdict=pass stage=none` | the receipt matches schema_version 1 and the asserted verdict and stage | 0 |
+| `FAIL reason=words` | a top-level or nested key set differs, or a key repeats | 1 |
+| `FAIL reason=schema` | `schema_version` is not 1 | 1 |
+| `FAIL reason=value` | a value has the wrong shape, set or type | 1 |
+| `FAIL reason=stage` | `failure_stage` disagrees with the verdict or the expected stage | 1 |
+| `FAIL reason=verdict` | the verdict is not the one `--expect-verdict` asserted | 1 |
+| `FAIL reason=private` | a value names a private token or begins with a slash | 1 |
+| `ERROR reason=usage` | the arguments are wrong | 2 |
+| `ERROR reason=receipt` | the file is absent, oversized, not UTF-8 or not JSON | 2 |
+| `ERROR reason=internal error` | the check itself failed | 2 |
+
+Every line starts with `release-receipt-check:`.
 
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed. The `main` ruleset in
