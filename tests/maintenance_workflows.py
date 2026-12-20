@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: Apache-2.0
+"""usage: maintenance_workflows.py
+
+Checks the committed Scorecard workflow: the canonical weekly and dispatch
+triggers, the empty workflow permissions, the three least-privilege job
+permissions, the four pinned actions, the publish shape and the guarded
+uploads. It shows the committed shape is what is intended, not that GitHub has
+run it.
+"""
+
+import os
+import re
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+LIMIT = 64 * 1024
+TOKEN = "maintenance workflows:"
+
+SCORECARD = ".github/workflows/scorecard.yml"
+
+# The four actions the Scorecard publish accepts, each at a full commit SHA.
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+SCORECARD_ACTION = \
+    "ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5"
+UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+SARIF = \
+    "github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c"
+ACTIONS = (CHECKOUT, SCORECARD_ACTION, UPLOAD, SARIF)
+
+DEFAULT_BRANCH = \
+    "if: ${{ github.event.repository.default_branch == github.ref_name }}"
+
+USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)")
+
+
+def read(relative):
+    """The UTF-8 text at relative, bounded and fixed on failure."""
+    path = os.path.join(ROOT, relative)
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read(LIMIT + 1)
+    except OSError:
+        raise AssertionError(TOKEN + " cannot read " + relative)
+    assert len(data) <= LIMIT, TOKEN + " too large " + relative
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise AssertionError(TOKEN + " not UTF-8 " + relative)
+
+
+def indent(line):
+    """The leading spaces of a line."""
+    return len(line) - len(line.lstrip())
+
+
+def stripped(lines):
+    """The lines without indentation, a list dash or a trailing comment."""
+    values = []
+    for line in lines:
+        value = line.split(" #", 1)[0].strip()
+        if value.startswith("- "):
+            value = value[2:].strip()
+        values.append(value)
+    return values
+
+
+def nested(lines, key, level):
+    """The lines nested under the first key: line at the given indent."""
+    for index, line in enumerate(lines):
+        if indent(line) == level and line.strip() == key:
+            body = []
+            for item in lines[index + 1:]:
+                if item.strip() and indent(item) <= level:
+                    break
+                body.append(item)
+            return body
+    return None
+
+
+def check_scorecard(text):
+    """The Scorecard workflow is the canonical least-privilege publish shape."""
+    lines = text.splitlines()
+    plain = stripped(lines)
+    assert plain and plain[0] == "name: Scorecard supply-chain security", \
+        TOKEN + " the name is not the canonical one"
+    assert '    - cron: "15 14 * * 0"' in lines, \
+        TOKEN + " the schedule is not the weekly cron"
+    assert "  workflow_dispatch:" in lines, \
+        TOKEN + " the workflow is not dispatchable"
+    assert "jobs:" in lines, TOKEN + " the workflow has no jobs"
+    top = lines[:lines.index("jobs:")]
+    permissions = [line.strip() for line in top
+                   if indent(line) == 0 and line.strip().startswith("permissions:")]
+    assert permissions == ["permissions: {}"], \
+        TOKEN + " the top-level permissions are not empty"
+    assert "cache-mode: none" in stripped(top), \
+        TOKEN + " the cache is not disabled"
+    for line in top:
+        if indent(line) == 0 and line.startswith(("env:", "defaults:")):
+            raise AssertionError(
+                TOKEN + " a top-level " + line.split(":", 1)[0] + " is forbidden")
+    assert plain.count("runs-on: ubuntu-24.04") == 1, \
+        TOKEN + " the runner is not exactly ubuntu-24.04"
+    assert "runs-on: ubuntu-latest" not in plain, TOKEN + " the runner floats"
+
+    jobs = nested(lines, "jobs:", 0)
+    assert jobs is not None, TOKEN + " the jobs block is missing"
+    job = nested(jobs, "analysis:", 2)
+    assert job is not None, TOKEN + " the analysis job is missing"
+    job_plain = stripped(job)
+    assert "name: Scorecard analysis" in job_plain, \
+        TOKEN + " the analysis job is unnamed"
+    assert "timeout-minutes: 10" in job_plain, \
+        TOKEN + " the job has no ten-minute bound"
+    assert DEFAULT_BRANCH in job_plain, \
+        TOKEN + " the job does not require the default branch"
+    granted = nested(job, "permissions:", 4)
+    assert granted is not None, TOKEN + " the job has no permissions"
+    found = {}
+    for line in granted:
+        if not line.strip():
+            continue
+        key, value = line.split(" #", 1)[0].strip().split(": ", 1)
+        found[key] = value
+    assert found == {"security-events": "write", "id-token": "write",
+                     "contents": "read"}, \
+        TOKEN + " the job permissions are not the least-privilege three"
+    assert text.count("id-token: write") == 1, \
+        TOKEN + " id-token: write is not confined to the analysis job"
+    assert "env:" not in [line.strip() for line in job], \
+        TOKEN + " the analysis job carries an env"
+    used = sorted(match.group(1) for match in
+                  (USES.match(line) for line in lines) if match)
+    assert used == sorted(ACTIONS), \
+        TOKEN + " the job does not use exactly the four approved actions"
+    assert "results_format: sarif" in job_plain, \
+        TOKEN + " the result is not SARIF"
+    assert "publish_results: true" in job_plain, \
+        TOKEN + " the result is not published"
+    assert "fail_on_publish_error: true" in job_plain, \
+        TOKEN + " a refused publish would not fail the job"
+    assert job_plain.count("if: ${{ always() }}") == 2, \
+        TOKEN + " both uploads are not guarded with always()"
+    assert "persist-credentials: false" in job_plain, \
+        TOKEN + " the checkout keeps its credentials"
+
+
+def refused(function, argument, label):
+    """The function raises a named AssertionError for the planted defect."""
+    try:
+        function(argument)
+    except AssertionError as error:
+        assert TOKEN in str(error), TOKEN + " the %s case lost its token" % label
+        return
+    raise AssertionError(TOKEN + " the planted %s defect was not refused" % label)
+
+
+def main():
+    cases = 0
+    scorecard = read(SCORECARD)
+
+    # The unchanged control passes first.
+    check_scorecard(scorecard)
+    cases += 1
+
+    print("maintenance workflows ok cases=%d" % cases)
+
+
+if __name__ == "__main__":
+    main()
