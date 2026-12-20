@@ -46,6 +46,9 @@ SETTINGS_KEYS = (
     "allow_auto_merge",
 )
 
+# The one tag the probe creates; no real release tag is named.
+PROBE_REF = "refs/tags/v0.0.0-probe"
+
 # The fields the server assigns; the comparison ignores them.
 SERVER_FIELDS = frozenset((
     "id", "node_id", "created_at", "updated_at", "source", "source_type",
@@ -429,6 +432,152 @@ def apply(config, committed):
         len(committed), len(SETTINGS_KEYS), legacy)
 
 
+def ruleset_body(live):
+    """The live ruleset without the fields the server assigns.
+
+    A partial body risks replacing the rules with defaults, so every rule,
+    condition and bypass field is carried; only the read-only fields go.
+    """
+    return {key: value for key, value in live.items()
+            if key not in SERVER_FIELDS}
+
+
+def tag_ruleset():
+    """The active live tag ruleset's id and full body."""
+    ident = listing().get("tags")
+    if not isinstance(ident, int):
+        raise Stop(API)
+    status, live = api("repos/{owner}/{repo}/rulesets/%d" % ident)
+    if not isinstance(live, dict) or live.get("enforcement") != "active":
+        raise Stop(API)
+    return ident, live
+
+
+def probe_exists():
+    """True when the temporary probe tag is already present."""
+    status, _ = api("repos/{owner}/{repo}/git/ref/tags/v0.0.0-probe",
+                    allow_404=True)
+    return status == 0
+
+
+def recover(ident, live):
+    """Disable, delete a leftover probe tag, and re-enable enforcement."""
+    failed = False
+    payload = ruleset_body(live)
+    try:
+        api("repos/{owner}/{repo}/rulesets/%d" % ident, method="PUT",
+            body=json.dumps(dict(payload, enforcement="disabled")).encode(
+                "utf-8"))
+    except Stop:
+        failed = True
+    if not failed:
+        try:
+            status, _ = attempt(
+                "repos/{owner}/{repo}/git/refs/tags/v0.0.0-probe",
+                method="DELETE")
+            if status not in (0, 404):
+                failed = True
+        except Stop:
+            failed = True
+    try:
+        api("repos/{owner}/{repo}/rulesets/%d" % ident, method="PUT",
+            body=json.dumps(dict(payload, enforcement="active")).encode(
+                "utf-8"))
+    except Stop:
+        failed = True
+    if failed:
+        raise Stop(PROBE_EXISTS)
+
+
+def restore(ident, live):
+    """Always disable, remove the probe tag, and restore active enforcement."""
+    failed = False
+    try:
+        status, current = api("repos/{owner}/{repo}/rulesets/%d" % ident)
+        body = current if isinstance(current, dict) else live
+    except Stop:
+        body = live
+        failed = True
+    payload = ruleset_body(body)
+    try:
+        api("repos/{owner}/{repo}/rulesets/%d" % ident, method="PUT",
+            body=json.dumps(dict(payload, enforcement="disabled")).encode(
+                "utf-8"))
+    except Stop:
+        failed = True
+    try:
+        api("repos/{owner}/{repo}/git/refs/tags/v0.0.0-probe",
+            method="DELETE", allow_404=True)
+    except Stop:
+        failed = True
+    try:
+        api("repos/{owner}/{repo}/rulesets/%d" % ident, method="PUT",
+            body=json.dumps(dict(payload, enforcement="active")).encode(
+                "utf-8"))
+    except Stop:
+        failed = True
+    if failed:
+        raise Stop(PROBE_RESTORE)
+
+
+def shas():
+    """The main commit and a different parent commit."""
+    status, ref = api("repos/{owner}/{repo}/git/ref/heads/main")
+    if not isinstance(ref, dict) or not isinstance(ref.get("object"), dict):
+        raise Stop(API)
+    main = ref["object"].get("sha")
+    if not isinstance(main, str) or not main:
+        raise Stop(API)
+    status, commit = api("repos/{owner}/{repo}/commits/%s" % main)
+    parents = commit.get("parents") if isinstance(commit, dict) else None
+    if (not isinstance(parents, list) or not parents
+            or not isinstance(parents[0], dict)):
+        raise Stop(API)
+    other = parents[0].get("sha")
+    if not isinstance(other, str) or not other or other == main:
+        raise Stop(API)
+    return main, other
+
+
+def refusals(main, other):
+    """True when the host refused both the forced move and the delete."""
+    move, _ = attempt("repos/{owner}/{repo}/git/refs/tags/v0.0.0-probe",
+                      method="PATCH",
+                      body=json.dumps({"sha": other, "force": True}).encode(
+                          "utf-8"))
+    status, ref = api("repos/{owner}/{repo}/git/ref/tags/v0.0.0-probe")
+    if not isinstance(ref, dict) or not isinstance(ref.get("object"), dict):
+        raise Stop(API)
+    sha = ref["object"].get("sha")
+    if not isinstance(sha, str):
+        raise Stop(API)
+    moved = move == 0 or sha != main
+    delete, _ = attempt("repos/{owner}/{repo}/git/refs/tags/v0.0.0-probe",
+                        method="DELETE")
+    return move != 0 and not moved and delete != 0
+
+
+def probe(config, committed):
+    """Prove the tag ruleset refuses a forced move and a delete."""
+    admin()
+    ident, live = tag_ruleset()
+    if probe_exists():
+        recover(ident, live)
+    main, other = shas()
+    api("repos/{owner}/{repo}/git/refs", method="POST",
+        body=json.dumps({"ref": PROBE_REF, "sha": main}).encode("utf-8"))
+    try:
+        refused = refusals(main, other)
+    finally:
+        restore(ident, live)
+    outcome, line = check_live(committed, config)
+    if outcome != 0:
+        raise Stop(PROBE_RESTORE)
+    if not refused:
+        return 1, "FAIL reason=%s" % PROBE_NOT_REFUSED
+    return 0, "PASS probe=refused"
+
+
 def check(arguments):
     parser = Arguments(add_help=False, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
@@ -452,8 +601,7 @@ def check(arguments):
     if parsed.apply:
         return apply(config, committed)
     if parsed.probe:
-        # The refusal probe arrives with the probe work.
-        raise Stop(USAGE)
+        return probe(config, committed)
     return check_live(committed, config)
 
 

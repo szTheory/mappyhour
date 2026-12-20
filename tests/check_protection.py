@@ -639,6 +639,54 @@ def main():
         stand.expect(2, "ERROR reason=committed", {},
                      ["--offline", "--root", root])
 
+        # The probe: the forced move and the delete are refused, and the
+        # teardown restores the tag rules with active enforcement.
+        log = stand.expect(0, "PASS probe=refused", state(), ["--probe"])
+        requests = read_log(log)
+        creates = [item for item in requests
+                   if item["method"] == "POST" and route(item["path"]) == "git/refs"]
+        assert len(creates) == 1, creates
+        assert json.loads(creates[0]["body"])["ref"] == PROBE_REF, creates
+        for item in requests:
+            if "refs/tags/" in item["path"]:
+                assert item["path"].endswith("v0.0.0-probe"), item
+        bodies = [json.loads(item["body"]) for item in requests
+                  if item["method"] == "PUT"
+                  and route(item["path"]) == "rulesets/43"]
+        assert [body["enforcement"] for body in bodies] == [
+            "disabled", "active"], bodies
+        for body in bodies:
+            assert body["conditions"]["ref_name"]["include"] == [
+                "refs/tags/v*"], body
+            assert {rule["type"] for rule in body["rules"]} == {
+                "update", "deletion", "non_fast_forward"}, body
+        with open(stand.last_state, encoding="utf-8") as stream:
+            assert PROBE_REF not in json.load(stream)["refs"]
+
+        # An allowed forced move is not a refusal.
+        log = stand.expect(1, "FAIL reason=probe-not-refused",
+                           state(refuse_move=False), ["--probe"])
+        modes = [json.loads(item["body"])["enforcement"]
+                 for item in read_log(log)
+                 if item["method"] == "PUT"
+                 and route(item["path"]) == "rulesets/43"]
+        assert modes[-2:] == ["disabled", "active"], modes
+
+        # A failed restoration is an error, not a pass.
+        stand.expect(2, "ERROR reason=probe-restore",
+                     state(fail_restore=True), ["--probe"])
+
+        # A leftover probe tag is recovered before the new one is created.
+        log = stand.expect(
+            0, "PASS probe=refused",
+            state(refs={PROBE_REF: "3" * 40}), ["--probe"])
+        writes = [item for item in read_log(log) if item["method"] != "GET"]
+        assert [(item["method"], route(item["path"])) for item in writes[:4]] == [
+            ("PUT", "rulesets/43"),
+            ("DELETE", "git/refs/tags/v0.0.0-probe"),
+            ("PUT", "rulesets/43"),
+            ("POST", "git/refs")], writes
+
         check_contracts()
         print("protection ok cases=%d" % stand.cases)
 
