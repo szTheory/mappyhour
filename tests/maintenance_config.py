@@ -51,11 +51,7 @@ RETROARCH_DOCKERFILE = "tools/retroarch-check.Dockerfile"
 PACKAGE_SCRIPT = "tools/package-linux.sh"
 
 PACKAGE_TAG = "jammy"
-PACKAGE_DIGEST = \
-    "b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"
 RETROARCH_TAG = "resolute"
-RETROARCH_DIGEST = \
-    "a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
 
 # The one expression the package script uses: an optional codename tag between
 # the image name and the digest, with the digest as the captured value.
@@ -140,13 +136,19 @@ def check_dependabot(text):
             TOKEN + " the %s pull-request limit is not five" % name
 
 
-def check_dockerfile(text, tag, digest):
-    """The file has one base line: the codename tag and the pinned digest."""
+def check_dockerfile(text, tag):
+    """The file has one base line: the codename tag and a pinned digest.
+
+    The digest value is deliberately not pinned: Dependabot refreshes it, and a
+    test that hard-codes it would fail every dependency PR. The tag is pinned so
+    a digest refresh cannot jump the base release.
+    """
     found = [DOCKER_BASE.match(line) for line in text.splitlines()]
     found = [match.groups() for match in found if match]
     assert len(found) == 1, TOKEN + " expected one tagged base line"
-    assert found[0] == (tag, digest), \
-        TOKEN + " the base is not %s@sha256:%s" % (tag, digest)
+    assert found[0][0] == tag, \
+        TOKEN + " the base tag is not %s" % tag
+    # DOCKER_BASE already requires a 64-lowercase-hex digest in the match.
 
 
 def run_sed(expression, line):
@@ -237,9 +239,9 @@ def main():
     # The unchanged control passes first.
     check_dependabot(dependabot)
     cases += 1
-    check_dockerfile(package_dockerfile, PACKAGE_TAG, PACKAGE_DIGEST)
+    check_dockerfile(package_dockerfile, PACKAGE_TAG)
     cases += 1
-    check_dockerfile(retroarch_dockerfile, RETROARCH_TAG, RETROARCH_DIGEST)
+    check_dockerfile(retroarch_dockerfile, RETROARCH_TAG)
     cases += 1
     check_sed(package_script)
     cases += 1
@@ -276,16 +278,24 @@ def main():
     cases += 1
 
     # A base line with no tag.
-    refused(lambda text: check_dockerfile(text, PACKAGE_TAG, PACKAGE_DIGEST),
+    refused(lambda text: check_dockerfile(text, PACKAGE_TAG),
             package_dockerfile.replace("FROM ubuntu:jammy@", "FROM ubuntu@"),
             "tag")
     cases += 1
 
     # A base line tagged with the comparable 22.04 version.
-    refused(lambda text: check_dockerfile(text, PACKAGE_TAG, PACKAGE_DIGEST),
+    refused(lambda text: check_dockerfile(text, PACKAGE_TAG),
             package_dockerfile.replace("FROM ubuntu:jammy@",
                                        "FROM ubuntu:22.04@"),
             "comparable tag")
+    cases += 1
+
+    # A digest that is not 64 lowercase hex.
+    refused(lambda text: check_dockerfile(text, PACKAGE_TAG),
+            package_dockerfile.replace(
+                "sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb",
+                "sha256:B000E69A50FF940390233025E7A337FB8469B509E2334FA4D018AC30F3E18CDB"),
+            "digest")
     cases += 1
 
     # A sed that only matches the untagged form: the tagged line is empty.
