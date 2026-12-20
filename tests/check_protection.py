@@ -427,6 +427,20 @@ def check_main_ruleset():
     assert checks[0]["context"] == gate_job(), checks
 
 
+def check_tags_ruleset():
+    """The committed tags ruleset pins every security-relevant field."""
+    tags = committed("tags")
+    assert tags["name"] == "tags"
+    assert tags["target"] == "tag"
+    assert tags["enforcement"] == "active", tags
+    assert tags["bypass_actors"] == [], tags
+    assert tags["conditions"]["ref_name"]["include"] == ["refs/tags/v*"]
+    assert tags["conditions"]["ref_name"]["exclude"] == [], tags
+    rules = {rule["type"]: rule.get("parameters", {})
+             for rule in tags["rules"]}
+    assert set(rules) == {"update", "deletion", "non_fast_forward"}, rules
+
+
 def check_docs():
     """The policy and recipe carry the fixed words and no token or home path."""
     with open(os.path.join(ROOT, "docs", "maintainer-workflow.md"),
@@ -657,9 +671,10 @@ def main():
 
         # A weakened committed main ruleset is refused in every mode, and
         # --apply deletes no legacy protection.
-        def weakened(name, mutate):
+        def weakened(name, mutate, ruleset="main"):
             root = stand.copy(name)
-            path = os.path.join(root, ".github", "rulesets", "main.json")
+            path = os.path.join(root, ".github", "rulesets",
+                                ruleset + ".json")
             with open(path, encoding="utf-8") as stream:
                 value = json.load(stream)
             mutate(value)
@@ -698,6 +713,34 @@ def main():
                              ("weaken-exclude", exclude_main),
                              ("weaken-approve", approve)):
             root = weakened(name, mutate)
+            stand.expect(2, "ERROR reason=committed", {},
+                         ["--offline", "--root", root])
+            log = stand.expect(2, "ERROR reason=committed",
+                               state(legacy="present"),
+                               ["--apply", "--root", root])
+            assert not os.path.exists(log), log
+
+        # A weakened committed tags ruleset is refused too, so a bypass actor
+        # or an exclude that neutralizes release-tag immutability cannot ship.
+        def tag_disable(value):
+            value["enforcement"] = "disabled"
+
+        def tag_drop_update(value):
+            value["rules"] = [rule for rule in value["rules"]
+                              if rule["type"] != "update"]
+
+        def tag_bypass(value):
+            value["bypass_actors"] = [{"actor_id": 1, "actor_type": "User",
+                                       "bypass_mode": "always"}]
+
+        def tag_exclude(value):
+            value["conditions"]["ref_name"]["exclude"] = ["refs/tags/v*"]
+
+        for name, mutate in (("weaken-tag-disabled", tag_disable),
+                             ("weaken-tag-update", tag_drop_update),
+                             ("weaken-tag-bypass", tag_bypass),
+                             ("weaken-tag-exclude", tag_exclude)):
+            root = weakened(name, mutate, "tags")
             stand.expect(2, "ERROR reason=committed", {},
                          ["--offline", "--root", root])
             log = stand.expect(2, "ERROR reason=committed",
@@ -846,6 +889,7 @@ def main():
         check_docs()
         check_contracts()
         check_main_ruleset()
+        check_tags_ruleset()
         print("protection ok cases=%d" % stand.cases)
 
 
