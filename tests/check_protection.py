@@ -408,6 +408,7 @@ def check_main_ruleset():
     assert main["enforcement"] == "active", main
     assert main["bypass_actors"] == [], main
     assert main["conditions"]["ref_name"]["include"] == ["refs/heads/main"]
+    assert main["conditions"]["ref_name"]["exclude"] == [], main
     rules = {rule["type"]: rule.get("parameters", {})
              for rule in main["rules"]}
     assert set(rules) == {
@@ -675,6 +676,11 @@ def main():
         def retarget(value):
             value["conditions"]["ref_name"]["include"] = ["refs/heads/other"]
 
+        def exclude_main(value):
+            # GitHub applies exclude over include, so this leaves main
+            # unprotected even though include still names it.
+            value["conditions"]["ref_name"]["exclude"] = ["refs/heads/main"]
+
         def approve(value):
             for rule in value["rules"]:
                 if rule["type"] == "pull_request":
@@ -684,6 +690,7 @@ def main():
                              ("weaken-delete", drop_delete),
                              ("weaken-bypass", add_bypass),
                              ("weaken-retarget", retarget),
+                             ("weaken-exclude", exclude_main),
                              ("weaken-approve", approve)):
             root = weakened(name, mutate)
             stand.expect(2, "ERROR reason=committed", {},
