@@ -26,4 +26,8 @@ jobs:
             printf '%s\n' 'protection-drift: SKIPPED reason=no-token'
             exit 0
           fi
-          python3 -I tools/check-protection.py --check
+          if ! python3 -I tools/check-protection.py --check; then
+            # The live values the token sees, so a drift line can be diagnosed.
+            gh api "repos/$GITHUB_REPOSITORY" --jq '{default_branch,allow_merge_commit,allow_squash_merge,allow_rebase_merge,delete_branch_on_merge,allow_update_branch,allow_auto_merge}' >&2 || true
+            exit 1
+          fi
