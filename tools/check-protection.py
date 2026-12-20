@@ -67,6 +67,9 @@ MAIN_RULES = frozenset((
     "required_linear_history", "required_status_checks",
 ))
 
+# The rules a committed ruleset must carry to keep release tags immutable.
+TAG_RULES = frozenset(("update", "deletion", "non_fast_forward"))
+
 
 class Stop(Exception):
     """The check cannot run; the argument is one of the reasons above."""
@@ -421,6 +424,26 @@ def require_main_protection(root, committed):
     raise Stop(COMMITTED)
 
 
+def require_tag_protection(committed):
+    """Refuse unless a committed active ruleset keeps refs/tags/v* immutable.
+
+    The release-tag ruleset is what keeps a published tag immutable, so every
+    mode proves the committed set carries it before applying or probing.
+    """
+    for ruleset in committed:
+        if (ruleset.get("target") != "tag"
+                or ruleset.get("enforcement") != "active"
+                or ruleset.get("bypass_actors") != []):
+            continue
+        ref_name = ruleset["conditions"]["ref_name"]
+        if "refs/tags/v*" not in ref_name["include"] or ref_name["exclude"]:
+            continue
+        rules = {rule["type"] for rule in ruleset["rules"]}
+        if TAG_RULES <= rules:
+            return
+    raise Stop(COMMITTED)
+
+
 def check_live(committed, config):
     """Compare every committed ruleset and setting with the live state."""
     by_name = listing()
@@ -716,6 +739,7 @@ def check(arguments):
     if field is not None:
         return 1, "FAIL reason=%s field=%s" % (DRIFT, field)
     require_main_protection(root, committed)
+    require_tag_protection(committed)
     if parsed.offline:
         return 0, "PASS rulesets=%d settings=%d" % (
             len(committed), len(SETTINGS_KEYS))
