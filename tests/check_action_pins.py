@@ -2,9 +2,11 @@
 """usage: check_action_pins.py
 
 Plants workflow trees against tools/check-action-pins.py: the unchanged control
-passes first, then each planted shape is refused or accepted with its exact
-line. It shows these planted cases are classified, not that every encoding of
-an action reference would be.
+passes first, then every unpinned shape, an ignored comment, an ignored
+run-block line, the allowed docker digest, local and reusable forms, and the
+missing or empty workflow directory are each classified with their exact line.
+It shows these planted cases are classified, not that every encoding of an
+action reference would be.
 """
 
 import os
@@ -16,10 +18,30 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "check-action-pins.py")
 PREFIX = "action-pins: "
 
+# Two full 40 lowercase hex commit SHAs.
+SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+OTHER = "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+# The 64 lowercase hex of a sha256 digest.
+DIGEST = "a" * 64
+
 
 def environment():
     """The environment the verifier runs in."""
     return dict(os.environ)
+
+
+def workflow(*steps):
+    """A workflow whose given lines are step items."""
+    return ("name: test\n"
+            "jobs:\n"
+            "  build:\n"
+            "    steps:\n"
+            + "".join("      " + step + "\n" for step in steps))
+
+
+def reusable(value):
+    """A workflow whose job calls a reusable workflow."""
+    return "name: test\njobs:\n  call:\n    uses: %s\n" % value
 
 
 class Stand:
@@ -67,27 +89,104 @@ def main():
         # The unchanged control passes first: one SHA pin and one local call.
         stand.expect(
             0, "PASS workflows=1 uses=2 pinned=1 local=1",
-            {"ci.yml": (
-                "name: ci\n"
-                "jobs:\n"
-                "  build:\n"
-                "    steps:\n"
-                "      - uses: actions/checkout@"
-                "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
-                "      - uses: ./.github/workflows/package.yml\n")})
+            {"ci.yml": workflow(
+                "- uses: actions/checkout@%s # v7.0.1" % SHA,
+                "- uses: ./.github/workflows/package.yml")})
 
         # A trailing comment and a quoted pin are still pinned.
         stand.expect(
             0, "PASS workflows=1 uses=2 pinned=2 local=0",
-            {"ci.yml": (
-                "name: ci\n"
+            {"ci.yml": workflow(
+                "- uses: actions/checkout@%s # v1" % SHA,
+                '- uses: "actions/upload-artifact@%s"' % OTHER)})
+
+        # A tag ref is not a pin.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=tag.yml "
+               "uses=actions/checkout@v4.2.2",
+            {"tag.yml": workflow("- uses: actions/checkout@v4.2.2")})
+
+        # A branch ref is not a pin.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=branch.yml "
+               "uses=actions/checkout@main",
+            {"branch.yml": workflow("- uses: actions/checkout@main")})
+
+        # A 12-hex short SHA is not a pin.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=short.yml "
+               "uses=actions/checkout@3d3c42e5aac5",
+            {"short.yml": workflow(
+                "- uses: actions/checkout@3d3c42e5aac5")})
+
+        # An uppercase 40-hex SHA is not a pin.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=upper.yml "
+               "uses=actions/checkout@3D3C42E5AAC5BA805825DA76410C181273BA90B1",
+            {"upper.yml": workflow(
+                "- uses: actions/checkout@%s" % SHA.upper())})
+
+        # A 39-hex value is not a pin.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=short39.yml "
+               "uses=actions/checkout@%s" % SHA[:39],
+            {"short39.yml": workflow(
+                "- uses: actions/checkout@%s" % SHA[:39])})
+
+        # A quoted tag ref is not a pin.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=quoted.yml "
+               "uses=actions/checkout@v4",
+            {"quoted.yml": workflow('- uses: "actions/checkout@v4"')})
+
+        # A docker reference without a digest is not a pin.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=docker.yml "
+               "uses=docker://alpine:3.20",
+            {"docker.yml": workflow("- uses: docker://alpine:3.20")})
+
+        # A docker reference with a 64-hex sha256 digest is pinned.
+        stand.expect(
+            0, "PASS workflows=1 uses=1 pinned=1 local=0",
+            {"docker.yml": workflow(
+                "- uses: docker://alpine@sha256:%s" % DIGEST)})
+
+        # A commented-out uses: line is ignored.
+        stand.expect(
+            0, "PASS workflows=1 uses=1 pinned=1 local=0",
+            {"comment.yml": workflow(
+                "# - uses: actions/checkout@v4",
+                "- uses: actions/checkout@%s" % SHA)})
+
+        # A uses: line at ten or more leading spaces inside a run block is
+        # ignored; only the real step is counted.
+        stand.expect(
+            0, "PASS workflows=1 uses=1 pinned=1 local=0",
+            {"run.yml": (
+                "name: test\n"
                 "jobs:\n"
                 "  build:\n"
                 "    steps:\n"
-                "      - uses: actions/checkout@"
-                "3d3c42e5aac5ba805825da76410c181273ba90b1 # v1\n"
-                "      - uses: \"actions/upload-artifact@"
-                "cf430e030ddbb5b0abf93d22962f4752f3646cd9\"\n")})
+                "      - run: |\n"
+                "          uses: actions/checkout@v4\n"
+                "      - uses: actions/checkout@%s\n" % SHA)})
+
+        # A missing workflows directory cannot be scanned.
+        stand.expect(2, "ERROR reason=workflows", None)
+
+        # An empty workflows directory cannot be scanned.
+        stand.expect(2, "ERROR reason=workflows", {})
+
+        # A job-level local reusable workflow is allowed.
+        stand.expect(
+            0, "PASS workflows=1 uses=1 pinned=0 local=1",
+            {"call.yml": reusable("./.github/workflows/package.yml")})
+
+        # A job-level reusable workflow at a full SHA is pinned.
+        stand.expect(
+            0, "PASS workflows=1 uses=1 pinned=1 local=0",
+            {"call.yml": reusable(
+                "szTheory/mappyhour/.github/workflows/package.yml@%s" % SHA)})
 
         print("action pins ok cases=%d" % stand.cases)
 
