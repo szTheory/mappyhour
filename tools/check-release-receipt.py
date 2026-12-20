@@ -43,8 +43,9 @@ SMOKE_STAGES = ("download", "digest", "attestation", "launch")
 # Private paths and identities the receipt must not name.
 FORBIDDEN = ("/Users/", "/home/", ".local", "owner", "gho_", "Bearer ")
 
-HEX40 = re.compile(r"^[0-9a-f]{40}$")
-SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
+# Matched with fullmatch: `$` alone would accept a trailing newline.
+HEX40 = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
 
 # The exact key set at every level.
 TOP_KEYS = {"schema_version", "scope", "release", "source", "gate", "attest",
@@ -179,7 +180,7 @@ def check(arguments):
             return 1, "FAIL reason=" + VALUE
     revision = release["tag_revision"]
     if revision is not None and not (isinstance(revision, str)
-                                     and HEX40.match(revision)):
+                                     and HEX40.fullmatch(revision)):
         return 1, "FAIL reason=" + VALUE
     for key in ("run_id", "run_attempt"):
         value = release[key]
@@ -192,7 +193,7 @@ def check(arguments):
         return 1, "FAIL reason=" + VALUE
     digest = source["digest"]
     if digest is not None and not (isinstance(digest, str)
-                                   and HEX40.match(digest)):
+                                   and HEX40.fullmatch(digest)):
         return 1, "FAIL reason=" + VALUE
     if not result_ok(source["result"]):
         return 1, "FAIL reason=" + VALUE
@@ -210,7 +211,7 @@ def check(arguments):
         return 1, "FAIL reason=" + VALUE
     subject = attest["subject_digest"]
     if subject is not None and not (isinstance(subject, str)
-                                    and SHA256.match(subject)):
+                                    and SHA256.fullmatch(subject)):
         return 1, "FAIL reason=" + VALUE
 
     # The verification block.
