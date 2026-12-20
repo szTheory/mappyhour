@@ -400,6 +400,27 @@ def check_contracts():
         assert route in routes, route
 
 
+def check_main_ruleset():
+    """The committed main ruleset pins every security-relevant field."""
+    main = committed("main")
+    assert main["name"] == "main"
+    assert main["target"] == "branch"
+    assert main["enforcement"] == "active", main
+    assert main["bypass_actors"] == [], main
+    assert main["conditions"]["ref_name"]["include"] == ["refs/heads/main"]
+    rules = {rule["type"]: rule.get("parameters", {})
+             for rule in main["rules"]}
+    assert set(rules) == {
+        "deletion", "non_fast_forward", "required_linear_history",
+        "pull_request", "required_status_checks"}, rules
+    pull = rules["pull_request"]
+    assert pull["required_approving_review_count"] == 0, pull
+    assert pull["require_code_owner_review"] is False, pull
+    assert pull["require_last_push_approval"] is False, pull
+    checks = rules["required_status_checks"]["required_status_checks"]
+    assert checks[0]["context"] == gate_job(), checks
+
+
 def check_docs():
     """The policy and recipe carry the fixed words and no token or home path."""
     with open(os.path.join(ROOT, "docs", "maintainer-workflow.md"),
@@ -525,6 +546,17 @@ def main():
             1,
             "FAIL reason=drift field=ruleset.main."
             "required_status_checks.required_status_checks",
+            state(main=broken))
+
+        # The approval count changed.
+        broken = live("main", 42)
+        for rule in broken["rules"]:
+            if rule["type"] == "pull_request":
+                rule["parameters"]["required_approving_review_count"] = 1
+        stand.expect(
+            1,
+            "FAIL reason=drift field=ruleset.main.pull_request."
+            "required_approving_review_count",
             state(main=broken))
 
         # Enforcement disabled.
@@ -755,6 +787,7 @@ def main():
 
         check_docs()
         check_contracts()
+        check_main_ruleset()
         print("protection ok cases=%d" % stand.cases)
 
 
