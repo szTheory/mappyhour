@@ -242,6 +242,25 @@ def main():
         stand.expect(1, "FAIL reason=value",
                      [receipt_file(stand, "subject.json", bad_subject)])
 
+        # A digest with a trailing newline is not the exact shape.
+        newline_revision = copy.deepcopy(valid_receipt())
+        newline_revision["release"]["tag_revision"] = TAG_REVISION + "\n"
+        stand.expect(1, "FAIL reason=value",
+                     [receipt_file(stand, "revision-newline.json",
+                                   newline_revision)])
+
+        newline_digest = copy.deepcopy(valid_receipt())
+        newline_digest["source"]["digest"] = SOURCE_DIGEST + "\n"
+        stand.expect(1, "FAIL reason=value",
+                     [receipt_file(stand, "digest-newline.json",
+                                   newline_digest)])
+
+        newline_subject = copy.deepcopy(valid_receipt())
+        newline_subject["attest"]["subject_digest"] = SUBJECT_DIGEST + "\n"
+        stand.expect(1, "FAIL reason=value",
+                     [receipt_file(stand, "subject-newline.json",
+                                   newline_subject)])
+
         # A private token and a leading slash are private failures.
         private_token = copy.deepcopy(valid_receipt())
         private_token["release"]["tag"] = "v0.4.0-preview owner"
