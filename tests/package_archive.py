@@ -18,8 +18,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 SCANNER = os.path.join(ROOT, "tools", "check-package.py")
 PREFIX = "package-check: "
-TOP = "mappyhour-0.3.0-preview-linux-x86_64"
-VERSION = "0.3.0-preview"
+TOP = "mappyhour-0.4.0-preview-linux-x86_64"
+VERSION = "0.4.0-preview"
 INFO = TOP + "/info/mappyhour_libretro.info"
 MODULE = TOP + "/cores/mappyhour_libretro.so"
 MEMBERS = (INFO, MODULE)

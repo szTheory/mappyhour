@@ -44,6 +44,7 @@ REQUIRED = (
 # words every note must carry.
 VERSION_WORDS = {
     "0.3.0-preview": ("0.3.0-preview",),
+    "0.4.0-preview": ("0.4.0-preview",),
 }
 
 # Private paths and identities the notes must not name.
