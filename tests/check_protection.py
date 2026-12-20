@@ -209,7 +209,8 @@ elif tail == "git/refs/tags/v0.0.0-probe":
     ref = "refs/tags/v0.0.0-probe"
     if method == "PATCH":
         if fixture.get("refuse_move", True):
-            fail(422, "Repository rule violations found")
+            fail(fixture.get("move_status", 422),
+                 "Repository rule violations found")
         value = parsed if isinstance(parsed, dict) else {}
         state["refs"][ref] = value.get("sha")
         save()
@@ -217,7 +218,8 @@ elif tail == "git/refs/tags/v0.0.0-probe":
                                    "type": "commit"}})
     elif method == "DELETE":
         if state.get("enforcing", True) and ref in state["refs"]:
-            fail(422, "Repository rule violations found")
+            fail(fixture.get("delete_status", 422),
+                 "Repository rule violations found")
         state["refs"].pop(ref, None)
         save()
         ok({})
@@ -312,7 +314,8 @@ def summary(ruleset):
 def state(main=MISSING, tags=MISSING, legacy="absent", single_status=200,
           extra=None, repo_value=None, immutable=MISSING, refs=None,
           main_sha="1" * 40, parent_sha="2" * 40, refuse_move=True,
-          refuse_delete=True, immutable_put=204, fail_restore=False):
+          refuse_delete=True, immutable_put=204, fail_restore=False,
+          move_status=422, delete_status=422):
     """The live fixture for the rulesets, settings and refs."""
     main = live("main", 42) if main is MISSING else main
     tags = live("tags", 43) if tags is MISSING else tags
@@ -339,6 +342,8 @@ def state(main=MISSING, tags=MISSING, legacy="absent", single_status=200,
         "parent_sha": parent_sha,
         "refuse_move": refuse_move,
         "refuse_delete": refuse_delete,
+        "move_status": move_status,
+        "delete_status": delete_status,
         "immutable_put": immutable_put,
         "fail_restore": fail_restore,
     }
@@ -804,6 +809,13 @@ def main():
                  if item["method"] == "PUT"
                  and route(item["path"]) == "rulesets/43"]
         assert modes[-2:] == ["disabled", "active"], modes
+
+        # Only 409/422 is a ruleset refusal; any other status is an API error.
+        for status in (500, 403):
+            stand.expect(2, "ERROR reason=api",
+                         state(move_status=status), ["--probe"])
+            stand.expect(2, "ERROR reason=api",
+                         state(delete_status=status), ["--probe"])
 
         # A tag ruleset body that lost its rules is refused, not used for the
         # teardown (a degenerate keyed body is not a complete body).
