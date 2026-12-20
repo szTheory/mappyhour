@@ -53,6 +53,12 @@ ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-receipt.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_receipt.py
 python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/release-receipt.py
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-release-receipt.py
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/release_receipt.py
+python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-protection.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_protection.py
@@ -309,6 +315,7 @@ python3 -I tests/package_instructions.py \
 python3 -I tests/release_notes.py
 python3 -I tests/package_archive.py
 python3 -I tests/check_receipt.py
+python3 -I tests/release_receipt.py
 python3 -I tests/package_gate.py
 python3 -I tests/check_protection.py
 stage private-tools
