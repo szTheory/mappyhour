@@ -30,6 +30,7 @@ JSON = "json"
 NOT_ADMIN = "not-admin"
 COMMITTED = "committed"
 BYPASS_UNVERIFIED = "bypass-unverified"
+SETTINGS_UNVERIFIED = "settings-unverified"
 PROBE_EXISTS = "probe-exists"
 PROBE_RESTORE = "probe-restore"
 INTERNAL = "internal"
@@ -475,6 +476,10 @@ def check_live(committed, config):
     status, repo = api("repos/{owner}/{repo}")
     if not isinstance(repo, dict):
         raise Stop(API)
+    if any(key in repo and repo[key] is None for key in SETTINGS_KEYS):
+        # A null is not drift: the token cannot see the field. Fail closed with
+        # a named reason so a missing permission is never read as a pass.
+        raise Stop(SETTINGS_UNVERIFIED)
     for key in SETTINGS_KEYS:
         if repo.get(key) != config["settings"][key]:
             return 1, "FAIL reason=%s field=settings.%s" % (DRIFT, key)

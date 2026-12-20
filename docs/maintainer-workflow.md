@@ -155,7 +155,7 @@ the committed files, with no network call.
 | `FAIL reason=drift field=` | the live state differs from the committed state at the named field | 1 |
 | `FAIL reason=owner-step field=immutable-releases` | the API refused the immutable-release write; complete the owner step below | 1 |
 | `FAIL reason=probe-not-refused` | the host allowed the forced tag move or the delete | 1 |
-| `ERROR reason=` | `usage`, `gh`, `api`, `json`, `not-admin`, `committed`, `bypass-unverified`, `probe-exists`, `probe-restore` or `internal`: the check could not run to a verdict | 2 |
+| `ERROR reason=` | `usage`, `gh`, `api`, `json`, `not-admin`, `committed`, `bypass-unverified`, `settings-unverified`, `probe-exists`, `probe-restore` or `internal`: the check could not run to a verdict | 2 |
 
 `--apply` and `--probe` are single-operator commands: run `one operator at a
 time`, never concurrently. `--check` is read-only. Phase 13 adds

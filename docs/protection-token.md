@@ -69,6 +69,7 @@ and passes; a fork or a checkout without the secret is never blocked.
 | Line | Meaning | Fix |
 |------|---------|-----|
 | `protection-drift: SKIPPED reason=no-token` | the secret is absent | store it as above |
+| `protection-check: ERROR reason=settings-unverified` | the token cannot read the merge settings (they come back `null`) | grant **Administration: Read-only**; the rulesets may read anyway because the repository is public |
 | `protection-check: ERROR reason=bypass-unverified` | the token cannot read `bypass_actors` | confirm Administration is Read-only on this repository |
 | `protection-check: ERROR reason=gh` or `reason=api` | the token is expired, revoked or scoped to another repository | issue a new token and replace the secret |
 | `protection-check: FAIL reason=drift field=…` | the live repository really drifted | run `python3 -I tools/check-protection.py --apply` from a clean checkout, then re-check |
