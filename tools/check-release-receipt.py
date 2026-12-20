@@ -140,7 +140,9 @@ def check(arguments):
         return 1, "FAIL reason=" + PRIVATE
     if set(receipt) != TOP_KEYS:
         return 1, "FAIL reason=" + WORDS
-    if receipt["schema_version"] != SCHEMA_VERSION:
+    # A bool or float compares equal to 1, so the type is checked too.
+    if type(receipt["schema_version"]) is not int \
+            or receipt["schema_version"] != SCHEMA_VERSION:
         return 1, "FAIL reason=" + SCHEMA
     if receipt["scope"] not in SCOPES:
         return 1, "FAIL reason=" + VALUE
