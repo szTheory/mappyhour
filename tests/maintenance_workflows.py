@@ -200,7 +200,7 @@ def check_drift(text):
     assert text.count(SECRET) == 1, TOKEN + " the secret appears more than once"
     assert text.count(SKIP) == 1, TOKEN + " the fixed skip line is missing"
     assert GUARD in text, TOKEN + " the token guard is missing"
-    assert "python3 -I tools/check-protection.py --check" in plain, \
+    assert "python3 -I tools/check-protection.py --check" in text, \
         TOKEN + " the read-only check is missing"
     assert "--apply" not in text and "--probe" not in text, \
         TOKEN + " a write command runs on a schedule"
@@ -270,9 +270,9 @@ def main():
     # A write command runs beside the read-only check on the schedule.
     refused(check_drift,
             drift.replace(
-                "          python3 -I tools/check-protection.py --check\n",
-                "          python3 -I tools/check-protection.py --check\n"
-                "          python3 -I tools/check-protection.py --apply\n"),
+                "          if ! python3 -I tools/check-protection.py --check; then\n",
+                "          python3 -I tools/check-protection.py --apply\n"
+                "          if ! python3 -I tools/check-protection.py --check; then\n"),
             "write command")
     cases += 1
 
