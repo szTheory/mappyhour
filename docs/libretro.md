@@ -427,7 +427,8 @@ the release receipt is the machine record.
   (`libretro ok inputs=25 keypad=12 keyboard=24 lifecycle=checked random=256`)
 
 The local pinned-container build from the tagged revision matched the Release
-workflow's artifact byte for byte (archive `78c75dc7`, module `5d09d93c`).
+workflow's artifact byte for byte (archive `78c75dc7`, module `5d09d93c`). The
+release record `docs/releases/0.4.0-preview.md` repeats this comparison.
 
 #### Provenance and proof
 

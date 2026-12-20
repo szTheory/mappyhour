@@ -47,6 +47,18 @@ VERSION_WORDS = {
     "0.4.0-preview": ("0.4.0-preview",),
 }
 
+# The download/verify recipe and the two-build record the newest note must carry.
+# A later release note repeats them; the older notes predate the recipe.
+RECIPE = (
+    "gh release download",
+    "sha256sum -c",
+    "gh attestation verify",
+    "gh release verify",
+    "gh release verify-asset",
+    "isImmutable",
+)
+TWO_BUILD = ("byte for byte",)
+
 # Private paths and identities the notes must not name. The same six tokens the
 # release receipt checker refuses.
 FORBIDDEN = ("/Users/", "/home/", ".local", "owner", "gho_", "Bearer ")
@@ -79,20 +91,32 @@ def once(pattern, text, name):
     return found[0]
 
 
-def check(path):
-    """The notes at path match their record and name no private material."""
-    match = VERSION.match(os.path.basename(path))
-    assert match, "release notes: unexpected file name"
-    version = match.group(1)
-    with open(path, encoding="utf-8") as stream:
-        text = stream.read()
+def version_tuple(version):
+    """The numeric version of a preview name, for ordering the notes."""
+    return tuple(int(part) for part in version.split("-", 1)[0].split("."))
+
+
+def check_text(version, text, newest):
+    """The notes text matches its record and names no private material."""
     digest = once(DIGEST, text, "digest")
     module = once(MODULE, text, "module")
     revision = once(REVISION, text, "revision")
     for word in REQUIRED + VERSION_WORDS.get(version, ()):
         assert word in text, "release notes: the notes do not say %r" % word
+    if newest:
+        for word in RECIPE + TWO_BUILD:
+            assert word in text, \
+                "release notes: the newest notes do not say %r" % word
     for token in FORBIDDEN:
         assert token not in text, "release notes: the notes name a private token"
+    return digest, module, revision
+
+
+def check(version, path, newest):
+    """The notes at path match their record and name no private material."""
+    with open(path, encoding="utf-8") as stream:
+        text = stream.read()
+    digest, module, revision = check_text(version, text, newest)
     info = subprocess.run(
         ["git", "show", "%s:src/mappyhour_libretro.info" % revision],
         cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout.decode("utf-8")
@@ -122,10 +146,13 @@ def main():
                    for name in os.listdir(RELEASES)
                    if VERSION.match(name))
     assert files, "release notes: no release notes"
-    for path in files:
-        check(path)
+    entries = [(VERSION.match(os.path.basename(path)).group(1), path)
+               for path in files]
+    newest = max(entries, key=lambda item: version_tuple(item[0]))[0]
+    for version, path in entries:
+        check(version, path, version == newest)
     check_readme()
-    print("release notes ok files=%d" % len(files))
+    print("release notes ok files=%d planted=0" % len(entries))
 
 
 if __name__ == "__main__":
