@@ -469,13 +469,31 @@ def apply(root, config, committed):
 
 
 def full_ruleset(value):
-    """True when a body carries every field a replacing PUT must carry."""
+    """True when a body carries every field a replacing PUT must carry.
+
+    A body that keeps the keys but has lost their contents (empty rules, no
+    ref_name) would reset the rules on PUT, so only a body that still carries
+    the known-good content is complete.
+    """
     if not isinstance(value, dict):
         return False
-    if not isinstance(value.get("rules"), list):
+    rules = value.get("rules")
+    if not isinstance(rules, list) or not rules:
         return False
-    if not isinstance(value.get("conditions"), dict):
+    if not all(isinstance(rule, dict) and isinstance(rule.get("type"), str)
+               for rule in rules):
         return False
+    conditions = value.get("conditions")
+    if not isinstance(conditions, dict):
+        return False
+    ref_name = conditions.get("ref_name")
+    if not isinstance(ref_name, dict):
+        return False
+    for key in ("include", "exclude"):
+        values = ref_name.get(key)
+        if not isinstance(values, list) or not all(
+                isinstance(item, str) for item in values):
+            return False
     if not isinstance(value.get("bypass_actors"), list):
         return False
     return True
@@ -539,17 +557,14 @@ def recover(ident, live):
 
 
 def restore(ident, live):
-    """Always disable, remove the probe tag, and restore active enforcement."""
+    """Always disable, remove the probe tag, and restore active enforcement.
+
+    The replacing PUT always carries the known-good live body captured by
+    tag_ruleset(); a freshly GETted body could have lost its contents and
+    would reset the rules on PUT.
+    """
     failed = False
-    try:
-        status, current = api("repos/{owner}/{repo}/rulesets/%d" % ident)
-        # A partial GET body would replace the rules with defaults on PUT, so
-        # only a complete body is used; otherwise the known-good live body is.
-        body = current if full_ruleset(current) else live
-    except Stop:
-        body = live
-        failed = True
-    payload = ruleset_body(body)
+    payload = ruleset_body(live)
     try:
         api("repos/{owner}/{repo}/rulesets/%d" % ident, method="PUT",
             body=json.dumps(dict(payload, enforcement="disabled")).encode(

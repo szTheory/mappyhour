@@ -789,11 +789,10 @@ def main():
                   and route(item["path"]) == "rulesets/43"]
         assert [body["enforcement"] for body in bodies] == [
             "disabled", "active"], bodies
-        for body in bodies:
-            assert body["conditions"]["ref_name"]["include"] == [
-                "refs/tags/v*"], body
-            assert {rule["type"] for rule in body["rules"]} == {
-                "update", "deletion", "non_fast_forward"}, body
+        known_good = committed("tags")
+        for body, enforcement in zip(bodies, ("disabled", "active")):
+            # The teardown PUTs the known-good live body, never a partial one.
+            assert body == dict(known_good, enforcement=enforcement), body
         with open(stand.last_state, encoding="utf-8") as stream:
             assert PROBE_REF not in json.load(stream)["refs"]
 
@@ -805,6 +804,17 @@ def main():
                  if item["method"] == "PUT"
                  and route(item["path"]) == "rulesets/43"]
         assert modes[-2:] == ["disabled", "active"], modes
+
+        # A tag ruleset body that lost its rules is refused, not used for the
+        # teardown (a degenerate keyed body is not a complete body).
+        broken = live("tags", 43)
+        broken["rules"] = []
+        stand.expect(2, "ERROR reason=api", state(tags=broken), ["--probe"])
+
+        # A tag ruleset body without conditions.ref_name is refused too.
+        broken = live("tags", 43)
+        broken["conditions"] = {}
+        stand.expect(2, "ERROR reason=api", state(tags=broken), ["--probe"])
 
         # A failed restoration is an error, not a pass.
         stand.expect(2, "ERROR reason=probe-restore",
