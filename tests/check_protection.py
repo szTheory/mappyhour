@@ -581,6 +581,35 @@ def main():
         stand.expect(1, "FAIL reason=drift field=ruleset.main",
                      state(single_status=404))
 
+        # A list item without source_type is not silently accepted.
+        fixture = state()
+        fixture["list"][0].pop("source_type")
+        stand.expect(1, "FAIL reason=drift field=ruleset.main", fixture)
+
+        # A single-ruleset body without rules is drift, not a pass.
+        broken = live("main", 42)
+        del broken["rules"]
+        stand.expect(1, "FAIL reason=drift field=ruleset.main.rule",
+                     state(main=broken))
+
+        # A single-ruleset body without conditions is drift.
+        broken = live("main", 42)
+        del broken["conditions"]
+        stand.expect(1, "FAIL reason=drift field=ruleset.main.conditions",
+                     state(main=broken))
+
+        # Without bypass_actors and an unverified bypass state, refuse.
+        broken = live("main", 42)
+        del broken["bypass_actors"]
+        broken["current_user_can_bypass"] = "always"
+        stand.expect(2, "ERROR reason=bypass-unverified", state(main=broken))
+
+        # A GET /repos missing a pinned key is drift.
+        repo_value = repo()
+        del repo_value["default_branch"]
+        stand.expect(1, "FAIL reason=drift field=settings.default_branch",
+                     state(repo_value=repo_value))
+
         # Malformed committed JSON.
         root = stand.copy("malformed")
         with open(os.path.join(root, ".github", "rulesets", "main.json"),
