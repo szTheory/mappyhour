@@ -20,6 +20,10 @@ on:
       - tools/release-receipt.py
       - tools/check-release-receipt.py
       - tests/release_receipt.py
+      - tools/check-protection.py
+      - .github/rulesets/main.json
+      - .github/rulesets/tags.json
+      - .github/repository-settings.json
 
 permissions:
   contents: read
@@ -64,6 +68,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: tools/check.sh
+
+  # Shift-left protection: a release is refused if the live rulesets or
+  # settings drifted from the committed JSON. Without the owner's PAT the job
+  # prints one fixed skip line and passes, so a fork or an unconfigured
+  # checkout is not blocked.
+  protection:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ secrets.PROTECTION_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            printf '%s\n' 'protection-drift: SKIPPED reason=no-token'
+            exit 0
+          fi
+          python3 -I tools/check-protection.py --check
 
   platforms:
     needs: resolve
@@ -128,7 +153,7 @@ jobs:
   # A skipped job would otherwise skip the draft without failing the run.
   release-gate:
     if: always()
-    needs: [resolve, linux, platforms, package, canary]
+    needs: [resolve, protection, linux, platforms, package, canary]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

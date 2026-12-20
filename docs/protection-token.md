@@ -1,0 +1,92 @@
+# The protection drift token
+
+The scheduled protection drift check (`protection-drift.yml`) and the release
+preflight both call `tools/check-protection.py --check`. That command reads the
+live rulesets and repository settings, which needs repository administration
+read. The Actions `GITHUB_TOKEN` cannot hold that permission, so the check
+authenticates with a fine-grained personal access token stored as the
+`PROTECTION_TOKEN` repository secret.
+
+Everything except creating the token is automated. The token is the one step a
+maintainer must do in their own account, because GitHub only issues it to an
+authenticated person.
+
+## What the token is allowed to do
+
+| Setting | Value |
+|---------|-------|
+| Resource owner | the account that owns the repository |
+| Repository access | only `mappyhour` |
+| Administration | Read-only |
+| Metadata | Read-only (mandatory for every fine-grained token) |
+| Expiration | 90 days is a reasonable default |
+
+Nothing else. The check only reads rulesets, repository settings and the
+immutable-releases flag; it never writes.
+
+## Create it
+
+1. Open <https://github.com/settings/personal-access-tokens/new>.
+2. Name it `mappyhour protection drift` and set an expiration.
+3. Under **Repository access**, choose **Only select repositories** and pick
+   `mappyhour`.
+4. Under **Permissions → Repository permissions**, set
+   **Administration** to **Read-only**. Leave **Metadata** at **Read-only**.
+5. Generate the token and copy it. GitHub shows it once.
+
+## Store it
+
+Either path works; the command is the faster one.
+
+```
+gh secret set PROTECTION_TOKEN --repo szTheory/mappyhour
+```
+
+Paste the token when prompted. In the browser: **Settings → Secrets and
+variables → Actions → New repository secret**, name `PROTECTION_TOKEN`, paste
+the value.
+
+## Prove it
+
+Dispatch the drift workflow once and read its single line:
+
+```
+gh workflow run protection-drift.yml --repo szTheory/mappyhour --ref main
+gh run watch --repo szTheory/mappyhour
+```
+
+A working token prints:
+
+```
+protection-check: PASS rulesets=2 settings=7 immutable=enabled legacy=absent
+```
+
+Without the secret the same job prints `protection-drift: SKIPPED reason=no-token`
+and passes; a fork or a checkout without the secret is never blocked.
+
+## When it fails
+
+| Line | Meaning | Fix |
+|------|---------|-----|
+| `protection-drift: SKIPPED reason=no-token` | the secret is absent | store it as above |
+| `protection-check: ERROR reason=bypass-unverified` | the token cannot read `bypass_actors` | confirm Administration is Read-only on this repository |
+| `protection-check: ERROR reason=gh` or `reason=api` | the token is expired, revoked or scoped to another repository | issue a new token and replace the secret |
+| `protection-check: FAIL reason=drift field=…` | the live repository really drifted | run `python3 -I tools/check-protection.py --apply` from a clean checkout, then re-check |
+
+The drift job fails loudly on an invalid token rather than skipping, so an
+expired token is visible on the next weekly run instead of silently disabling
+the check.
+
+## Rotation
+
+The token expires. When it does, the weekly run fails with `ERROR reason=gh`.
+Create a replacement, set the secret again, and re-dispatch the workflow. The
+committed rulesets and settings are the source of truth; nothing else changes.
+
+## Where the check runs
+
+- `protection-drift.yml` — weekly and on dispatch, the scheduled proof.
+- `release.yml` — before a draft is created, so a release cannot be cut on a
+  drifted repository.
+- Locally — `python3 -I tools/check-protection.py --check` with the owner's
+  `gh` login; `--apply` writes the committed state to the live repository.
