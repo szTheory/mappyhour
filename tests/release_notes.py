@@ -67,7 +67,7 @@ QUALIFIED = {
     "0.4.0-preview": (
         "66176d3ef0522520e86abef8c4fe0e893ffa398128ab7ffd533ce3d933e333d2",
         "5d09d93c877ea17655374f920dafe1addb0da1f597650f112101d1503aa60ac7",
-        "6b08e0d5ccb0974300abe596f2100d7e6632cf2e",
+        "ba16d85d3374042a787988aacb920d988f27d4a0",
     ),
 }
 
