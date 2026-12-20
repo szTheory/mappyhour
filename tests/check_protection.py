@@ -124,10 +124,10 @@ elif tail.startswith("rulesets/"):
     if method == "GET":
         if fixture.get("single_status") == 404:
             fail(404)
-        if ident in fixture.get("rulesets", {}):
-            ok(fixture["rulesets"][ident])
-        elif ident in state["rulesets"]:
+        if ident in state["rulesets"]:
             ok(state["rulesets"][ident])
+        elif ident in fixture.get("rulesets", {}):
+            ok(fixture["rulesets"][ident])
         else:
             fail(404)
     elif method == "PUT":
@@ -140,8 +140,8 @@ elif tail.startswith("rulesets/"):
             state["enforcing"] = False
         elif value.get("enforcement") == "active":
             state["enforcing"] = True
-        if ident in state["rulesets"]:
-            state["rulesets"][ident] = full(value, int(ident))
+        # Persist every PUT body so the post-write read-back exercises it.
+        state["rulesets"][ident] = full(value, int(ident))
         save()
         ok(value)
     else:
@@ -779,6 +779,10 @@ def main():
                       if item["method"] == "PUT") == [
             "rulesets/42", "rulesets/43"], writes
         assert not [item for item in writes if item["method"] == "POST"], writes
+        puts = {route(item["path"]): json.loads(item["body"])
+                for item in writes if item["method"] == "PUT"}
+        assert puts["rulesets/42"] == committed("main"), puts["rulesets/42"]
+        assert puts["rulesets/43"] == committed("tags"), puts["rulesets/43"]
 
         # Immutable releases disabled live: one PUT enables them.
         log = stand.expect(
