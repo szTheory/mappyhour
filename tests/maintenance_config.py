@@ -2,10 +2,12 @@
 """usage: maintenance_config.py
 
 Checks the committed Dependabot configuration, both Docker base lines and the
-package script's base extraction. The Dockerfiles name a codename tag before the
-digest, so Dependabot refreshes the digest on the same release line, and the sed
-accepts both the tagged and the historical untagged form. It shows the committed
-shape is what is intended, not that Dependabot has run.
+package script's base extraction. It also checks that every Ubuntu runner is
+pinned to ubuntu-24.04 and that the four refreshed Node-24 action pins appear
+exactly and no Node-20 pin remains. The Dockerfiles name a codename tag before
+the digest, so Dependabot refreshes the digest on the same release line, and the
+sed accepts both the tagged and the historical untagged form. It shows the
+committed shape is what is intended, not that Dependabot has run.
 """
 
 import os
@@ -24,6 +26,25 @@ LIMIT_LINE = re.compile(r'^\s+open-pull-requests-limit:\s*(\d+)\s*$')
 DAYS = re.compile(r'^\s+default-days:\s*(\d+)\s*$')
 APPLIES = re.compile(r'^\s+applies-to:\s*"?([a-z-]+)"?\s*$')
 PATTERNS = re.compile(r'^\s+patterns:\s*\["([^"]*)"\]\s*$')
+RUNNER = re.compile(r'^\s*runs-on:\s*(\S+)\s*$')
+
+WORKFLOWS_DIR = ".github/workflows"
+
+# The four refreshed Node-24 actions and the exact number of times each full-SHA
+# pin appears across every workflow.
+CHECKOUT = "3d3c42e5aac5ba805825da76410c181273ba90b1"  # v7.0.1
+UPLOAD = "cf430e030ddbb5b0abf93d22962f4752f3646cd9"  # v7.0.2
+DOWNLOAD = "9000827ccba6bdab643e8b6fd33ac0654aef8333"  # v8.0.2
+CACHE = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"  # v6.1.0
+NEW_PINS = {CHECKOUT: 11, UPLOAD: 6, DOWNLOAD: 2, CACHE: 1}
+
+# The Node-20 pins these replace. None may remain.
+OLD_PINS = (
+    "11bd71901bbe5b1630ceea73d27597364c9af683",  # checkout v4.2.2
+    "ea165f8d65b6e75b540449e92b4886f43607fa02",  # upload-artifact v4.6.2
+    "d3f86a106a0bac45b974a628896c90dbdf5c8093",  # download-artifact v4.3.0
+    "0400d5f644dc74513175e3cd8d07132dd4860809",  # cache v4.2.4
+)
 
 PACKAGE_DOCKERFILE = "tools/package-linux.Dockerfile"
 RETROARCH_DOCKERFILE = "tools/retroarch-check.Dockerfile"
@@ -148,6 +169,49 @@ def check_sed(script):
             TOKEN + " the sed did not extract the digest"
 
 
+def workflow_texts():
+    """Every workflow's name and text, sorted."""
+    directory = os.path.join(ROOT, WORKFLOWS_DIR)
+    try:
+        names = sorted(name for name in os.listdir(directory)
+                       if name.endswith((".yml", ".yaml")))
+    except OSError:
+        raise AssertionError(TOKEN + " cannot read " + WORKFLOWS_DIR)
+    assert names, TOKEN + " no workflows in " + WORKFLOWS_DIR
+    return [(name, read(WORKFLOWS_DIR + "/" + name)) for name in names]
+
+
+def check_runners(texts):
+    """Every Ubuntu runner is pinned; macOS and Windows keep their labels."""
+    for name, text in texts:
+        for line in text.splitlines():
+            match = RUNNER.match(line)
+            if not match:
+                continue
+            label = match.group(1)
+            if label.startswith("ubuntu"):
+                assert label == "ubuntu-24.04", \
+                    TOKEN + " %s runs on %s" % (name, label)
+            elif label in ("macos-latest", "windows-latest"):
+                continue
+            else:
+                raise AssertionError(
+                    TOKEN + " %s has an unknown runner %s" % (name, label))
+
+
+def check_pins(texts):
+    """The four refreshed pins appear exactly; no Node-20 pin remains."""
+    combined = "\n".join(text for _, text in texts)
+    for pin, expected in NEW_PINS.items():
+        found = combined.count(pin)
+        assert found == expected, \
+            TOKEN + " expected %d of %s, found %d" % (
+                expected, pin[:7], found)
+    for pin in OLD_PINS:
+        assert pin not in combined, \
+            TOKEN + " an old Node-20 pin remains: " + pin[:7]
+
+
 # The historical expression: it matches only a bare digest, so a tagged base
 # yields nothing. Planted to prove the optional-tag expression is required.
 OLD_SED_EXPRESSION = r's/^FROM ubuntu@\(sha256:[0-9a-f]\{64\}\)$/\1/p'
@@ -178,6 +242,12 @@ def main():
     check_dockerfile(retroarch_dockerfile, RETROARCH_TAG, RETROARCH_DIGEST)
     cases += 1
     check_sed(package_script)
+    cases += 1
+
+    workflows = workflow_texts()
+    check_runners(workflows)
+    cases += 1
+    check_pins(workflows)
     cases += 1
 
     # The cooldown block removed.
