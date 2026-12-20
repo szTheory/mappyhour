@@ -14,11 +14,11 @@ permissions:
 
 jobs:
   package:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Measured 3m55s on 2026-12-18; the bound is about four times that.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
@@ -27,7 +27,7 @@ jobs:
       # The check images install from Ubuntu's servers. Keeping them lets a run
       # pass while those are down; the scripts rebuild if a Dockerfile changed.
       - id: images
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ci-images
           key: images-${{ hashFiles('tools/*.Dockerfile') }}
@@ -43,12 +43,12 @@ jobs:
           docker save $(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^mappyhour-') |
             gzip >ci-images/images.tar.gz
       - if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: retroarch-captures
           path: dist/retroarch-check/
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
           path: dist/mappyhour-*-linux-x86_64.tar.gz*
