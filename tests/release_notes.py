@@ -47,8 +47,9 @@ VERSION_WORDS = {
     "0.4.0-preview": ("0.4.0-preview",),
 }
 
-# Private paths and identities the notes must not name.
-FORBIDDEN = ("/Users/", "/home/", ".local", "owner")
+# Private paths and identities the notes must not name. The same six tokens the
+# release receipt checker refuses.
+FORBIDDEN = ("/Users/", "/home/", ".local", "owner", "gho_", "Bearer ")
 
 # The qualified 0.2 artifact: the private qualification record and the archive
 # entry in docs/libretro.md. The triple is (archive, module, revision).
@@ -62,6 +63,11 @@ QUALIFIED = {
         "017026dddc5b1f334b3fcde9ca8c3b92e1f9baffc428739e66fbe20bb6114c64",
         "d30ed219bc70d54f7877642eb6f6b04f733c34a1de1d5ecf1847be921f4a0847",
         "32301cab796c909e3fda89fdb498ce85357008a3",
+    ),
+    "0.4.0-preview": (
+        "66176d3ef0522520e86abef8c4fe0e893ffa398128ab7ffd533ce3d933e333d2",
+        "5d09d93c877ea17655374f920dafe1addb0da1f597650f112101d1503aa60ac7",
+        "6b08e0d5ccb0974300abe596f2100d7e6632cf2e",
     ),
 }
 
