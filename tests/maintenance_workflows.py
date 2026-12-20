@@ -165,7 +165,11 @@ def check_drift(text):
     top = lines[:lines.index("jobs:")]
     permissions = [line.strip() for line in top
                    if indent(line) == 0 and line.strip().startswith("permissions:")]
-    assert permissions == ["permissions: contents: read"], \
+    assert permissions == ["permissions:"], \
+        TOKEN + " the top-level permissions are not a block"
+    granted = nested(top, "permissions:", 0)
+    assert granted is not None, TOKEN + " the permissions block is missing"
+    assert [line.strip() for line in granted if line.strip()] == ["contents: read"], \
         TOKEN + " the workflow permissions are not contents: read"
     assert plain.count("runs-on: ubuntu-24.04") == 1, \
         TOKEN + " the runner is not exactly ubuntu-24.04"
@@ -270,6 +274,13 @@ def main():
                 "          python3 -I tools/check-protection.py --check\n"
                 "          python3 -I tools/check-protection.py --apply\n"),
             "write command")
+    cases += 1
+
+    # The inline permissions form is invalid YAML and is refused.
+    refused(check_drift,
+            drift.replace("permissions:\n  contents: read\n",
+                          "permissions: contents: read\n"),
+            "inline permissions")
     cases += 1
 
     # A floating runner label replaces the pinned one.
