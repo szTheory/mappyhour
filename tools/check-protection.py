@@ -626,7 +626,7 @@ def check(arguments):
     parsed = parser.parse_args(arguments)
     if parsed.offline and (parsed.apply or parsed.probe):
         raise Stop(USAGE)
-    root = parsed.root or checkout()
+    root = os.path.abspath(parsed.root) if parsed.root else checkout()
     committed = rulesets(root)
     config = settings(root)
     field = contracts(root, committed)
@@ -636,6 +636,9 @@ def check(arguments):
     if parsed.offline:
         return 0, "PASS rulesets=%d settings=%d" % (
             len(committed), len(SETTINGS_KEYS))
+    # gh resolves {owner}/{repo} from the working directory, so live calls run
+    # from the checkout whose committed files were read.
+    os.chdir(root)
     if parsed.apply:
         return apply(root, config, committed)
     if parsed.probe:
