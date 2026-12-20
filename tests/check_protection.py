@@ -441,25 +441,52 @@ def check_tags_ruleset():
     assert set(rules) == {"update", "deletion", "non_fast_forward"}, rules
 
 
+# The maintainer workflow must keep the policy words, the shipped maintenance
+# automation and the download/verify recipe.
+DOC_WORDS = (
+    "required_approving_review_count", "require_code_owner_review",
+    "require_last_push_approval", "bypass",
+    "check-protection.py --apply", "check-protection.py --probe",
+    "check-protection.py --check", "immutable", "Phase 13",
+    "one operator",
+    "protection-drift.yml", "PROTECTION_TOKEN",
+    "protection-drift: SKIPPED reason=no-token",
+    "ubuntu-24.04", "check-action-pins.py", "Dependabot", "Scorecard",
+    "gh release download", "sha256sum -c", "gh attestation verify",
+    "gh release verify", "gh release verify-asset", "isImmutable",
+)
+DOC_FORBIDDEN = ("/Users/", "/home/", "gho_", "Bearer ")
+
+
+def check_docs_text(text):
+    """The maintainer workflow carries the fixed words and no private token."""
+    for word in DOC_WORDS:
+        assert word in text, word
+    for token in DOC_FORBIDDEN:
+        assert token not in text, token
+
+
 def check_docs():
     """The policy and recipe carry the fixed words and no token or home path."""
     with open(os.path.join(ROOT, "docs", "maintainer-workflow.md"),
               encoding="utf-8") as stream:
         text = stream.read()
-    for word in ("required_approving_review_count", "require_code_owner_review",
-                 "require_last_push_approval", "bypass",
-                 "check-protection.py --apply", "check-protection.py --probe",
-                 "check-protection.py --check", "immutable", "Phase 13",
-                 "one operator"):
-        assert word in text, word
-    for token in ("/Users/", "/home/", "gho_", "Bearer "):
-        assert token not in text, token
+    check_docs_text(text)
     with open(os.path.join(ROOT, ".github", "CODEOWNERS"),
               encoding="utf-8") as stream:
         routes = {line.strip() for line in stream}
     for route in ("/.github/ @szTheory", "/tools/ @szTheory",
                   "/tests/ @szTheory"):
         assert route in routes, route
+
+
+def check_libretro_link():
+    """The libretro record names the release record that repeats the match."""
+    with open(os.path.join(ROOT, "docs", "libretro.md"),
+              encoding="utf-8") as stream:
+        text = stream.read()
+    assert "docs/releases/0.4.0-preview.md" in text, \
+        "docs/libretro.md does not name the release record"
 
 
 class Stand:
@@ -891,6 +918,7 @@ def main():
             ("POST", "git/refs")], writes
 
         check_docs()
+        check_libretro_link()
         check_contracts()
         check_main_ruleset()
         check_tags_ruleset()

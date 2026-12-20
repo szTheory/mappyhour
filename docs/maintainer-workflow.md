@@ -74,6 +74,31 @@ publishes.
 The `0.3.0-preview` record is `docs/releases/0.3.0-preview.md`; publishing it is
 a separate decision.
 
+## Download and verify a release
+
+A published release is verified from the download alone, with no checkout. Run
+these from an empty directory; the receipt step uses the
+`release-receipt-publish` artifact from the post-publish run.
+
+    gh release download v0.4.0-preview --repo szTheory/mappyhour \
+      --pattern 'mappyhour-0.4.0-preview-linux-x86_64.tar.gz*'
+    sha256sum -c mappyhour-0.4.0-preview-linux-x86_64.tar.gz.sha256
+    gh attestation verify mappyhour-0.4.0-preview-linux-x86_64.tar.gz \
+      --repo szTheory/mappyhour \
+      --signer-workflow szTheory/mappyhour/.github/workflows/release.yml \
+      --deny-self-hosted-runners
+    gh release verify v0.4.0-preview --repo szTheory/mappyhour
+    gh release verify-asset v0.4.0-preview \
+      mappyhour-0.4.0-preview-linux-x86_64.tar.gz --repo szTheory/mappyhour
+    gh release view v0.4.0-preview --repo szTheory/mappyhour \
+      --json isImmutable --jq .isImmutable
+    python3 -I tools/check-release-receipt.py --expect-verdict pass release-receipt.json
+
+The digest must match the shipped `.sha256`, the attestation must name the
+release workflow, `--deny-self-hosted-runners` must hold, the release must
+report `isImmutable` true, and the receipt validator must print PASS. Any
+failure means do not install the archive.
+
 ## Release receipt
 
 Each release run writes a schema-versioned `release-receipt.json` and uploads it
@@ -133,9 +158,12 @@ the committed files, with no network call.
 | `ERROR reason=` | `usage`, `gh`, `api`, `json`, `not-admin`, `committed`, `bypass-unverified`, `probe-exists`, `probe-restore` or `internal`: the check could not run to a verdict | 2 |
 
 `--apply` and `--probe` are single-operator commands: run `one operator at a
-time`, never concurrently. `--check` is read-only. The unattended scheduled or
-CI drift run waits for Phase 13's administration-read credential, because the
-Actions `GITHUB_TOKEN` has no administration scope.
+time`, never concurrently. `--check` is read-only. Phase 13 adds
+`.github/workflows/protection-drift.yml`, which runs
+`python3 -I tools/check-protection.py --check` weekly and on dispatch with the
+repository secret `PROTECTION_TOKEN`. When the secret is absent the job prints
+exactly `protection-drift: SKIPPED reason=no-token` and exits 0; a present but
+invalid token fails the job.
 
 If `--apply` reports `FAIL reason=owner-step field=immutable-releases`, enable
 release immutability in the repository UI under Settings, Releases, or run
@@ -143,6 +171,25 @@ release immutability in the repository UI under Settings, Releases, or run
 `python3 -I tools/check-protection.py --check`. The first release that proves
 `immutable: true` is Phase 12's; an existing release predates the setting and
 is not that proof.
+
+## Maintenance automation
+
+Phase 13 keeps the delivery path current without manual vigilance:
+
+- Dependabot (`.github/dependabot.yml`) updates the `github-actions` and
+  `docker` ecosystems weekly, grouped per ecosystem, with
+  `cooldown: default-days: 3` so a fresh release is not adopted the same day.
+  The Docker bases carry a codename tag before the digest, so an update
+  refreshes the digest without moving the base to another release line.
+- `tools/check-action-pins.py` fails any `uses:` that is not a full 40-hex
+  commit SHA; a `./` local reference and a digest-pinned `docker://` reference
+  are allowed. It runs in the gate's `contracts` stage, so a tag or branch
+  reference cannot merge.
+- OpenSSF Scorecard (`.github/workflows/scorecard.yml`) runs weekly and on
+  dispatch with least privilege and uploads its SARIF result to code scanning.
+- Every Ubuntu job runs on `ubuntu-24.04`. The actions are pinned to the
+  Node-24 releases: `actions/checkout` v7.0.1, `actions/upload-artifact`
+  v7.0.2, `actions/download-artifact` v8.0.2 and `actions/cache` v6.1.0.
 
 ## Before pushing or building a release candidate
 
