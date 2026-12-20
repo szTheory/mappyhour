@@ -1,0 +1,28 @@
+name: Protection drift
+
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions: contents: read
+
+jobs:
+  drift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The committed JSON is only meaningful from the default branch.
+    if: ${{ github.event.repository.default_branch == github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Drift check
+        env:
+          GH_TOKEN: ${{ secrets.PROTECTION_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            printf '%s\n' 'protection-drift: SKIPPED reason=no-token'
+            exit 0
+          fi
+          python3 -I tools/check-protection.py --check

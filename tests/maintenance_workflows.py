@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """usage: maintenance_workflows.py
 
-Checks the committed Scorecard workflow: the canonical weekly and dispatch
-triggers, the empty workflow permissions, the three least-privilege job
-permissions, the four pinned actions, the publish shape and the guarded
-uploads. It shows the committed shape is what is intended, not that GitHub has
-run it.
+Checks the committed Scorecard and protection-drift workflows: the canonical
+weekly and dispatch triggers, the least-privilege permissions, the pinned
+actions, the Scorecard publish shape and the guarded uploads, and the drift
+job's step-scoped token, fixed skip line and read-only check. It plants a
+defect for each of those properties. It shows the committed shape is what is
+intended, not that GitHub has run either workflow.
 """
 
 import os
@@ -16,6 +17,7 @@ LIMIT = 64 * 1024
 TOKEN = "maintenance workflows:"
 
 SCORECARD = ".github/workflows/scorecard.yml"
+DRIFT = ".github/workflows/protection-drift.yml"
 
 # The four actions the Scorecard publish accepts, each at a full commit SHA.
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -28,6 +30,11 @@ ACTIONS = (CHECKOUT, SCORECARD_ACTION, UPLOAD, SARIF)
 
 DEFAULT_BRANCH = \
     "if: ${{ github.event.repository.default_branch == github.ref_name }}"
+
+# The one fixed line a missing token prints, and the shell guard around it.
+SKIP = "protection-drift: SKIPPED reason=no-token"
+GUARD = 'if [ -z "${GH_TOKEN:-}" ]'
+SECRET = "secrets.PROTECTION_TOKEN"
 
 USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)")
 
@@ -144,6 +151,59 @@ def check_scorecard(text):
         TOKEN + " the checkout keeps its credentials"
 
 
+def check_drift(text):
+    """The drift workflow is weekly, read-only and skips cleanly without the PAT."""
+    lines = text.splitlines()
+    plain = stripped(lines)
+    assert plain and plain[0] == "name: Protection drift", \
+        TOKEN + " the name is not Protection drift"
+    assert '    - cron: "23 7 * * 1"' in lines, \
+        TOKEN + " the schedule is not the weekly cron"
+    assert "  workflow_dispatch:" in lines, \
+        TOKEN + " the workflow is not dispatchable"
+    assert "jobs:" in lines, TOKEN + " the workflow has no jobs"
+    top = lines[:lines.index("jobs:")]
+    permissions = [line.strip() for line in top
+                   if indent(line) == 0 and line.strip().startswith("permissions:")]
+    assert permissions == ["permissions: contents: read"], \
+        TOKEN + " the workflow permissions are not contents: read"
+    assert plain.count("runs-on: ubuntu-24.04") == 1, \
+        TOKEN + " the runner is not exactly ubuntu-24.04"
+    assert "runs-on: ubuntu-latest" not in plain, TOKEN + " the runner floats"
+
+    jobs = nested(lines, "jobs:", 0)
+    assert jobs is not None, TOKEN + " the jobs block is missing"
+    job = nested(jobs, "drift:", 2)
+    assert job is not None, TOKEN + " the drift job is missing"
+    job_plain = stripped(job)
+    assert "timeout-minutes: 10" in job_plain, \
+        TOKEN + " the job has no ten-minute bound"
+    assert DEFAULT_BRANCH in job_plain, \
+        TOKEN + " the job does not require the default branch"
+    for line in job:
+        if indent(line) == 4 and line.strip().startswith("env:"):
+            raise AssertionError(TOKEN + " a job-level env exposes the token")
+    for line in lines:
+        if line.strip().startswith("if:") and SECRET in line:
+            raise AssertionError(TOKEN + " a secret is referenced in an if:")
+
+    found = [index for index, line in enumerate(job) if line.strip() == "env:"]
+    assert len(found) == 1, TOKEN + " expected one step-scoped env"
+    assert indent(job[found[0]]) > 4, TOKEN + " the token env is not step-scoped"
+    following = stripped(job[found[0] + 1:found[0] + 2])
+    assert following == ["GH_TOKEN: ${{ secrets.PROTECTION_TOKEN }}"], \
+        TOKEN + " the step env does not carry GH_TOKEN from the secret"
+    assert text.count(SECRET) == 1, TOKEN + " the secret appears more than once"
+    assert text.count(SKIP) == 1, TOKEN + " the fixed skip line is missing"
+    assert GUARD in text, TOKEN + " the token guard is missing"
+    assert "python3 -I tools/check-protection.py --check" in plain, \
+        TOKEN + " the read-only check is missing"
+    assert "--apply" not in text and "--probe" not in text, \
+        TOKEN + " a write command runs on a schedule"
+    assert "persist-credentials: false" in job_plain, \
+        TOKEN + " the checkout keeps its credentials"
+
+
 def refused(function, argument, label):
     """The function raises a named AssertionError for the planted defect."""
     try:
@@ -157,9 +217,65 @@ def refused(function, argument, label):
 def main():
     cases = 0
     scorecard = read(SCORECARD)
+    drift = read(DRIFT)
 
-    # The unchanged control passes first.
+    # The unchanged controls pass first.
     check_scorecard(scorecard)
+    cases += 1
+    check_drift(drift)
+    cases += 1
+
+    # The publish is removed: the result would never reach the OpenSSF API.
+    refused(check_scorecard,
+            scorecard.replace("          publish_results: true\n", ""),
+            "publish")
+    cases += 1
+
+    # id-token: write is moved into the workflow permissions, which the publish
+    # rejects.
+    refused(check_scorecard,
+            scorecard.replace("permissions: {}\n",
+                              "permissions:\n  id-token: write\n"),
+            "workflow permission")
+    cases += 1
+
+    # A top-level env is forbidden by the publish restrictions.
+    refused(check_scorecard,
+            scorecard.replace("\njobs:\n",
+                              "\nenv:\n  SCORECARD_TEST: 1\n\njobs:\n"),
+            "top-level env")
+    cases += 1
+
+    # The skip guard is removed: a missing token would fall through to the
+    # live check instead of skipping with the fixed line.
+    refused(check_drift,
+            drift.replace("            printf '%s\\n' "
+                          "'protection-drift: SKIPPED reason=no-token'\n", ""),
+            "skip guard")
+    cases += 1
+
+    # The secret is added to a step if:, which the expression context forbids.
+    refused(check_drift,
+            drift.replace(
+                "      - name: Drift check\n",
+                "      - name: Drift check\n"
+                "        if: ${{ secrets.PROTECTION_TOKEN != '' }}\n"),
+            "secret in if")
+    cases += 1
+
+    # A write command runs beside the read-only check on the schedule.
+    refused(check_drift,
+            drift.replace(
+                "          python3 -I tools/check-protection.py --check\n",
+                "          python3 -I tools/check-protection.py --check\n"
+                "          python3 -I tools/check-protection.py --apply\n"),
+            "write command")
+    cases += 1
+
+    # A floating runner label replaces the pinned one.
+    refused(check_drift,
+            drift.replace("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest"),
+            "floating runner")
     cases += 1
 
     print("maintenance workflows ok cases=%d" % cases)
