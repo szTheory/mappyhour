@@ -468,6 +468,19 @@ def apply(root, config, committed):
         len(committed), len(SETTINGS_KEYS), legacy)
 
 
+def full_ruleset(value):
+    """True when a body carries every field a replacing PUT must carry."""
+    if not isinstance(value, dict):
+        return False
+    if not isinstance(value.get("rules"), list):
+        return False
+    if not isinstance(value.get("conditions"), dict):
+        return False
+    if not isinstance(value.get("bypass_actors"), list):
+        return False
+    return True
+
+
 def ruleset_body(live):
     """The live ruleset without the fields the server assigns.
 
@@ -484,7 +497,7 @@ def tag_ruleset():
     if not isinstance(ident, int):
         raise Stop(API)
     status, live = api("repos/{owner}/{repo}/rulesets/%d" % ident)
-    if not isinstance(live, dict) or live.get("enforcement") != "active":
+    if not full_ruleset(live) or live.get("enforcement") != "active":
         raise Stop(API)
     return ident, live
 
@@ -530,7 +543,9 @@ def restore(ident, live):
     failed = False
     try:
         status, current = api("repos/{owner}/{repo}/rulesets/%d" % ident)
-        body = current if isinstance(current, dict) else live
+        # A partial GET body would replace the rules with defaults on PUT, so
+        # only a complete body is used; otherwise the known-good live body is.
+        body = current if full_ruleset(current) else live
     except Stop:
         body = live
         failed = True
