@@ -918,6 +918,26 @@ def main():
             ("POST", "git/refs")], writes
 
         check_docs()
+        # Plant defects in the maintainer workflow text; each must be refused.
+        with open(os.path.join(ROOT, "docs", "maintainer-workflow.md"),
+                  encoding="utf-8") as stream:
+            docs_text = stream.read()
+
+        def refuses(mutate):
+            mutated = mutate(docs_text)
+            assert mutated != docs_text, \
+                "the planted doc defect did not change the text"
+            try:
+                check_docs_text(mutated)
+            except AssertionError:
+                stand.cases += 1
+                return
+            raise AssertionError("the planted doc defect passed")
+
+        for word in ("Phase 13", "PROTECTION_TOKEN", "ubuntu-24.04",
+                     "check-action-pins.py", "Dependabot"):
+            refuses(lambda value, word=word: value.replace(word, ""))
+        refuses(lambda value: value + "\n/Users/x\n")
         check_libretro_link()
         check_contracts()
         check_main_ruleset()

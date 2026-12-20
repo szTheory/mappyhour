@@ -127,6 +127,38 @@ def check(version, path, newest):
             "release notes: the recorded artifact is not the qualified one"
 
 
+def planted(version, path):
+    """Every planted defect in the newest notes is refused, and counted."""
+    with open(path, encoding="utf-8") as stream:
+        text = stream.read()
+
+    def refused(mutate, why):
+        mutated = mutate(text)
+        assert mutated != text, \
+            "release notes: the planted defect did not change the notes"
+        try:
+            check_text(version, mutated, True)
+        except AssertionError:
+            return 1
+        raise AssertionError(
+            "release notes: the planted defect passed: %s" % why)
+
+    count = 0
+    count += refused(lambda value: value.replace("gh release download", ""),
+                     "a missing recipe word")
+    count += refused(lambda value: value.replace("byte for byte", ""),
+                     "a missing two-build word")
+    count += refused(lambda value: value + "\ndigest: " + "a" * 64 + "\n",
+                     "a second digest line")
+    count += refused(lambda value: value + "\nSee the owner notes.\n",
+                     "a private token")
+    count += refused(lambda value: value.replace(version, ""),
+                     "a missing version word")
+    count += refused(lambda value: value.replace("isImmutable", "isMutable"),
+                     "a changed immutable word")
+    return count
+
+
 def check_readme():
     """The README's current-version sentence names the declared version."""
     with open(README, encoding="utf-8") as stream:
@@ -152,7 +184,10 @@ def main():
     for version, path in entries:
         check(version, path, version == newest)
     check_readme()
-    print("release notes ok files=%d planted=0" % len(entries))
+    newest_entry = next(item for item in entries if item[0] == newest)
+    planted_count = planted(*newest_entry)
+    print("release notes ok files=%d planted=%d"
+          % (len(entries), planted_count))
 
 
 if __name__ == "__main__":
