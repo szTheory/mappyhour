@@ -84,6 +84,10 @@ jobs:
       - env:
           GH_TOKEN: ${{ secrets.PROTECTION_TOKEN }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            printf '%s\n' 'protection-drift: SKIPPED reason=not-a-release'
+            exit 0
+          fi
           if [ -z "${GH_TOKEN:-}" ]; then
             printf '%s\n' 'protection-drift: SKIPPED reason=no-token'
             exit 0
