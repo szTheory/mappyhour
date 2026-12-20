@@ -39,6 +39,9 @@ OWNER_STEP = "owner-step"
 # Bounds on the committed files and the API responses.
 LIMIT = 64 * 1024
 
+# A stalled gh call is killed and reported as an API error.
+TIMEOUT = 60
+
 # The seven repository settings the committed wrapper pins.
 SETTINGS_KEYS = (
     "default_branch", "allow_merge_commit", "allow_squash_merge",
@@ -171,26 +174,19 @@ def settings(root):
 
 
 def gh(*arguments, body=None):
-    """The exit status and bounded stdout of one gh call."""
+    """The exit status and bounded stdout of one bounded gh call."""
     command = ["gh", *arguments]
     try:
-        if body is None:
-            child = subprocess.Popen(command, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL)
-            try:
-                out = child.stdout.read(LIMIT + 1)
-            finally:
-                child.stdout.close()
-            if len(out) > LIMIT:
-                child.kill()
-                child.wait()
-                raise Stop(API)
-            return child.wait(), out
-        child = subprocess.Popen(command, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL)
-        out, _ = child.communicate(body)
+        child = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL if body is None else subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            out, _ = child.communicate(body, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+            raise Stop(API)
     except OSError:
         raise Stop(GH)
     if len(out) > LIMIT:
