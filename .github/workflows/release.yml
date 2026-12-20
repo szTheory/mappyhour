@@ -241,14 +241,23 @@ jobs:
             printf '%s\n' 'the planted archive still matched the recorded digest' >&2
             exit 1
           fi
-          if gh attestation verify altered.tar.gz \
+          # The control must fail for the attestation's absence, not for an
+          # operational error (auth, rate limit, network, wrong gh version).
+          if err=$(gh attestation verify altered.tar.gz \
               --repo "$REPO" \
               --signer-workflow "$REPO/.github/workflows/release.yml" \
               --source-digest "$GITHUB_SHA" \
-              --deny-self-hosted-runners >/dev/null 2>&1; then
+              --deny-self-hosted-runners 2>&1); then
             printf '%s\n' 'the altered archive verified' >&2
             exit 1
           fi
+          case $err in
+            *"HTTP 404"*|*"Not Found"*|*"no attestations"*) ;;
+            *)
+              printf '%s\n' 'the altered copy failed for an unrelated reason' >&2
+              exit 1
+              ;;
+          esac
           echo "VERIFIED=1" >>"$GITHUB_ENV"
       - env:
           GH_TOKEN: ${{ github.token }}
