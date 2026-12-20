@@ -354,7 +354,11 @@ def require_main_protection(root, committed):
                 or ruleset.get("enforcement") != "active"
                 or ruleset.get("bypass_actors") != []):
             continue
-        if "refs/heads/main" not in ruleset["conditions"]["ref_name"]["include"]:
+        # GitHub applies exclude over include, so an exclude that matches main
+        # leaves it unprotected even when include names it. The committed shape
+        # pins exclude to [], so require that.
+        ref_name = ruleset["conditions"]["ref_name"]
+        if "refs/heads/main" not in ref_name["include"] or ref_name["exclude"]:
             continue
         rules = {rule["type"]: rule.get("parameters", {})
                  for rule in ruleset["rules"]}
