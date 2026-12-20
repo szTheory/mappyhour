@@ -202,6 +202,13 @@ def main():
         stand.expect(1, "FAIL reason=schema",
                      [receipt_file(stand, "schema.json", bad_schema)])
 
+        # A boolean or float 1 is not the integer schema version.
+        for name, value in (("schema-true", True), ("schema-float", 1.0)):
+            bad_schema = copy.deepcopy(valid_receipt())
+            bad_schema["schema_version"] = value
+            stand.expect(1, "FAIL reason=schema",
+                         [receipt_file(stand, name + ".json", bad_schema)])
+
         # An unknown scope and a verdict outside pass|fail are value failures.
         bad_scope = copy.deepcopy(valid_receipt())
         bad_scope["scope"] = "other"
