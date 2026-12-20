@@ -226,13 +226,18 @@ def check(arguments):
             or not isinstance(publish["immutable"], bool):
         return 1, "FAIL reason=" + VALUE
 
-    # The smoke block.
+    # The smoke block. A pass needs every stage to pass; a fail needs a result
+    # for every stage, so a null never stands in for evidence.
     if smoke is not None:
-        if not result_ok(smoke["result"]):
+        smoke_result = smoke["result"]
+        if not result_ok(smoke_result):
             return 1, "FAIL reason=" + VALUE
-        for name in SMOKE_STAGES:
-            if not result_ok(smoke["stages"][name]):
+        stages = smoke["stages"]
+        if smoke_result == "pass":
+            if any(stages[name] != "pass" for name in SMOKE_STAGES):
                 return 1, "FAIL reason=" + VALUE
+        elif any(stages[name] not in RESULTS for name in SMOKE_STAGES):
+            return 1, "FAIL reason=" + VALUE
 
     # The verdict and the failure stage must agree.
     verdict = receipt["verdict"]

@@ -165,6 +165,26 @@ def main():
             "download", "digest", "attestation", "launch"}, body["smoke"]
         stand.cases += 1
 
+        # A passing smoke block needs every stage to pass, and a failing one
+        # needs every stage to carry a result, so a null is never evidence.
+        pass_smoke = copy.deepcopy(valid_receipt())
+        pass_smoke["scope"] = "publish"
+        pass_smoke["smoke"] = {"result": "pass", "stages": {
+            "download": "pass", "digest": None, "attestation": "pass",
+            "launch": "pass"}}
+        stand.expect(1, "FAIL reason=value",
+                     [receipt_file(stand, "smoke-null.json", pass_smoke)])
+
+        fail_smoke = copy.deepcopy(valid_receipt())
+        fail_smoke["scope"] = "publish"
+        fail_smoke["verdict"] = "fail"
+        fail_smoke["failure_stage"] = "launch"
+        fail_smoke["smoke"] = {"result": "fail", "stages": {
+            "download": "pass", "digest": "pass", "attestation": "pass",
+            "launch": None}}
+        stand.expect(1, "FAIL reason=value",
+                     [receipt_file(stand, "smoke-fail-null.json", fail_smoke)])
+
         # Unreadable input, a malformed body and no arguments.
         stand.expect(2, "ERROR reason=receipt",
                      [os.path.join(work, "absent.json")])
