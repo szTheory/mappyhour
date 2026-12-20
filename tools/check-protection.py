@@ -476,9 +476,12 @@ def check_live(committed, config):
     status, repo = api("repos/{owner}/{repo}")
     if not isinstance(repo, dict):
         raise Stop(API)
-    if any(key in repo and repo[key] is None for key in SETTINGS_KEYS):
-        # A null is not drift: the token cannot see the field. Fail closed with
-        # a named reason so a missing permission is never read as a pass.
+    # The token may not see the merge settings at all: GitHub omits them from
+    # the repository object without Administration read. A wholly absent group
+    # is a permission gap, never drift; a single missing key still is drift.
+    merge_keys = [key for key in SETTINGS_KEYS if key != "default_branch"]
+    if not any(key in repo for key in merge_keys) or any(
+            key in repo and repo[key] is None for key in merge_keys):
         raise Stop(SETTINGS_UNVERIFIED)
     for key in SETTINGS_KEYS:
         if repo.get(key) != config["settings"][key]:

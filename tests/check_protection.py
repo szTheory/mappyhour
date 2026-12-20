@@ -843,6 +843,12 @@ def main():
         # A token that cannot see the settings is unverified, never drift.
         stand.expect(2, "ERROR reason=settings-unverified",
                      state(repo_value=repo(**{key: None for key in settings})))
+        omitted = repo()
+        for key in settings:
+            if key != "default_branch":
+                del omitted[key]
+        stand.expect(2, "ERROR reason=settings-unverified",
+                     state(repo_value=omitted))
 
         # A 404 from immutable releases means disabled, not an error.
         stand.expect(1, "FAIL reason=drift field=settings.immutable_releases",
