@@ -402,6 +402,48 @@ Still open: gameplay through a published archive, gameplay through the
 stops with real firmware and cartridges, refusals on a default command-line
 launch, ES-DE dispatch and Deck play.
 
+### 0.4.0-preview archive
+
+Dated 2026-12-20. The `0.4.0-preview` archive, built from a clean `main` in
+the pinned container and launched in containers. Published on 2026-12-20 as a
+pre-release at `v0.4.0-preview`, with build provenance and an immutable
+release. The release notes are the record of what was and was not observed;
+the release receipt is the machine record.
+
+#### Artifact
+
+- Tested revision: `ba16d85d3374042a787988aacb920d988f27d4a0`
+- Archive: `mappyhour-0.4.0-preview-linux-x86_64.tar.gz`
+- Archive SHA-256:
+  `78c75dc767965f84f7a8f7c4d885ef9589f7e567e5f14586108d64d8cf862d9f`
+- Module SHA-256:
+  `5d09d93c877ea17655374f920dafe1addb0da1f597650f112101d1503aa60ac7`
+- Build image:
+  `ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb`
+  (22.04)
+- Compiler: `gcc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0`
+- glibc-max, the minimum glibc this module needs: `GLIBC_2.14`
+- Smoke test of the module extracted from the archive: passed
+  (`libretro ok inputs=25 keypad=12 keyboard=24 lifecycle=checked random=256`)
+
+The local pinned-container build from the tagged revision matched the Release
+workflow's artifact byte for byte (archive `78c75dc7`, module `5d09d93c`).
+
+#### Provenance and proof
+
+- Build provenance: `gh attestation verify` passed on the downloaded archive,
+  signed by `szTheory/mappyhour/.github/workflows/release.yml`; an altered copy
+  of the archive failed verification.
+- Release attestation: `gh release verify` and `gh release verify-asset`
+  passed; the release reports `isImmutable: true`.
+- Draft rerun: a second dispatch deleted and recreated the stale draft without
+  touching the tag. A dispatch after publication refused with
+  `a published release for this tag already exists`.
+- Post-publish smoke: the published asset was downloaded, its digest checked,
+  the attestation verified, and the archive launched through the 13 RetroArch
+  cases. The publish receipt reports `verdict=pass`, `publish.observed=true`
+  and `publish.immutable=true`.
+
 ### Rerunning
 
 Both scripts need Docker, and a network for a first image build. They are not
