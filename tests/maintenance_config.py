@@ -292,9 +292,8 @@ def main():
 
     # A digest that is not 64 lowercase hex.
     refused(lambda text: check_dockerfile(text, PACKAGE_TAG),
-            package_dockerfile.replace(
-                "sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb",
-                "sha256:B000E69A50FF940390233025E7A337FB8469B509E2334FA4D018AC30F3E18CDB"),
+            re.sub(r"sha256:[0-9a-f]{64}", "sha256:" + "A" * 64,
+                   package_dockerfile, count=1),
             "digest")
     cases += 1
 
