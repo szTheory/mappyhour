@@ -336,7 +336,7 @@ static void check_description(void)
     struct retro_system_info info = {0};
     core.retro_get_system_info(&info);
     assert(strcmp(info.library_name, "MappyHour") == 0);
-    assert(strcmp(info.library_version, "0.3.0-preview") == 0);
+    assert(strcmp(info.library_version, "0.4.0-preview") == 0);
     assert(strcmp(info.valid_extensions, "mhd|bin|0") == 0);
     assert(!info.need_fullpath && !info.block_extract);
 
