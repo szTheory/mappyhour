@@ -840,6 +840,10 @@ def main():
             stand.expect(1, "FAIL reason=drift field=settings.%s" % key,
                          state(repo_value=repo(**{key: wrong(key)})))
 
+        # A token that cannot see the settings is unverified, never drift.
+        stand.expect(2, "ERROR reason=settings-unverified",
+                     state(repo_value=repo(**{key: None for key in settings})))
+
         # A 404 from immutable releases means disabled, not an error.
         stand.expect(1, "FAIL reason=drift field=settings.immutable_releases",
                      state(immutable=404))
