@@ -16,8 +16,11 @@ exception text. Exit status 0: PASS; 1: FAIL; 2: the check could not run.
 import argparse
 import json
 import os
+import selectors
 import subprocess
 import sys
+import threading
+import time
 
 # Every reason an ERROR line can give.
 USAGE = "usage"
@@ -174,24 +177,69 @@ def settings(root):
 
 
 def gh(*arguments, body=None):
-    """The exit status and bounded stdout of one bounded gh call."""
+    """The exit status and bounded stdout of one bounded gh call.
+
+    stdout is read at most LIMIT + 1 bytes under a wall-clock deadline, so a
+    broken or hostile API/proxy response cannot be buffered whole. The request
+    body, if any, is written from a helper thread so a large body cannot
+    deadlock against the bounded read. A timeout or an over-limit response
+    kills the child and reports an API error.
+    """
     command = ["gh", *arguments]
     try:
         child = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL if body is None else subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        try:
-            out, _ = child.communicate(body, timeout=TIMEOUT)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
-            raise Stop(API)
     except OSError:
         raise Stop(GH)
-    if len(out) > LIMIT:
+    deadline = time.monotonic() + TIMEOUT
+    chunks = []
+    total = 0
+    writer = None
+    if body is not None:
+        def write_body():
+            try:
+                child.stdin.write(body)
+                child.stdin.close()
+            except (OSError, ValueError):
+                pass
+        writer = threading.Thread(target=write_body, daemon=True)
+        writer.start()
+    selector = selectors.DefaultSelector()
+    try:
+        selector.register(child.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Stop(API)
+            if not selector.select(remaining):
+                raise Stop(API)
+            chunk = os.read(child.stdout.fileno(), min(LIMIT + 1 - total, 65536))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > LIMIT:
+                raise Stop(API)
+        child.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except Stop:
+        child.kill()
+        child.wait()
+        raise
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
         raise Stop(API)
-    return child.returncode, out
+    except OSError:
+        child.kill()
+        child.wait()
+        raise Stop(GH)
+    finally:
+        selector.close()
+        if writer is not None:
+            writer.join()
+    return child.returncode, b"".join(chunks)
 
 
 def attempt(path, method="GET", body=None):
