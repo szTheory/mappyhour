@@ -1,0 +1,5 @@
+# Route review of the gate and the release surface. Approval is not required
+# for a solo maintainer; this is for awareness and for future reviewers.
+/.github/ @szTheory
+/tools/ @szTheory
+/tests/ @szTheory

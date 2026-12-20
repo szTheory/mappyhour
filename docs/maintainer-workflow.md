@@ -368,12 +368,14 @@ prerequisite. The `launcher` line carries the ES-DE version and the `frontend`
 line carries the RetroArch version.
 
 The tracked template is `docs/deck-receipt-template.md`. Copy it to
-`.local/owner/deck-receipt.md` and fill one value per fixed word as you
+`.local/receipt/deck-receipt.md` and fill one value per fixed word as you
 observe. The filled copy stays outside the source tree and is never committed.
+It lives outside `.local/owner/`, the private-file scan root, because its
+public labels and digests are not private content.
 
 Check the record on the machine that holds it:
 
-    python3 -I tools/check-receipt.py .local/owner/deck-receipt.md
+    python3 -I tools/check-receipt.py .local/receipt/deck-receipt.md
 
 Add `--archive path/to/mappyhour-0.3.0-preview-linux-x86_64.tar.gz` to derive
 the `.info` member's digest and require it to equal `info_sha256`.
