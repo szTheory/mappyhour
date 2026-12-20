@@ -148,16 +148,84 @@ def check_sed(script):
             TOKEN + " the sed did not extract the digest"
 
 
+# The historical expression: it matches only a bare digest, so a tagged base
+# yields nothing. Planted to prove the optional-tag expression is required.
+OLD_SED_EXPRESSION = r's/^FROM ubuntu@\(sha256:[0-9a-f]\{64\}\)$/\1/p'
+
+
+def refused(function, argument, label):
+    """The function raises a named AssertionError for the planted defect."""
+    try:
+        function(argument)
+    except AssertionError as error:
+        assert TOKEN in str(error), TOKEN + " the %s case lost its token" % label
+        return
+    raise AssertionError(TOKEN + " the planted %s defect was not refused" % label)
+
+
 def main():
     cases = 0
-    check_dependabot(read(".github/dependabot.yml"))
+    dependabot = read(".github/dependabot.yml")
+    package_dockerfile = read(PACKAGE_DOCKERFILE)
+    retroarch_dockerfile = read(RETROARCH_DOCKERFILE)
+    package_script = read(PACKAGE_SCRIPT)
+
+    # The unchanged control passes first.
+    check_dependabot(dependabot)
     cases += 1
-    check_dockerfile(read(PACKAGE_DOCKERFILE), PACKAGE_TAG, PACKAGE_DIGEST)
+    check_dockerfile(package_dockerfile, PACKAGE_TAG, PACKAGE_DIGEST)
     cases += 1
-    check_dockerfile(read(RETROARCH_DOCKERFILE), RETROARCH_TAG, RETROARCH_DIGEST)
+    check_dockerfile(retroarch_dockerfile, RETROARCH_TAG, RETROARCH_DIGEST)
     cases += 1
-    check_sed(read(PACKAGE_SCRIPT))
+    check_sed(package_script)
     cases += 1
+
+    # The cooldown block removed.
+    refused(check_dependabot, dependabot.replace(
+        "    cooldown:\n      default-days: 3\n", ""), "cooldown")
+    cases += 1
+
+    # A daily schedule.
+    refused(check_dependabot,
+            dependabot.replace('interval: "weekly"', 'interval: "daily"'),
+            "interval")
+    cases += 1
+
+    # The docker entry removed.
+    refused(check_dependabot,
+            dependabot[:dependabot.index('  - package-ecosystem: "docker"')],
+            "docker entry")
+    cases += 1
+
+    # The group block removed.
+    refused(check_dependabot, dependabot.replace(
+        "    groups:\n"
+        "      github-actions:\n"
+        "        applies-to: version-updates\n"
+        '        patterns: ["*"]\n', ""), "groups")
+    cases += 1
+
+    # A base line with no tag.
+    refused(lambda text: check_dockerfile(text, PACKAGE_TAG, PACKAGE_DIGEST),
+            package_dockerfile.replace("FROM ubuntu:jammy@", "FROM ubuntu@"),
+            "tag")
+    cases += 1
+
+    # A base line tagged with the comparable 22.04 version.
+    refused(lambda text: check_dockerfile(text, PACKAGE_TAG, PACKAGE_DIGEST),
+            package_dockerfile.replace("FROM ubuntu:jammy@",
+                                       "FROM ubuntu:22.04@"),
+            "comparable tag")
+    cases += 1
+
+    # A sed that only matches the untagged form: the tagged line is empty.
+    old_script = "base=$(sed -n '%s' \"$work/Dockerfile\")" % OLD_SED_EXPRESSION
+    assert run_sed(OLD_SED_EXPRESSION,
+                   "FROM ubuntu:jammy@sha256:" + "a" * 64 + "\n") == "", \
+        TOKEN + " the old sed matched a tagged base"
+    refused(check_sed, old_script, "sed tag")
+    cases += 1
+
     print("maintenance config ok cases=%d" % cases)
 
 
