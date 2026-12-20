@@ -37,14 +37,17 @@ mode semantics and the exact bytes the renderer accepts:
 | `08h` | background mode none, an unused bit set, sprites off | background fill |
 | `03h` | background mode blocks, sprites off | the low-resolution block map |
 | `31h` | background mode semi-graphics, sprites on, two-colour sprites on, 64-sprite off, clip polarity normal | background fill, text inside the clip, semi-graphics outside it, and sprites |
+| `39h` | the same as `31h` with bit 3 set, which MAME does not use | the same picture as `31h` |
 
 Bits 0 and 1 are the background mode (none, semi-graphics, blocks), bit 2
 limits sprites to 64, bit 4 enables them, bit 5 makes them two-colour, and
-bits 6 and 7 invert the text clip. `31h` sets bits 4 and 5 with a background
-mode of semi-graphics, so that byte means semi-graphics, sprites and
-two-colour sprites. Its clip-polarity bits are clear, so the clip is the
-normal one; an inverted clip is not implemented because the bytes accepted
-here never ask for it.
+bits 6 and 7 invert the text clip. Bit 3 has no meaning in MAME's semantics.
+`31h` sets bits 4 and 5 with a background mode of semi-graphics, so that byte
+means semi-graphics, sprites and two-colour sprites. Its clip-polarity bits
+are clear, so the clip is the normal one; an inverted clip is not implemented
+because the bytes accepted here never ask for it. `39h` is `31h` with the
+unused bit 3 set; the retail cartridge writes it for one frame during a
+transition, so it is accepted and drawn exactly like `31h`.
 
 Which byte a given cartridge writes is not stated here and does not belong
 here; the renderer accepts the bytes above and refuses every other value.
@@ -128,7 +131,7 @@ After the target's video is complete, these are the only refusals:
 
 | Scene | Why |
 | --- | --- |
-| any mode byte but `00h`, `03h`, `08h`, `31h` | nothing is known about it; a measured need adds one |
+| any mode byte but `00h`, `03h`, `08h`, `31h`, `39h` | nothing is known about it; a measured need adds one |
 | text needed but no character ROM | the glyphs are unknown; there is nothing to draw |
 | `00h`, `03h`, `08h` with a non-empty clip | text is drawn in mode `31h` only, as built |
 

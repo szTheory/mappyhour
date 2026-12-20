@@ -57,6 +57,11 @@ QUALIFIED = {
         "372f599c72bcb6973e5321477a7a37a85bbf78ab86c9b77c12e19ac366447c05",
         "62a2f7c073c92ffdd505db48bec7c419922ffe4c",
     ),
+    "0.3.0-preview": (
+        "017026dddc5b1f334b3fcde9ca8c3b92e1f9baffc428739e66fbe20bb6114c64",
+        "d30ed219bc70d54f7877642eb6f6b04f733c34a1de1d5ecf1847be921f4a0847",
+        "32301cab796c909e3fda89fdb498ce85357008a3",
+    ),
 }
 
 

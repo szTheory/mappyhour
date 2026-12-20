@@ -24,11 +24,14 @@ enum {
     /* The whole mode byte is compared, never its bits one by one. These are:
      * background mode none, sprites off; the same with an unused bit set;
      * background mode blocks; and background mode semi-graphics with sprites
-     * enabled, two-colour sprites enabled, and the normal text clip polarity. */
+     * enabled, two-colour sprites enabled, and the normal text clip polarity.
+     * MODE_TEXT_ALT is that last byte with bit 3 set, which MAME ignores and
+     * the retail game writes for one frame during a transition. */
     MODE_BACKGROUND = 0x00,
     MODE_BACKGROUND_PLAIN = 0x08,
     MODE_BLOCKS = 0x03,
     MODE_TEXT = 0x31,
+    MODE_TEXT_ALT = 0x39,
     /* The visible window within the 256 by 256 plane. */
     VISIBLE_X = 24,
     VISIBLE_Y = 23
@@ -54,7 +57,14 @@ static const uint8_t TWO_COLOUR_1[16] = {0, 1, 8, 11, 2, 3, 10, 9,
 static int mode_supported(uint8_t mode)
 {
     return mode == MODE_BACKGROUND || mode == MODE_BACKGROUND_PLAIN ||
-           mode == MODE_BLOCKS || mode == MODE_TEXT;
+           mode == MODE_BLOCKS || mode == MODE_TEXT || mode == MODE_TEXT_ALT;
+}
+
+/* The two bytes that ask for text, semi-graphics and sprites are drawn the
+ * same way; they differ only in the unused bit 3. */
+static int mode_is_text(uint8_t mode)
+{
+    return mode == MODE_TEXT || mode == MODE_TEXT_ALT;
 }
 
 /* Whether a map cell shows text: the clip is a column limit (twice the low
@@ -74,7 +84,7 @@ static MappyRender validate(const MappyMachine *machine, size_t columns,
     if (!mode_supported(mode))
         return MAPPY_RENDER_UNSUPPORTED;
     int text_needed = columns > 0 && rows > 0;
-    if (mode != MODE_TEXT) {
+    if (!mode_is_text(mode)) {
         /* Nothing verifies text in the other modes. */
         if (text_needed)
             return MAPPY_RENDER_UNSUPPORTED;
@@ -306,7 +316,7 @@ MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
             uint8_t color = colours.fill;
             if (mode == MODE_BLOCKS)
                 color = block_pixel(machine, plane_x, plane_y, &colours);
-            else if (mode == MODE_TEXT)
+            else if (mode_is_text(mode))
                 color = in_clip(plane_x / CELL_WIDTH,
                                 plane_y / CELL_HEIGHT, columns, rows)
                             ? text_pixel(machine, plane_x, plane_y, &colours)
@@ -314,7 +324,7 @@ MappyRender mappy_render(const MappyMachine *machine, uint8_t *pixels,
             pixels[y * MAPPY_SCREEN_WIDTH + x] = color;
         }
     }
-    if (mode == MODE_TEXT)
+    if (mode_is_text(mode))
         draw_sprites(machine, pixels);
     return MAPPY_RENDER_OK;
 }

@@ -111,20 +111,31 @@ jobs:
           sha256sum -c "$archive.sha256"
           now=$(gh api "repos/$REPO/commits/refs/tags/$TAG" --jq .sha)
           [ "$now" = "$SHA" ] || { echo 'the tag moved' >&2; exit 1; }
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            echo 'a release for this tag already exists' >&2
-            exit 1
-          fi
           digest=$(sed -n 's/^digest: //p' "$notes")
+          module=$(sed -n 's/^module: //p' "$notes")
           revision=$(sed -n 's/^revision: //p' "$notes")
           [ "$digest" = "$(cut -d' ' -f1 "$archive.sha256")" ] ||
             { echo 'the archive digest differs from the notes' >&2; exit 1; }
+          module_actual=$(tar -xzf "$archive" -O \
+            "mappyhour-${TAG#v}-linux-x86_64/cores/mappyhour_libretro.so" |
+            sha256sum | cut -d' ' -f1)
+          [ "$module" = "$module_actual" ] ||
+            { echo 'the module digest differs from the notes' >&2; exit 1; }
           [ "$revision" = "$SHA" ] ||
             { echo 'the notes revision differs from the tag' >&2; exit 1; }
           prerelease=
-          case $TAG in *-*) prerelease=--prerelease ;; esac
+          latest=
+          case $TAG in *-*) prerelease=--prerelease; latest=--latest=false ;; esac
+          # A failed run leaves a stale draft. Delete only a draft; a published
+          # release and its tag are immutable.
+          if draft=$(gh release view "$TAG" --repo "$REPO" --json isDraft \
+              --jq .isDraft 2>/dev/null); then
+            [ "$draft" = true ] ||
+              { echo 'a published release for this tag already exists' >&2; exit 1; }
+            gh release delete "$TAG" --repo "$REPO" --yes
+          fi
           { cat "$notes"; printf '\nAsset: %s\n' "$(cat "$archive.sha256")"; } > draft-notes.md
           gh release create "$TAG" --repo "$REPO" --verify-tag --draft \
-            $prerelease --title "MappyHour ${TAG#v}" \
+            $prerelease $latest --title "MappyHour ${TAG#v}" \
             --notes-file draft-notes.md \
             "$archive" "$archive.sha256"
