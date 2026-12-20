@@ -12,14 +12,24 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/workflows/post-publish.yml
       - .github/workflows/platforms.yml
       - .github/workflows/package.yml
       - tools/check-portable.sh
       - tools/sources.sh
+      - tools/release-receipt.py
+      - tools/check-release-receipt.py
+      - tests/release_receipt.py
 
 permissions:
   contents: read
   actions: read
+
+# Two dispatches for the same tag serialize, so neither can race the stale-draft
+# delete or the create.
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   # Every job below uses this one commit, so a moved tag or a branch with the
@@ -88,41 +98,115 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       # Must run before download-artifact: checkout cleans the workspace.
       # The notes live on the dispatched ref, not on the tag.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # The event fields are passed through env, never into the script body.
+      - env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "STAGE=internal" >>"$GITHUB_ENV"
+          archive=mappyhour-${TAG#v}-linux-x86_64.tar.gz
+          {
+            echo "TAG=$TAG"
+            echo "SHA=$SHA"
+            echo "REPO=$REPO"
+            echo "ARCHIVE=$archive"
+            echo "STAGE=download"
+          } >>"$GITHUB_ENV"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
       - env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          SHA: ${{ needs.resolve.outputs.sha }}
-          REPO: ${{ github.repository }}
         run: |
-          archive=mappyhour-${TAG#v}-linux-x86_64.tar.gz
+          echo "STAGE=digest" >>"$GITHUB_ENV"
           notes="docs/releases/${TAG#v}.md"
-          test -f "$archive"
-          test -f "$archive.sha256"
+          test -f "$ARCHIVE"
+          test -f "$ARCHIVE.sha256"
           test -f "$notes"
-          sha256sum -c "$archive.sha256"
+          sha256sum -c "$ARCHIVE.sha256"
+          echo "SUBJECT_DIGEST=sha256:$(cut -d' ' -f1 "$ARCHIVE.sha256")" >>"$GITHUB_ENV"
           now=$(gh api "repos/$REPO/commits/refs/tags/$TAG" --jq .sha)
           [ "$now" = "$SHA" ] || { echo 'the tag moved' >&2; exit 1; }
           digest=$(sed -n 's/^digest: //p' "$notes")
           module=$(sed -n 's/^module: //p' "$notes")
           revision=$(sed -n 's/^revision: //p' "$notes")
-          [ "$digest" = "$(cut -d' ' -f1 "$archive.sha256")" ] ||
+          [ "$digest" = "$(cut -d' ' -f1 "$ARCHIVE.sha256")" ] ||
             { echo 'the archive digest differs from the notes' >&2; exit 1; }
-          module_actual=$(tar -xzf "$archive" -O \
+          module_actual=$(tar -xzf "$ARCHIVE" -O \
             "mappyhour-${TAG#v}-linux-x86_64/cores/mappyhour_libretro.so" |
             sha256sum | cut -d' ' -f1)
           [ "$module" = "$module_actual" ] ||
             { echo 'the module digest differs from the notes' >&2; exit 1; }
           [ "$revision" = "$SHA" ] ||
             { echo 'the notes revision differs from the tag' >&2; exit 1; }
+          echo "STAGE=attest" >>"$GITHUB_ENV"
+      # Attest the exact archive that sha256sum checked, not a glob.
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.ARCHIVE }}
+      - run: |
+          echo "ATTESTED=1" >>"$GITHUB_ENV"
+          echo "STAGE=verify" >>"$GITHUB_ENV"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Propagation can lag; retry only the lookup, never a real failure.
+          for attempt in 1 2 3 4 5; do
+            if err=$(gh attestation verify "$ARCHIVE" \
+                --repo "$REPO" \
+                --signer-workflow "$REPO/.github/workflows/release.yml" \
+                --source-digest "$GITHUB_SHA" \
+                --deny-self-hosted-runners 2>&1); then
+              break
+            fi
+            case $err in
+              *"HTTP 404"*|*"Not Found"*|*"no attestations"*) ;;
+              *) printf '%s\n' 'the archive did not verify' >&2; exit 1 ;;
+            esac
+            if [ "$attempt" -eq 5 ]; then
+              printf '%s\n' 'the attestation did not appear' >&2
+              exit 1
+            fi
+            case $attempt in
+              1) sleep 5 ;;
+              2) sleep 10 ;;
+              3) sleep 20 ;;
+              4) sleep 30 ;;
+            esac
+          done
+          # The altered copy must differ and must fail the same verification.
+          cp "$ARCHIVE" altered.tar.gz
+          printf 'X' | dd of=altered.tar.gz bs=1 seek=0 conv=notrunc 2>/dev/null
+          expected=$(cut -d' ' -f1 "$ARCHIVE.sha256")
+          actual=$(sha256sum altered.tar.gz | cut -d' ' -f1)
+          if [ "$expected" = "$actual" ]; then
+            printf '%s\n' 'the planted archive still matched the recorded digest' >&2
+            exit 1
+          fi
+          if gh attestation verify altered.tar.gz \
+              --repo "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/release.yml" \
+              --source-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners >/dev/null 2>&1; then
+            printf '%s\n' 'the altered archive verified' >&2
+            exit 1
+          fi
+          echo "VERIFIED=1" >>"$GITHUB_ENV"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "STAGE=internal" >>"$GITHUB_ENV"
+          notes="docs/releases/${TAG#v}.md"
           prerelease=
           latest=
           case $TAG in *-*) prerelease=--prerelease; latest=--latest=false ;; esac
@@ -134,8 +218,44 @@ jobs:
               { echo 'a published release for this tag already exists' >&2; exit 1; }
             gh release delete "$TAG" --repo "$REPO" --yes
           fi
-          { cat "$notes"; printf '\nAsset: %s\n' "$(cat "$archive.sha256")"; } > draft-notes.md
+          { cat "$notes"; printf '\nAsset: %s\n' "$(cat "$ARCHIVE.sha256")"; } > draft-notes.md
           gh release create "$TAG" --repo "$REPO" --verify-tag --draft \
             $prerelease $latest --title "MappyHour ${TAG#v}" \
             --notes-file draft-notes.md \
-            "$archive" "$archive.sha256"
+            "$ARCHIVE" "$ARCHIVE.sha256"
+      # The receipt is most valuable on failure, so it always runs.
+      - if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          result=pass
+          [ "$JOB_STATUS" = success ] || result=fail
+          stage=${STAGE:-internal}
+          args=(--scope draft --stage "$stage" --result "$result" \
+            --output release-receipt.json)
+          if [ -n "${TAG:-}" ]; then
+            args+=(--tag "$TAG" --version "${TAG#v}")
+          fi
+          if [ -n "${SHA:-}" ]; then
+            args+=(--tag-revision "$SHA")
+          fi
+          args+=(--run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT")
+          args+=(--source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA")
+          if [ -n "${SUBJECT_DIGEST:-}" ]; then
+            args+=(--subject-digest "$SUBJECT_DIGEST")
+          fi
+          if [ -n "${ATTESTED:-}" ]; then
+            args+=(--attest-result pass)
+          fi
+          if [ -n "${VERIFIED:-}" ]; then
+            args+=(--verify-result pass)
+          fi
+          args+=(--gate-result pass --gate-jobs linux,platforms,package)
+          args+=(--verify-command 'gh attestation verify "$ARCHIVE" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners')
+          python3 -I tools/release-receipt.py "${args[@]}"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-receipt-draft
+          path: release-receipt.json
+          if-no-files-found: error
