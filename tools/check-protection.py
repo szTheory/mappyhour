@@ -581,6 +581,9 @@ def refusals(main, other):
                       method="PATCH",
                       body=json.dumps({"sha": other, "force": True}).encode(
                           "utf-8"))
+    # Only 409 and 422 are a ruleset refusal; any other non-2xx is an error.
+    if move not in (0, 409, 422):
+        raise Stop(API)
     status, ref = api("repos/{owner}/{repo}/git/ref/tags/v0.0.0-probe")
     if not isinstance(ref, dict) or not isinstance(ref.get("object"), dict):
         raise Stop(API)
@@ -590,7 +593,9 @@ def refusals(main, other):
     moved = move == 0 or sha != main
     delete, _ = attempt("repos/{owner}/{repo}/git/refs/tags/v0.0.0-probe",
                         method="DELETE")
-    return move != 0 and not moved and delete != 0
+    if delete not in (0, 409, 422):
+        raise Stop(API)
+    return move in (409, 422) and not moved and delete in (409, 422)
 
 
 def probe(root, config, committed):
