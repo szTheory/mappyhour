@@ -399,6 +399,27 @@ def check_contracts():
         assert route in routes, route
 
 
+def check_docs():
+    """The policy and recipe carry the fixed words and no token or home path."""
+    with open(os.path.join(ROOT, "docs", "maintainer-workflow.md"),
+              encoding="utf-8") as stream:
+        text = stream.read()
+    for word in ("required_approving_review_count", "require_code_owner_review",
+                 "require_last_push_approval", "bypass",
+                 "check-protection.py --apply", "check-protection.py --probe",
+                 "check-protection.py --check", "immutable", "Phase 13",
+                 "one operator"):
+        assert word in text, word
+    for token in ("/Users/", "/home/", "gho_", "Bearer "):
+        assert token not in text, token
+    with open(os.path.join(ROOT, ".github", "CODEOWNERS"),
+              encoding="utf-8") as stream:
+        routes = {line.strip() for line in stream}
+    for route in ("/.github/ @szTheory", "/tools/ @szTheory",
+                  "/tests/ @szTheory"):
+        assert route in routes, route
+
+
 class Stand:
     """The temporary directory, the fake gh, and the cases run in it."""
 
@@ -687,6 +708,7 @@ def main():
             ("PUT", "rulesets/43"),
             ("POST", "git/refs")], writes
 
+        check_docs()
         check_contracts()
         print("protection ok cases=%d" % stand.cases)
 
