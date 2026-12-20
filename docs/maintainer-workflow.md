@@ -14,6 +14,16 @@ macOS, Windows and the RetroArch package check all pass. Publish only such a
 draft; a release made by hand skips these gates. Publishing the draft is
 a separate decision.
 
+The `main` ruleset in `.github/rulesets/main.json` requires a pull request and
+the `ci-gate` check, keeps linear history, and blocks force pushes and
+deletions. It sets `required_approving_review_count` to 0 and keeps
+`require_code_owner_review` and `require_last_push_approval` false, so the only
+maintainer is not deadlocked by a review GitHub would never count on a
+self-authored pull request. It leaves bypass actors empty, so an administrator
+is subject to the same ruleset. CODEOWNERS routes `.github/`, `tools/` and
+`tests/` to `@szTheory` for awareness and for future reviewers, not as a merge
+gate.
+
 ## Release sequence
 
 The release notes are checked in at `docs/releases/<version>.md`; the version
@@ -46,13 +56,46 @@ The `0.3.0-preview` record is `docs/releases/0.3.0-preview.md`; publishing it is
 a separate decision.
 
 The hooks and CI reject reserved private paths in the source index and
-reachable history. Hooks can be bypassed. Require the Actions job when
-configuring branch protection. Review staged content and package contents as
+reachable history. Hooks can be bypassed. The `main` ruleset in
+`.github/rulesets/main.json` requires the `ci-gate` job; apply it with
+`python3 -I tools/check-protection.py --apply`. Review staged content and package contents as
 well, since a path check cannot recognize private material copied to an
 ordinary source file or log. Use explicit package inputs.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
+
+## Protection as code
+
+`tools/check-protection.py` compares the committed rulesets and repository
+settings with the live repository and prints one line. `--check` is the
+default. `--apply` writes the committed state and then compares. `--probe`
+creates a temporary `v0.0.0-probe` tag, requires the host to refuse a forced
+move and a delete, and restores active enforcement. `--offline` validates only
+the committed files, with no network call.
+
+| Last line | Meaning | Exit |
+| --- | --- | --- |
+| `PASS rulesets=2 settings=7 immutable=enabled legacy=absent` | `python3 -I tools/check-protection.py --check` finds no drift | 0 |
+| `PASS applied rulesets=2 settings=7 legacy=removed` | `python3 -I tools/check-protection.py --apply` wrote the committed state and the comparison passes; `legacy=absent` on a rerun | 0 |
+| `PASS probe=refused` | `python3 -I tools/check-protection.py --probe` saw the host refuse a forced move and a delete, and restored active enforcement | 0 |
+| `PASS rulesets=2 settings=7` | `python3 -I tools/check-protection.py --check --offline` validated the committed files only | 0 |
+| `FAIL reason=drift field=` | the live state differs from the committed state at the named field | 1 |
+| `FAIL reason=owner-step field=immutable-releases` | the API refused the immutable-release write; complete the owner step below | 1 |
+| `FAIL reason=probe-not-refused` | the host allowed the forced tag move or the delete | 1 |
+| `ERROR reason=` | `usage`, `gh`, `api`, `json`, `not-admin`, `committed`, `bypass-unverified`, `probe-exists`, `probe-restore` or `internal`: the check could not run to a verdict | 2 |
+
+`--apply` and `--probe` are single-operator commands: run `one operator at a
+time`, never concurrently. `--check` is read-only. The unattended scheduled or
+CI drift run waits for Phase 13's administration-read credential, because the
+Actions `GITHUB_TOKEN` has no administration scope.
+
+If `--apply` reports `FAIL reason=owner-step field=immutable-releases`, enable
+release immutability in the repository UI under Settings, Releases, or run
+`gh api -X PUT repos/{owner}/{repo}/immutable-releases`, then re-run
+`python3 -I tools/check-protection.py --check`. The first release that proves
+`immutable: true` is Phase 12's; an existing release predates the setting and
+is not that proof.
 
 ## Before pushing or building a release candidate
 
