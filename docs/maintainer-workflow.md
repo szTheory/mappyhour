@@ -163,7 +163,10 @@ time`, never concurrently. `--check` is read-only. Phase 13 adds
 `python3 -I tools/check-protection.py --check` weekly and on dispatch with the
 repository secret `PROTECTION_TOKEN`. When the secret is absent the job prints
 exactly `protection-drift: SKIPPED reason=no-token` and exits 0; a present but
-invalid token fails the job.
+invalid token fails the job. The Release workflow runs the same check as a
+preflight, so a release cannot be cut on a drifted repository. The token's
+exact permissions, the form fields, the one-time setup and its failure modes
+are in [the protection drift token](protection-token.md).
 
 If `--apply` reports `FAIL reason=owner-step field=immutable-releases`, enable
 release immutability in the repository UI under Settings, Releases, or run
