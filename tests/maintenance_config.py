@@ -296,6 +296,39 @@ def main():
     refused(check_sed, old_script, "sed tag")
     cases += 1
 
+    # A floating Ubuntu label replaces the pinned one.
+    refused(check_runners,
+            [("planted.yml", "    runs-on: ubuntu-latest\n")],
+            "floating runner")
+    cases += 1
+
+    # An old Node-20 checkout pin is appended: the refreshed counts still hold,
+    # but the old SHA must be refused.
+    refused(check_pins,
+            workflows + [("planted.yml",
+                          "      - uses: actions/checkout@%s # v4.2.2\n"
+                          % OLD_PINS[0])],
+            "old pin")
+    cases += 1
+
+    # The non-Ubuntu labels are accepted unchanged.
+    check_runners([("planted.yml", "    runs-on: macos-latest\n")])
+    cases += 1
+    check_runners([("planted.yml", "    runs-on: windows-latest\n")])
+    cases += 1
+
+    # One expected new pin is missing.
+    missing = []
+    removed = False
+    for name, text in workflows:
+        if not removed and CHECKOUT in text:
+            text = text.replace(CHECKOUT, "", 1)
+            removed = True
+        missing.append((name, text))
+    assert removed, TOKEN + " the checkout pin was not found to remove"
+    refused(check_pins, missing, "missing pin")
+    cases += 1
+
     print("maintenance config ok cases=%d" % cases)
 
 
