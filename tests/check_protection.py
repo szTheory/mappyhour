@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """usage: check_protection.py
 
-Plants ruleset drift against tools/check-protection.py with a fake gh on PATH:
-the unchanged committed state passes first, then a changed approval count, a
-disabled rule, a bypass actor, a changed check context, a disabled ruleset, a
-missing tags ruleset, an extra ruleset, legacy protection, malformed committed
-JSON, a missing gh and a 404 are each refused with their exact line. It shows
-these planted cases are refused, not that every encoding of drift would be.
+Plants ruleset, settings and probe drift against tools/check-protection.py
+with a fake gh on PATH: the unchanged committed state passes first, then a
+changed approval count, a disabled rule, a bypass actor, a changed check
+context, a disabled ruleset, a missing tags ruleset, an extra ruleset, legacy
+protection, malformed committed JSON, a missing gh and a 404 are each refused
+with their exact line. The apply cases assert the write order, the settings
+patch body, idempotence and the admin guard from the request log; the probe
+cases assert the refused move and delete, the teardown and the leftover-tag
+recovery. It shows these planted cases are refused, not that every encoding
+of drift would be.
 """
 
 import json
@@ -19,9 +23,10 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "check-protection.py")
 PREFIX = "protection-check: "
-PASS_LINE = "PASS rulesets=2 legacy=absent"
+PASS_LINE = "PASS rulesets=2 settings=7 immutable=enabled legacy=absent"
 RULESETS = os.path.join(ROOT, ".github", "rulesets")
 MISSING = object()
+PROBE_REF = "refs/tags/v0.0.0-probe"
 
 STUB = r'''#!/usr/bin/env python3
 import json
@@ -42,27 +47,211 @@ with open(os.environ["MAPPY_PROTECTION_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps({"method": method, "path": path, "body": body}) + "\n")
 with open(os.environ["MAPPY_PROTECTION_FIXTURE"], encoding="utf-8") as stream:
     fixture = json.load(stream)
-if "/rulesets?" in path or path.endswith("/rulesets"):
-    print(json.dumps(fixture["list"]))
-elif "/rulesets/" in path:
-    if fixture.get("single_status") == 404:
-        print(json.dumps({"message": "Not Found", "status": "404"}))
-        sys.exit(1)
-    print(json.dumps(fixture["rulesets"][path.rsplit("/", 1)[-1]]))
-elif "/branches/main/protection" in path:
-    if fixture.get("legacy") == "present":
-        print(json.dumps({}))
-    else:
-        print(json.dumps({"message": "Branch not protected", "status": "404"}))
-        sys.exit(1)
-else:
-    print(json.dumps({"message": "Not Found", "status": "404"}))
+state_path = os.environ.get("MAPPY_PROTECTION_STATE")
+state = {"refs": {}, "repo": None, "immutable": None, "legacy": None,
+         "rulesets": {}, "disabled_seen": False, "enforcing": True}
+if state_path and os.path.exists(state_path):
+    with open(state_path, encoding="utf-8") as stream:
+        state.update(json.load(stream))
+state.setdefault("refs", {})
+state.setdefault("rulesets", {})
+
+
+def save():
+    if state_path:
+        with open(state_path, "w", encoding="utf-8") as stream:
+            json.dump(state, stream)
+
+
+def ok(value):
+    print(json.dumps(value))
+
+
+def fail(status, message="Not Found"):
+    print(json.dumps({"message": message, "status": str(status)}))
     sys.exit(1)
+
+
+def summary(value):
+    keys = ("id", "node_id", "name", "target", "source_type", "source",
+            "enforcement", "created_at", "updated_at", "_links")
+    return {key: value[key] for key in keys}
+
+
+def full(value, ident):
+    value = dict(value)
+    value.update({
+        "id": ident,
+        "node_id": "RRS_new",
+        "source_type": "Repository",
+        "source": "szTheory/mappyhour",
+        "created_at": "2026-12-19T00:00:00Z",
+        "updated_at": "2026-12-19T00:00:00Z",
+        "_links": {"self": {"href": "https://api.github.com/rulesets/%d" % ident}},
+        "current_user_can_bypass": "never",
+    })
+    return value
+
+
+parsed = None
+if body.strip():
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        parsed = None
+
+parts = path.split("/", 3)
+tail = parts[3] if len(parts) > 3 else ""
+tail = tail.split("?", 1)[0]
+
+if tail == "rulesets":
+    if method == "GET":
+        listed = list(fixture.get("list", []))
+        listed += [summary(value) for value in state["rulesets"].values()]
+        ok(listed)
+    elif method == "POST":
+        value = parsed if isinstance(parsed, dict) else {}
+        ident = 90 + len(state["rulesets"])
+        value = full(value, ident)
+        state["rulesets"][str(ident)] = value
+        save()
+        ok(value)
+    else:
+        fail(404)
+elif tail.startswith("rulesets/"):
+    ident = tail.rsplit("/", 1)[-1]
+    if method == "GET":
+        if fixture.get("single_status") == 404:
+            fail(404)
+        if ident in fixture.get("rulesets", {}):
+            ok(fixture["rulesets"][ident])
+        elif ident in state["rulesets"]:
+            ok(state["rulesets"][ident])
+        else:
+            fail(404)
+    elif method == "PUT":
+        value = parsed if isinstance(parsed, dict) else {}
+        if (fixture.get("fail_restore") and value.get("enforcement") == "active"
+                and state.get("disabled_seen")):
+            fail(403, "Forbidden")
+        if value.get("enforcement") == "disabled":
+            state["disabled_seen"] = True
+            state["enforcing"] = False
+        elif value.get("enforcement") == "active":
+            state["enforcing"] = True
+        if ident in state["rulesets"]:
+            state["rulesets"][ident] = full(value, int(ident))
+        save()
+        ok(value)
+    else:
+        fail(404)
+elif tail == "immutable-releases":
+    if method == "GET":
+        value = state["immutable"]
+        if value is None:
+            value = fixture.get("immutable")
+        if value == 404:
+            fail(404)
+        ok(value)
+    elif method == "PUT":
+        if fixture.get("immutable_put", 204) != 204:
+            fail(fixture.get("immutable_put", 204), "Forbidden")
+        state["immutable"] = {"enabled": True, "enforced_by_owner": False}
+        save()
+        ok(state["immutable"])
+    else:
+        fail(404)
+elif tail == "branches/main/protection":
+    legacy = state["legacy"]
+    if legacy is None:
+        legacy = fixture.get("legacy", "absent")
+    if method == "GET":
+        if legacy == "present":
+            ok({})
+        else:
+            fail(404, "Branch not protected")
+    elif method == "DELETE":
+        if legacy == "present":
+            state["legacy"] = "absent"
+            save()
+            ok({})
+        else:
+            fail(404, "Branch not protected")
+    else:
+        fail(404)
+elif tail == "git/ref/heads/main":
+    ok({"ref": "refs/heads/main",
+        "object": {"sha": fixture["main_sha"], "type": "commit"}})
+elif tail.startswith("commits/"):
+    ok({"sha": fixture["main_sha"],
+        "parents": [{"sha": fixture["parent_sha"]}]})
+elif tail == "git/refs":
+    if method == "POST":
+        value = parsed if isinstance(parsed, dict) else {}
+        ref = value.get("ref")
+        if ref in state["refs"]:
+            fail(422, "Reference already exists")
+        state["refs"][ref] = value.get("sha")
+        save()
+        ok({"ref": ref, "object": {"sha": value.get("sha"),
+                                   "type": "commit"}})
+    else:
+        fail(404)
+elif tail == "git/ref/tags/v0.0.0-probe":
+    sha = state["refs"].get("refs/tags/v0.0.0-probe")
+    if method == "GET" and sha is not None:
+        ok({"ref": "refs/tags/v0.0.0-probe",
+            "object": {"sha": sha, "type": "commit"}})
+    else:
+        fail(404)
+elif tail == "git/refs/tags/v0.0.0-probe":
+    ref = "refs/tags/v0.0.0-probe"
+    if method == "PATCH":
+        if fixture.get("refuse_move", True):
+            fail(422, "Repository rule violations found")
+        value = parsed if isinstance(parsed, dict) else {}
+        state["refs"][ref] = value.get("sha")
+        save()
+        ok({"ref": ref, "object": {"sha": value.get("sha"),
+                                   "type": "commit"}})
+    elif method == "DELETE":
+        if state.get("enforcing", True) and ref in state["refs"]:
+            fail(422, "Repository rule violations found")
+        state["refs"].pop(ref, None)
+        save()
+        ok({})
+    else:
+        fail(404)
+elif tail == "":
+    if method == "GET":
+        value = state["repo"]
+        if value is None:
+            value = fixture.get("repo")
+        ok(value)
+    elif method == "PATCH":
+        value = state["repo"]
+        if value is None:
+            value = dict(fixture.get("repo"))
+        value = dict(value)
+        value.update(parsed if isinstance(parsed, dict) else {})
+        state["repo"] = value
+        save()
+        ok(value)
+    else:
+        fail(404)
+else:
+    fail(404)
 '''
 
 
 def committed(name):
     with open(os.path.join(RULESETS, name + ".json"),
+              encoding="utf-8") as stream:
+        return json.load(stream)
+
+
+def committed_settings():
+    with open(os.path.join(ROOT, ".github", "repository-settings.json"),
               encoding="utf-8") as stream:
         return json.load(stream)
 
@@ -80,6 +269,14 @@ def live(name="main", ident=42):
         "_links": {"self": {"href": "https://api.github.com/rulesets/%d" % ident}},
         "current_user_can_bypass": "never",
     })
+    return value
+
+
+def repo(admin=True, **overrides):
+    """The live repository object: the committed settings and permissions."""
+    value = dict(committed_settings()["settings"])
+    value["permissions"] = {"admin": admin}
+    value.update(overrides)
     return value
 
 
@@ -112,20 +309,51 @@ def summary(ruleset):
 
 
 def state(main=MISSING, tags=MISSING, legacy="absent", single_status=200,
-          extra=None):
-    """The live fixture for the named rulesets and the branch protection."""
+          extra=None, repo_value=None, immutable=MISSING, refs=None,
+          main_sha="1" * 40, parent_sha="2" * 40, refuse_move=True,
+          refuse_delete=True, immutable_put=204, fail_restore=False):
+    """The live fixture for the rulesets, settings and refs."""
     main = live("main", 42) if main is MISSING else main
     tags = live("tags", 43) if tags is MISSING else tags
-    listed = [summary(main)]
-    rulesets = {str(main["id"]): main}
+    listed = []
+    rulesets = {}
+    if main is not None:
+        listed.append(summary(main))
+        rulesets[str(main["id"])] = main
     if tags is not None:
         listed.append(summary(tags))
         rulesets[str(tags["id"])] = tags
     if extra is not None:
         listed.append(summary(extra))
         rulesets[str(extra["id"])] = extra
-    return {"list": listed, "rulesets": rulesets, "legacy": legacy,
-            "single_status": single_status}
+    return {
+        "list": listed,
+        "rulesets": rulesets,
+        "legacy": legacy,
+        "single_status": single_status,
+        "repo": repo() if repo_value is None else repo_value,
+        "immutable": {"enabled": True} if immutable is MISSING else immutable,
+        "refs": {} if refs is None else refs,
+        "main_sha": main_sha,
+        "parent_sha": parent_sha,
+        "refuse_move": refuse_move,
+        "refuse_delete": refuse_delete,
+        "immutable_put": immutable_put,
+        "fail_restore": fail_restore,
+    }
+
+
+def route(path):
+    """The path after repos/{owner}/{repo}/, without a query string."""
+    parts = path.split("/", 3)
+    value = parts[3] if len(parts) > 3 else ""
+    return value.split("?", 1)[0]
+
+
+def read_log(path):
+    """Every request the fake gh recorded."""
+    with open(path, encoding="utf-8") as stream:
+        return [json.loads(line) for line in stream if line.strip()]
 
 
 def gate_job():
@@ -178,6 +406,7 @@ class Stand:
         self.work = work
         self.count = 0
         self.cases = 0
+        self.last_state = None
         self.stubs = os.path.join(work, "stubs")
         os.mkdir(self.stubs)
         path = os.path.join(self.stubs, "gh")
@@ -194,12 +423,25 @@ class Stand:
         fixture_path = self.path("fixture.json")
         with open(fixture_path, "w", encoding="utf-8") as stream:
             json.dump(fixture_value, stream)
+        state_path = self.path("state.json")
+        with open(state_path, "w", encoding="utf-8") as stream:
+            json.dump({
+                "refs": dict(fixture_value.get("refs") or {}),
+                "repo": fixture_value.get("repo"),
+                "immutable": fixture_value.get("immutable"),
+                "legacy": fixture_value.get("legacy"),
+                "rulesets": {},
+                "disabled_seen": False,
+                "enforcing": True,
+            }, stream)
+        self.last_state = state_path
         log = self.path("requests.log")
         env = dict(os.environ)
         env["PATH"] = path if path is not None else (
             self.stubs + os.pathsep + os.environ["PATH"])
         env["MAPPY_PROTECTION_FIXTURE"] = fixture_path
         env["MAPPY_PROTECTION_LOG"] = log
+        env["MAPPY_PROTECTION_STATE"] = state_path
         command = [sys.executable, "-I", TOOL, *arguments]
         done = subprocess.run(command, cwd=self.work, env=env, timeout=60,
                               stdin=subprocess.DEVNULL,
@@ -223,6 +465,14 @@ class Stand:
 
 
 def main():
+    settings = committed_settings()["settings"]
+
+    def wrong(key):
+        """A live value that differs from the committed one."""
+        if key == "default_branch":
+            return "other"
+        return not settings[key]
+
     with tempfile.TemporaryDirectory(prefix="mappyhour-protection-") as work:
         stand = Stand(os.path.realpath(work))
 
@@ -309,11 +559,84 @@ def main():
         path = os.path.join(root, ".github", "CODEOWNERS")
         with open(path, encoding="utf-8") as stream:
             text = stream.read()
-        route = "/tools/ @szTheory\n"
-        assert text.count(route) == 1, "the planted route is not there"
+        route_line = "/tools/ @szTheory\n"
+        assert text.count(route_line) == 1, "the planted route is not there"
         with open(path, "w", encoding="utf-8") as stream:
-            stream.write(text.replace(route, ""))
+            stream.write(text.replace(route_line, ""))
         stand.expect(1, "FAIL reason=drift field=contract.codeowners", {},
+                     ["--offline", "--root", root])
+
+        # The first apply: POST both rulesets, PATCH settings, delete legacy.
+        log = stand.expect(
+            0, "PASS applied rulesets=2 settings=7 legacy=removed",
+            state(main=None, tags=None, legacy="present",
+                  repo_value=repo(allow_merge_commit=True,
+                                  delete_branch_on_merge=False)),
+            ["--apply"])
+        requests = read_log(log)
+        writes = [item for item in requests if item["method"] != "GET"]
+        assert [(item["method"], route(item["path"])) for item in writes] == [
+            ("POST", "rulesets"), ("POST", "rulesets"),
+            ("PATCH", ""), ("DELETE", "branches/main/protection")], writes
+        posts = [item for item in writes if item["method"] == "POST"]
+        assert [json.loads(item["body"])["name"] for item in posts] == [
+            "main", "tags"], posts
+        assert not [item for item in writes
+                    if route(item["path"]) == "immutable-releases"], writes
+        patch = next(item for item in writes if item["method"] == "PATCH")
+        body = json.loads(patch["body"])
+        assert set(body) == set(settings), body
+        assert "immutable_releases" not in body, body
+
+        # The second apply: PUT each ruleset by id and POST none.
+        log = stand.expect(
+            0, "PASS applied rulesets=2 settings=7 legacy=absent", state(),
+            ["--apply"])
+        writes = [item for item in read_log(log) if item["method"] != "GET"]
+        assert sorted(route(item["path"]) for item in writes
+                      if item["method"] == "PUT") == [
+            "rulesets/42", "rulesets/43"], writes
+        assert not [item for item in writes if item["method"] == "POST"], writes
+
+        # Immutable releases disabled live: one PUT enables them.
+        log = stand.expect(
+            0, "PASS applied rulesets=2 settings=7 legacy=absent",
+            state(immutable={"enabled": False}), ["--apply"])
+        writes = [item for item in read_log(log) if item["method"] != "GET"]
+        assert [(item["method"], route(item["path"])) for item in writes
+                if route(item["path"]) == "immutable-releases"] == [
+            ("PUT", "immutable-releases")], writes
+
+        # A refused immutable PUT is a named owner step, not a silent pass.
+        log = stand.expect(
+            1, "FAIL reason=owner-step field=immutable-releases",
+            state(immutable={"enabled": False}, immutable_put=403),
+            ["--apply"])
+        writes = [item for item in read_log(log) if item["method"] != "GET"]
+        assert not [item for item in writes
+                    if item["method"] == "DELETE"], writes
+
+        # A token without administration writes nothing.
+        log = stand.expect(2, "ERROR reason=not-admin",
+                           state(repo_value=repo(admin=False)), ["--apply"])
+        assert not [item for item in read_log(log)
+                    if item["method"] != "GET"]
+
+        # Every settings key drifts and is named.
+        for key in settings:
+            stand.expect(1, "FAIL reason=drift field=settings.%s" % key,
+                         state(repo_value=repo(**{key: wrong(key)})))
+
+        # A 404 from immutable releases means disabled, not an error.
+        stand.expect(1, "FAIL reason=drift field=settings.immutable_releases",
+                     state(immutable=404))
+
+        # Malformed committed settings.
+        root = stand.copy("settings-json")
+        with open(os.path.join(root, ".github", "repository-settings.json"),
+                  "w", encoding="utf-8") as stream:
+            stream.write("{")
+        stand.expect(2, "ERROR reason=committed", {},
                      ["--offline", "--root", root])
 
         check_contracts()

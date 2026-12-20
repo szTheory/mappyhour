@@ -3,11 +3,14 @@
 """usage: check-protection.py [--check | --apply | --probe]
                              [--offline] [--root DIR]
 
-Compares the committed repository rulesets under .github/rulesets/ with the
-live rulesets read through gh, or, with --offline, validates the committed
-files without any network call. Prints one fixed line and never a token,
-header, path or exception text. Exit status 0: PASS; 1: FAIL; 2: the check
-could not run.
+Compares the committed repository rulesets under .github/rulesets/ and the
+committed settings in .github/repository-settings.json with the live
+repository read through gh, or, with --offline, validates the committed files
+without any network call. --apply creates or updates both rulesets, patches
+the settings, enables immutable releases when needed, and removes the legacy
+branch protection last. --probe proves the tag ruleset refuses a forced move
+and a delete. Prints one fixed line and never a token, header, path or
+exception text. Exit status 0: PASS; 1: FAIL; 2: the check could not run.
 """
 
 import argparse
@@ -35,6 +38,13 @@ OWNER_STEP = "owner-step"
 
 # Bounds on the committed files and the API responses.
 LIMIT = 64 * 1024
+
+# The seven repository settings the committed wrapper pins.
+SETTINGS_KEYS = (
+    "default_branch", "allow_merge_commit", "allow_squash_merge",
+    "allow_rebase_merge", "delete_branch_on_merge", "allow_update_branch",
+    "allow_auto_merge",
+)
 
 # The fields the server assigns; the comparison ignores them.
 SERVER_FIELDS = frozenset((
@@ -131,6 +141,26 @@ def rulesets(root):
     return loaded
 
 
+def settings(root):
+    """The committed settings wrapper, validated."""
+    value = json_file(os.path.join(
+        root, ".github", "repository-settings.json"))
+    if not isinstance(value, dict):
+        raise Stop(COMMITTED)
+    pinned = value.get("settings")
+    if not isinstance(pinned, dict) or set(pinned) != set(SETTINGS_KEYS):
+        raise Stop(COMMITTED)
+    branch = pinned["default_branch"]
+    if not isinstance(branch, str) or not branch:
+        raise Stop(COMMITTED)
+    for key in SETTINGS_KEYS[1:]:
+        if not isinstance(pinned[key], bool):
+            raise Stop(COMMITTED)
+    if not isinstance(value.get("immutable_releases"), bool):
+        raise Stop(COMMITTED)
+    return value
+
+
 def gh(*arguments, body=None):
     """The exit status and bounded stdout of one gh call."""
     command = ["gh", *arguments]
@@ -159,12 +189,20 @@ def gh(*arguments, body=None):
     return child.returncode, out
 
 
-def api(path, method="GET", body=None, allow_404=False):
-    """The status and parsed body of one gh api call; 404 is optional."""
+def attempt(path, method="GET", body=None):
+    """The HTTP status and parsed body of one gh api call.
+
+    A 2xx is status 0. A refused write keeps its status so the probe can
+    require a non-2xx without treating it as an error.
+    """
     arguments = ["api", "-X", method, path]
     if body is not None:
         arguments += ["--input", "-"]
     returncode, out = gh(*arguments, body=body)
+    if not out.strip():
+        if returncode == 0:
+            return 0, None
+        raise Stop(API)
     try:
         value = json.loads(out.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -172,9 +210,46 @@ def api(path, method="GET", body=None, allow_404=False):
     if returncode == 0:
         return 0, value
     status = value.get("status") if isinstance(value, dict) else None
-    if str(status) == "404" and allow_404:
+    try:
+        return int(status), value
+    except (TypeError, ValueError):
+        raise Stop(API)
+
+
+def api(path, method="GET", body=None, allow_404=False):
+    """The status and parsed body of one gh api call; 404 is optional."""
+    status, value = attempt(path, method, body)
+    if status == 0:
+        return 0, value
+    if status == 404 and allow_404:
         return 404, None
     raise Stop(API)
+
+
+def listing():
+    """The live repository rulesets by name, as ids."""
+    status, listed = api(
+        "repos/{owner}/{repo}/rulesets?includes_parents=false&per_page=100")
+    if not isinstance(listed, list):
+        raise Stop(API)
+    by_name = {}
+    for item in listed:
+        if isinstance(item, dict) and item.get("source_type") == "Repository":
+            name = item.get("name")
+            if isinstance(name, str):
+                by_name[name] = item.get("id")
+    return by_name
+
+
+def immutable_enabled():
+    """The live immutable-release flag; a 404 means disabled."""
+    status, value = api(
+        "repos/{owner}/{repo}/immutable-releases", allow_404=True)
+    if status == 404:
+        return False
+    if not isinstance(value, dict) or not isinstance(value.get("enabled"), bool):
+        raise Stop(API)
+    return value["enabled"]
 
 
 def drift(committed, live):
@@ -262,26 +337,14 @@ def contracts(root, committed):
     return None
 
 
-def check_live(committed):
-    """Compare every committed ruleset with its live counterpart."""
-    _, listed = api(
-        "repos/{owner}/{repo}/rulesets?includes_parents=false&per_page=100")
-    if not isinstance(listed, list):
-        raise Stop(API)
-    repository = [item for item in listed
-                  if isinstance(item, dict)
-                  and item.get("source_type") == "Repository"]
-    by_name = {}
-    for item in repository:
-        name = item.get("name")
-        if isinstance(name, str):
-            by_name[name] = item
+def check_live(committed, config):
+    """Compare every committed ruleset and setting with the live state."""
+    by_name = listing()
     for ruleset in committed:
         name = ruleset["name"]
-        item = by_name.get(name)
-        if item is None:
+        if name not in by_name:
             return 1, "FAIL reason=%s field=ruleset.%s" % (DRIFT, name)
-        ident = item.get("id")
+        ident = by_name[name]
         if not isinstance(ident, int):
             raise Stop(API)
         status, live = api(
@@ -299,14 +362,71 @@ def check_live(committed):
         if field is not None:
             return 1, "FAIL reason=%s field=%s" % (DRIFT, field)
     committed_names = {ruleset["name"] for ruleset in committed}
-    for item in repository:
-        if item.get("name") not in committed_names:
+    for name in by_name:
+        if name not in committed_names:
             return 1, "FAIL reason=%s field=ruleset.extra" % DRIFT
+    status, repo = api("repos/{owner}/{repo}")
+    if not isinstance(repo, dict):
+        raise Stop(API)
+    for key in SETTINGS_KEYS:
+        if repo.get(key) != config["settings"][key]:
+            return 1, "FAIL reason=%s field=settings.%s" % (DRIFT, key)
+    enabled = immutable_enabled()
+    if enabled != config["immutable_releases"]:
+        return 1, "FAIL reason=%s field=settings.immutable_releases" % DRIFT
     status, _ = api("repos/{owner}/{repo}/branches/main/protection",
                     allow_404=True)
     if status == 0:
         return 1, "FAIL reason=%s field=legacy.protection" % DRIFT
-    return 0, "PASS rulesets=%d legacy=absent" % len(committed)
+    return 0, "PASS rulesets=%d settings=%d immutable=%s legacy=absent" % (
+        len(committed), len(SETTINGS_KEYS),
+        "enabled" if enabled else "disabled")
+
+
+def admin():
+    """Refuse a token without repository administration before any write."""
+    status, repo = api("repos/{owner}/{repo}")
+    if not isinstance(repo, dict):
+        raise Stop(API)
+    permissions = repo.get("permissions")
+    if not isinstance(permissions, dict) or permissions.get("admin") is not True:
+        raise Stop(NOT_ADMIN)
+
+
+def put_immutable():
+    """Enable immutable releases; False when the write is refused."""
+    returncode, _ = gh(
+        "api", "-X", "PUT", "repos/{owner}/{repo}/immutable-releases")
+    return returncode == 0
+
+
+def apply(config, committed):
+    """Create or update both rulesets, patch settings, delete legacy last."""
+    admin()
+    by_name = listing()
+    for ruleset in committed:
+        body = json.dumps(ruleset).encode("utf-8")
+        ident = by_name.get(ruleset["name"])
+        if ident is None:
+            api("repos/{owner}/{repo}/rulesets", method="POST", body=body)
+        else:
+            if not isinstance(ident, int):
+                raise Stop(API)
+            api("repos/{owner}/{repo}/rulesets/%d" % ident,
+                method="PUT", body=body)
+    api("repos/{owner}/{repo}", method="PATCH",
+        body=json.dumps(config["settings"]).encode("utf-8"))
+    if config["immutable_releases"] and not immutable_enabled():
+        if not put_immutable():
+            return 1, "FAIL reason=%s field=immutable-releases" % OWNER_STEP
+    status, _ = api("repos/{owner}/{repo}/branches/main/protection",
+                    method="DELETE", allow_404=True)
+    legacy = "removed" if status == 0 else "absent"
+    outcome, line = check_live(committed, config)
+    if outcome != 0:
+        return outcome, line
+    return 0, "PASS applied rulesets=%d settings=%d legacy=%s" % (
+        len(committed), len(SETTINGS_KEYS), legacy)
 
 
 def check(arguments):
@@ -322,15 +442,19 @@ def check(arguments):
         raise Stop(USAGE)
     root = parsed.root or checkout()
     committed = rulesets(root)
+    config = settings(root)
     if parsed.offline:
         field = contracts(root, committed)
         if field is not None:
             return 1, "FAIL reason=%s field=%s" % (DRIFT, field)
-        return 0, "PASS rulesets=%d" % len(committed)
-    if parsed.apply or parsed.probe:
-        # The mutating modes arrive with the settings and probe work.
+        return 0, "PASS rulesets=%d settings=%d" % (
+            len(committed), len(SETTINGS_KEYS))
+    if parsed.apply:
+        return apply(config, committed)
+    if parsed.probe:
+        # The refusal probe arrives with the probe work.
         raise Stop(USAGE)
-    return check_live(committed)
+    return check_live(committed, config)
 
 
 def main():
