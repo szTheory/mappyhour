@@ -78,6 +78,9 @@ jobs:
             fi
             sleep 20
           done
+          # Persist the confirmed value: the receipt must not lose it to a
+          # later read error.
+          echo "IMMUTABLE=1" >>"$GITHUB_ENV"
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -108,9 +111,20 @@ jobs:
               --jq .sha 2>/dev/null) || tag_revision=
           fi
           immutable=false
-          if [ -n "${TAG:-}" ]; then
-            immutable=$(gh release view "$TAG" --repo "$REPO" \
-              --json isImmutable --jq .isImmutable 2>/dev/null) || immutable=false
+          if [ -n "${IMMUTABLE:-}" ]; then
+            immutable=true
+          elif [ -n "${TAG:-}" ]; then
+            # Fallback only: the poll step persists the confirmed value.
+            if polled=$(gh release view "$TAG" --repo "$REPO" \
+                --json isImmutable --jq .isImmutable 2>/dev/null); then
+              if [ "$polled" = true ]; then
+                immutable=true
+              fi
+            elif [ "$result" = pass ]; then
+              # A passing receipt cannot claim immutability it could not read.
+              result=fail
+              stage=publish
+            fi
           fi
           subject=${SUBJECT_DIGEST:-}
           if [ -z "$subject" ] && [ -n "${ARCHIVE:-}" ] && [ -f "$ARCHIVE.sha256" ]; then
