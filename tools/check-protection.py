@@ -180,11 +180,17 @@ def api(path, method="GET", body=None, allow_404=False):
 def drift(committed, live):
     """The first drifted field path, or None."""
     name = committed["name"]
+    bypass_state = live.get("current_user_can_bypass")
     live = {key: value for key, value in live.items()
             if key not in SERVER_FIELDS}
     for key in ("name", "target", "enforcement", "conditions"):
         if key in committed and committed[key] != live.get(key):
             return "ruleset.%s.%s" % (name, key)
+    if "bypass_actors" in live:
+        if committed.get("bypass_actors") != live["bypass_actors"]:
+            return "ruleset.%s.bypass_actors" % name
+    elif bypass_state != "never":
+        raise Stop(BYPASS_UNVERIFIED)
     want = {rule["type"]: rule.get("parameters", {})
             for rule in committed["rules"]}
     got = {rule["type"]: rule.get("parameters", {})
@@ -195,6 +201,64 @@ def drift(committed, live):
         for parameter, value in parameters.items():
             if got[kind].get(parameter) != value:
                 return "ruleset.%s.%s.%s" % (name, kind, parameter)
+    return None
+
+
+def status_context(ruleset):
+    """The committed required check context, or None."""
+    for rule in ruleset["rules"]:
+        if rule["type"] == "required_status_checks":
+            parameters = rule.get("parameters", {})
+            checks = parameters.get("required_status_checks")
+            if isinstance(checks, list) and checks and isinstance(checks[0], dict):
+                return checks[0].get("context")
+    return None
+
+
+def gate_job(root):
+    """The job name whose block carries `if: always()`."""
+    lines = read(os.path.join(
+        root, ".github", "workflows", "ci.yml")).splitlines()
+    jobs = {}
+    current = None
+    inside = False
+    for line in lines:
+        if line.strip() == "jobs:":
+            inside = True
+            continue
+        if not inside:
+            continue
+        if (line.startswith("  ") and not line.startswith("    ")
+                and line.rstrip().endswith(":")):
+            current = line.strip()[:-1]
+            jobs[current] = []
+        elif current is not None and line.startswith("    "):
+            jobs[current].append(line.strip())
+    gates = [name for name, body in jobs.items()
+             if any(item.startswith("if:") and "always()" in item
+                    for item in body)]
+    if len(gates) != 1:
+        raise Stop(COMMITTED)
+    return gates[0]
+
+
+def codeowners(root):
+    """The stripped lines of the committed CODEOWNERS."""
+    return {line.strip() for line in read(
+        os.path.join(root, ".github", "CODEOWNERS")).splitlines()}
+
+
+def contracts(root, committed):
+    """The first static contract drift, or None."""
+    main = next((ruleset for ruleset in committed
+                 if ruleset.get("name") == "main"), None)
+    if main is None or status_context(main) != gate_job(root):
+        return "contract.ci_gate"
+    routes = codeowners(root)
+    for route in ("/.github/ @szTheory", "/tools/ @szTheory",
+                  "/tests/ @szTheory"):
+        if route not in routes:
+            return "contract.codeowners"
     return None
 
 
@@ -234,7 +298,15 @@ def check_live(committed):
         field = drift(ruleset, live)
         if field is not None:
             return 1, "FAIL reason=%s field=%s" % (DRIFT, field)
-    return 0, "PASS rulesets=%d" % len(committed)
+    committed_names = {ruleset["name"] for ruleset in committed}
+    for item in repository:
+        if item.get("name") not in committed_names:
+            return 1, "FAIL reason=%s field=ruleset.extra" % DRIFT
+    status, _ = api("repos/{owner}/{repo}/branches/main/protection",
+                    allow_404=True)
+    if status == 0:
+        return 1, "FAIL reason=%s field=legacy.protection" % DRIFT
+    return 0, "PASS rulesets=%d legacy=absent" % len(committed)
 
 
 def check(arguments):
@@ -248,8 +320,12 @@ def check(arguments):
     parsed = parser.parse_args(arguments)
     if parsed.offline and (parsed.apply or parsed.probe):
         raise Stop(USAGE)
-    committed = rulesets(parsed.root or checkout())
+    root = parsed.root or checkout()
+    committed = rulesets(root)
     if parsed.offline:
+        field = contracts(root, committed)
+        if field is not None:
+            return 1, "FAIL reason=%s field=%s" % (DRIFT, field)
         return 0, "PASS rulesets=%d" % len(committed)
     if parsed.apply or parsed.probe:
         # The mutating modes arrive with the settings and probe work.
