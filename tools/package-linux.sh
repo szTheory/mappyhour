@@ -35,7 +35,9 @@ trap 'exit 1' HUP INT TERM
 # The image is reused while the committed Dockerfile is unchanged.
 image=mappyhour-pkg-build:ubuntu22.04
 git show "$revision:tools/package-linux.Dockerfile" >"$work/Dockerfile"
-base=$(sed -n 's/^FROM ubuntu@\(sha256:[0-9a-f]\{64\}\)$/\1/p' "$work/Dockerfile")
+# The codename tag is optional so a historical revision with a bare digest
+# still builds.
+base=$(sed -n 's/^FROM ubuntu\(:[^@ ]*\)\{0,1\}@\(sha256:[0-9a-f]\{64\}\)$/\2/p' "$work/Dockerfile")
 [ -n "$base" ] || { printf '%s\n' 'package: the base is not pinned' >&2; exit 1; }
 recipe=$(shasum -a 256 <"$work/Dockerfile" | cut -d ' ' -f 1)
 built=$(docker image inspect \

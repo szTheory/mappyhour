@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: Apache-2.0
+"""usage: maintenance_config.py
+
+Checks the committed Dependabot configuration, both Docker base lines and the
+package script's base extraction. The Dockerfiles name a codename tag before the
+digest, so Dependabot refreshes the digest on the same release line, and the sed
+accepts both the tagged and the historical untagged form. It shows the committed
+shape is what is intended, not that Dependabot has run.
+"""
+
+import os
+import re
+import subprocess
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+LIMIT = 64 * 1024
+TOKEN = "maintenance config:"
+
+ENTRY = re.compile(r'^  - package-ecosystem: "?([a-z-]+)"?\s*$')
+DOCKER_BASE = re.compile(r'^FROM ubuntu:([a-z][a-z0-9]*)@sha256:([0-9a-f]{64})$')
+DIRECTORY = re.compile(r'^\s+directory:\s*"?([^"\s]+)"?\s*$')
+INTERVAL = re.compile(r'^\s+interval:\s*"?([a-z]+)"?\s*$')
+LIMIT_LINE = re.compile(r'^\s+open-pull-requests-limit:\s*(\d+)\s*$')
+DAYS = re.compile(r'^\s+default-days:\s*(\d+)\s*$')
+APPLIES = re.compile(r'^\s+applies-to:\s*"?([a-z-]+)"?\s*$')
+PATTERNS = re.compile(r'^\s+patterns:\s*\["([^"]*)"\]\s*$')
+
+PACKAGE_DOCKERFILE = "tools/package-linux.Dockerfile"
+RETROARCH_DOCKERFILE = "tools/retroarch-check.Dockerfile"
+PACKAGE_SCRIPT = "tools/package-linux.sh"
+
+PACKAGE_TAG = "jammy"
+PACKAGE_DIGEST = \
+    "b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"
+RETROARCH_TAG = "resolute"
+RETROARCH_DIGEST = \
+    "a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
+
+# The one expression the package script uses: an optional codename tag between
+# the image name and the digest, with the digest as the captured value.
+SED_EXPRESSION = \
+    r's/^FROM ubuntu\(:[^@ ]*\)\{0,1\}@\(sha256:[0-9a-f]\{64\}\)$/\2/p'
+SED_FAILURE = "package: the base is not pinned"
+
+
+def read(relative):
+    """The UTF-8 text at relative, bounded and fixed on failure."""
+    path = os.path.join(ROOT, relative)
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read(LIMIT + 1)
+    except OSError:
+        raise AssertionError(TOKEN + " cannot read " + relative)
+    assert len(data) <= LIMIT, TOKEN + " too large " + relative
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise AssertionError(TOKEN + " not UTF-8 " + relative)
+
+
+def nested(lines, key):
+    """The lines nested under the first `key:` line."""
+    for index, line in enumerate(lines):
+        if line.strip() == key:
+            body = []
+            for item in lines[index + 1:]:
+                if item.strip() and len(item) - len(item.lstrip()) <= 4:
+                    break
+                body.append(item)
+            return body
+    return None
+
+
+def check_dependabot(text):
+    """The Dependabot file has two weekly grouped ecosystems with a cooldown."""
+    lines = text.splitlines()
+    assert "version: 2" in [line.strip() for line in lines], \
+        TOKEN + " the version is not 2"
+    starts = [index for index, line in enumerate(lines) if ENTRY.match(line)]
+    assert len(starts) == 2, TOKEN + " expected two package-ecosystem entries"
+    blocks = []
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(lines)
+        blocks.append((ENTRY.match(lines[start]).group(1), lines[start:end]))
+    assert [name for name, _ in blocks] == ["github-actions", "docker"], \
+        TOKEN + " expected github-actions then docker"
+    directories = {"github-actions": "/", "docker": "/tools"}
+    for name, block in blocks:
+        body = block[1:]
+        found = [DIRECTORY.match(line).group(1) for line in body
+                 if DIRECTORY.match(line)]
+        assert found == [directories[name]], \
+            TOKEN + " the %s directory is not %s" % (name, directories[name])
+        assert "schedule:" in [line.strip() for line in body], \
+            TOKEN + " the %s entry has no schedule" % name
+        found = [INTERVAL.match(line).group(1) for line in body
+                 if INTERVAL.match(line)]
+        assert found == ["weekly"], \
+            TOKEN + " the %s schedule is not weekly" % name
+        group = nested(body, "groups:")
+        assert group is not None, TOKEN + " the %s entry has no groups" % name
+        found = [APPLIES.match(line).group(1) for line in group
+                 if APPLIES.match(line)]
+        assert found == ["version-updates"], \
+            TOKEN + " the %s group does not apply to version updates" % name
+        found = [PATTERNS.match(line).group(1) for line in group
+                 if PATTERNS.match(line)]
+        assert found == ["*"], TOKEN + " the %s group does not match every update" \
+            % name
+        cooldown = nested(body, "cooldown:")
+        assert cooldown is not None, \
+            TOKEN + " the %s entry has no cooldown" % name
+        found = [DAYS.match(line).group(1) for line in cooldown
+                 if DAYS.match(line)]
+        assert found == ["3"], TOKEN + " the %s cooldown is not three days" % name
+        found = [LIMIT_LINE.match(line).group(1) for line in body
+                 if LIMIT_LINE.match(line)]
+        assert found == ["5"], \
+            TOKEN + " the %s pull-request limit is not five" % name
+
+
+def check_dockerfile(text, tag, digest):
+    """The file has one base line: the codename tag and the pinned digest."""
+    found = [DOCKER_BASE.match(line) for line in text.splitlines()]
+    found = [match.groups() for match in found if match]
+    assert len(found) == 1, TOKEN + " expected one tagged base line"
+    assert found[0] == (tag, digest), \
+        TOKEN + " the base is not %s@sha256:%s" % (tag, digest)
+
+
+def run_sed(expression, line):
+    """The output of the expression on one input line."""
+    done = subprocess.run(["sed", "-n", expression], input=line.encode("utf-8"),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert done.returncode == 0, TOKEN + " sed failed"
+    return done.stdout.decode("utf-8")
+
+
+def check_sed(script):
+    """The script extracts the digest from the tagged and the untagged forms."""
+    assert SED_EXPRESSION in script, \
+        TOKEN + " the sed does not accept an optional tag"
+    assert SED_FAILURE in script, TOKEN + " the sed failure line is missing"
+    expected = "sha256:" + "a" * 64 + "\n"
+    for line in ("FROM ubuntu:jammy@sha256:" + "a" * 64 + "\n",
+                 "FROM ubuntu@sha256:" + "a" * 64 + "\n"):
+        assert run_sed(SED_EXPRESSION, line) == expected, \
+            TOKEN + " the sed did not extract the digest"
+
+
+def main():
+    cases = 0
+    check_dependabot(read(".github/dependabot.yml"))
+    cases += 1
+    check_dockerfile(read(PACKAGE_DOCKERFILE), PACKAGE_TAG, PACKAGE_DIGEST)
+    cases += 1
+    check_dockerfile(read(RETROARCH_DOCKERFILE), RETROARCH_TAG, RETROARCH_DIGEST)
+    cases += 1
+    check_sed(read(PACKAGE_SCRIPT))
+    cases += 1
+    print("maintenance config ok cases=%d" % cases)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,28 @@
+# Dependabot proposes the action pins and the Docker base digests. Each
+# ecosystem is grouped so a week's updates arrive as one pull request, and the
+# cooldown keeps a release from being adopted on its first day.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns: ["*"]
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "docker"
+    directory: "/tools"
+    schedule:
+      interval: "weekly"
+    groups:
+      docker:
+        applies-to: version-updates
+        patterns: ["*"]
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5

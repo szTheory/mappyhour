@@ -2,7 +2,7 @@
 #
 # The frontend for tools/retroarch-check.sh: a pinned RetroArch on a pinned base
 # and a dated package snapshot.
-FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM ubuntu:resolute@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ENV DEBIAN_FRONTEND=noninteractive
 RUN test -s /usr/share/keyrings/ubuntu-archive-keyring.gpg \
     && rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* \
