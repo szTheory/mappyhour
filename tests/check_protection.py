@@ -5,12 +5,13 @@ Plants ruleset, settings and probe drift against tools/check-protection.py
 with a fake gh on PATH: the unchanged committed state passes first, then a
 changed approval count, a disabled rule, a bypass actor, a changed check
 context, a disabled ruleset, a missing tags ruleset, an extra ruleset, legacy
-protection, malformed committed JSON, a missing gh and a 404 are each refused
-with their exact line. The apply cases assert the write order, the settings
-patch body, idempotence and the admin guard from the request log; the probe
-cases assert the refused move and delete, the teardown and the leftover-tag
-recovery. It shows these planted cases are refused, not that every encoding
-of drift would be.
+protection, malformed committed JSON, malformed API bodies, a missing gh and a
+404 are each refused with their exact line. A weakened committed main ruleset
+is refused in every mode and --apply deletes no legacy protection. The apply
+cases assert the write order, the settings patch body, idempotence and the
+admin guard from the request log; the probe cases assert the refused move and
+delete, the teardown and the leftover-tag recovery. It shows these planted
+cases are refused, not that every encoding of drift would be.
 """
 
 import json
@@ -586,6 +587,50 @@ def main():
             stream.write(text.replace(route_line, ""))
         stand.expect(1, "FAIL reason=drift field=contract.codeowners", {},
                      ["--offline", "--root", root])
+
+        # A weakened committed main ruleset is refused in every mode, and
+        # --apply deletes no legacy protection.
+        def weakened(name, mutate):
+            root = stand.copy(name)
+            path = os.path.join(root, ".github", "rulesets", "main.json")
+            with open(path, encoding="utf-8") as stream:
+                value = json.load(stream)
+            mutate(value)
+            with open(path, "w", encoding="utf-8") as stream:
+                json.dump(value, stream)
+            return root
+
+        def disable(value):
+            value["enforcement"] = "disabled"
+
+        def drop_delete(value):
+            value["rules"] = [rule for rule in value["rules"]
+                              if rule["type"] != "deletion"]
+
+        def add_bypass(value):
+            value["bypass_actors"] = [{"actor_id": 1, "actor_type": "User",
+                                       "bypass_mode": "always"}]
+
+        def retarget(value):
+            value["conditions"]["ref_name"]["include"] = ["refs/heads/other"]
+
+        def approve(value):
+            for rule in value["rules"]:
+                if rule["type"] == "pull_request":
+                    rule["parameters"]["required_approving_review_count"] = 1
+
+        for name, mutate in (("weaken-disabled", disable),
+                             ("weaken-delete", drop_delete),
+                             ("weaken-bypass", add_bypass),
+                             ("weaken-retarget", retarget),
+                             ("weaken-approve", approve)):
+            root = weakened(name, mutate)
+            stand.expect(2, "ERROR reason=committed", {},
+                         ["--offline", "--root", root])
+            log = stand.expect(2, "ERROR reason=committed",
+                               state(legacy="present"),
+                               ["--apply", "--root", root])
+            assert not os.path.exists(log), log
 
         # The first apply: POST both rulesets, PATCH settings, delete legacy.
         log = stand.expect(

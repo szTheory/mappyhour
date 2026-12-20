@@ -55,6 +55,12 @@ SERVER_FIELDS = frozenset((
     "_links", "current_user_can_bypass",
 ))
 
+# The rules a committed ruleset must carry to protect refs/heads/main.
+MAIN_RULES = frozenset((
+    "deletion", "non_fast_forward", "pull_request",
+    "required_linear_history", "required_status_checks",
+))
+
 
 class Stop(Exception):
     """The check cannot run; the argument is one of the reasons above."""
@@ -340,6 +346,33 @@ def contracts(root, committed):
     return None
 
 
+def require_main_protection(root, committed):
+    """Refuse unless a committed active ruleset protects refs/heads/main.
+
+    --apply deletes legacy branch protection last, so every mode proves first
+    that the committed set it would apply leaves main protected.
+    """
+    gate = gate_job(root)
+    for ruleset in committed:
+        if (ruleset.get("target") != "branch"
+                or ruleset.get("enforcement") != "active"
+                or ruleset.get("bypass_actors") != []):
+            continue
+        if "refs/heads/main" not in ruleset["conditions"]["ref_name"]["include"]:
+            continue
+        rules = {rule["type"]: rule.get("parameters", {})
+                 for rule in ruleset["rules"]}
+        if not MAIN_RULES <= set(rules):
+            continue
+        if status_context(ruleset) != gate:
+            continue
+        if rules["pull_request"].get(
+                "required_approving_review_count") != 0:
+            continue
+        return
+    raise Stop(COMMITTED)
+
+
 def check_live(committed, config):
     """Compare every committed ruleset and setting with the live state."""
     by_name = listing()
@@ -403,7 +436,7 @@ def put_immutable():
     return returncode == 0
 
 
-def apply(config, committed):
+def apply(root, config, committed):
     """Create or update both rulesets, patch settings, delete legacy last."""
     admin()
     by_name = listing()
@@ -422,6 +455,9 @@ def apply(config, committed):
     if config["immutable_releases"] and not immutable_enabled():
         if not put_immutable():
             return 1, "FAIL reason=%s field=immutable-releases" % OWNER_STEP
+    # Never delete the legacy protection unless the committed set leaves main
+    # protected.
+    require_main_protection(root, committed)
     status, _ = api("repos/{owner}/{repo}/branches/main/protection",
                     method="DELETE", allow_404=True)
     legacy = "removed" if status == 0 else "absent"
@@ -557,8 +593,9 @@ def refusals(main, other):
     return move != 0 and not moved and delete != 0
 
 
-def probe(config, committed):
+def probe(root, config, committed):
     """Prove the tag ruleset refuses a forced move and a delete."""
+    require_main_protection(root, committed)
     admin()
     ident, live = tag_ruleset()
     if probe_exists():
@@ -592,16 +629,17 @@ def check(arguments):
     root = parsed.root or checkout()
     committed = rulesets(root)
     config = settings(root)
+    field = contracts(root, committed)
+    if field is not None:
+        return 1, "FAIL reason=%s field=%s" % (DRIFT, field)
+    require_main_protection(root, committed)
     if parsed.offline:
-        field = contracts(root, committed)
-        if field is not None:
-            return 1, "FAIL reason=%s field=%s" % (DRIFT, field)
         return 0, "PASS rulesets=%d settings=%d" % (
             len(committed), len(SETTINGS_KEYS))
     if parsed.apply:
-        return apply(config, committed)
+        return apply(root, config, committed)
     if parsed.probe:
-        return probe(config, committed)
+        return probe(root, config, committed)
     return check_live(committed, config)
 
 
