@@ -70,9 +70,9 @@ jobs:
       - run: tools/check.sh
 
   # Shift-left protection: a release is refused if the live rulesets or
-  # settings drifted from the committed JSON. Without the owner's PAT the job
-  # prints one fixed skip line and passes, so a fork or an unconfigured
-  # checkout is not blocked.
+  # settings drifted from the committed JSON. On this repository a missing
+  # PROTECTION_TOKEN fails the job, so a release cannot skip the check; a fork
+  # (another repository) prints one fixed skip line and passes.
   protection:
     needs: resolve
     runs-on: ubuntu-24.04
@@ -83,12 +83,17 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ secrets.PROTECTION_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
           if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
             printf '%s\n' 'protection-drift: SKIPPED reason=not-a-release'
             exit 0
           fi
           if [ -z "${GH_TOKEN:-}" ]; then
+            if [ "$REPO" = "szTheory/mappyhour" ]; then
+              printf '%s\n' 'protection-drift: FAIL reason=no-token' >&2
+              exit 1
+            fi
             printf '%s\n' 'protection-drift: SKIPPED reason=no-token'
             exit 0
           fi

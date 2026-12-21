@@ -76,14 +76,18 @@ A working token prints:
 protection-check: PASS rulesets=2 settings=7 immutable=enabled legacy=absent
 ```
 
-Without the secret the same job prints `protection-drift: SKIPPED reason=no-token`
-and passes; a fork or a checkout without the secret is never blocked.
+The scheduled drift job prints `protection-drift: SKIPPED reason=no-token` and
+passes when the secret is absent; a fork or a checkout without the secret is
+never blocked there. The release preflight is stricter: on `szTheory/mappyhour`
+a missing secret fails the job with `protection-drift: FAIL reason=no-token`,
+so a release cannot be cut without the drift check. A fork still skips it.
 
 ## When it fails
 
 | Line | Meaning | Fix |
 |------|---------|-----|
-| `protection-drift: SKIPPED reason=no-token` | the secret is absent | store it as above |
+| `protection-drift: SKIPPED reason=no-token` | the secret is absent on the scheduled or a fork run | store it as above |
+| `protection-drift: FAIL reason=no-token` | the secret is absent on a release preflight for this repository | store it as above |
 | `protection-check: ERROR reason=settings-unverified` | the token cannot read the merge settings (they are omitted from the response) | grant **Contents: Read and write**; Administration read alone does not expose them |
 | `protection-check: ERROR reason=bypass-unverified` | the token cannot read `bypass_actors` | confirm Administration is Read-only on this repository |
 | `protection-check: ERROR reason=gh` or `reason=api` | the token is expired, revoked or scoped to another repository | issue a new token and replace the secret |
