@@ -128,7 +128,7 @@ clamp path cannot hide an arithmetic defect.
 | Release | a 96-sample linear level ramp on off, volume change and PC3 release, then exact 0 | invented |
 | Gain step bound | at most 168 per sample in the four-voice mix, 166 for the single tone | invented |
 | Timbre or period change bound | the emitted sample changes by at most twice the channel level | invented |
-| Absolute mean over one cycle | at most three quarters of the level | invented |
+| Absolute mean over one cycle | at most three quarters of the level when `2 * (period + 1)` is a multiple of eight; otherwise the eight slots are unequal and no bound beyond the level is claimed | invented |
 | Frame-lag autocorrelation | at most 0.25 at lag 801 samples | invented |
 
 ## PCM

@@ -189,9 +189,14 @@ void mappy_sound_tone(MappySound *sound, uint8_t timbre, uint8_t period,
     MappyRetail *retail = &sound->retail;
     MappyVoice *voice = &retail->voice[0];
     /* A tone that starts from silence attacks at full level and phase 0; a
-     * tone replacing a sounding one ramps from the level it had. */
-    int from_silence = retail->mode != 1 || !voice->enabled;
-    int32_t level = from_silence ? 0 : level_at(voice, retail->origin, sample);
+     * tone replacing a sounding one ramps from the magnitude it had. A voice
+     * at volume 0 is silent, so a following tone attacks rather than ramping
+     * from zero. level_from and level_to are magnitudes; level_at applies the
+     * sign once at render time. */
+    int from_silence = retail->mode != 1 || !voice->enabled ||
+                       voice->level_to == 0;
+    int32_t level = from_silence ? 0 :
+        voice_gain(voice, retail->origin, sample);
 
     snapshot_previous(retail);
     for (size_t i = 0; i < sizeof(retail->voice) / sizeof(retail->voice[0]); ++i)
@@ -214,6 +219,15 @@ void mappy_sound_tone(MappySound *sound, uint8_t timbre, uint8_t period,
     voice->level_from = from_silence ? voice->level_to : (int16_t)level;
     if (from_silence)
         voice->phase = 0;
+    /* A tone takes over the channel and renders only voice 0. Clear the other
+     * three so a later noise command does not read stale enable and level
+     * state as if those voices had been sounding under the tone. */
+    for (size_t i = 1; i < sizeof(retail->voice) / sizeof(retail->voice[0]);
+         ++i) {
+        retail->voice[i].enabled = 0;
+        retail->voice[i].level_from = 0;
+        retail->voice[i].level_to = 0;
+    }
     retail->origin = sample;
     retail->steps = 0;
 }
@@ -223,19 +237,18 @@ void mappy_sound_silence(MappySound *sound, uint64_t sample)
     MappyRetail *retail = &sound->retail;
     int32_t level[4];
 
-    /* The level each voice had at the command sample, before it is changed. */
+    /* The level each voice had at the command sample, before it is changed.
+     * level_from holds magnitudes; the square or LFSR sign is applied once at
+     * render time, so a release that begins in a voice's low half keeps its
+     * sign instead of flipping polarity. */
     for (int i = 0; i < 3; ++i)
         level[i] = retail->voice[i].enabled ?
-            level_at(&retail->voice[i], retail->origin, sample) : 0;
+            voice_gain(&retail->voice[i], retail->origin, sample) : 0;
     snapshot_previous(retail);
     lfsr_advance(&retail->lfsr, &retail->steps, retail->origin,
                  retail->voice[3].period, retail->select, sample);
-    if (retail->voice[3].enabled) {
-        int32_t gain = voice_gain(&retail->voice[3], retail->origin, sample);
-        level[3] = (retail->lfsr & 1u) ? gain : -gain;
-    } else {
-        level[3] = 0;
-    }
+    level[3] = retail->voice[3].enabled ?
+        voice_gain(&retail->voice[3], retail->origin, sample) : 0;
 
     for (int i = 0; i < 4; ++i) {
         MappyVoice *voice = &retail->voice[i];
@@ -262,19 +275,18 @@ void mappy_sound_noise(MappySound *sound, const uint8_t payload[9],
     }
     for (int i = 0; i < 3; ++i)
         if (was_enabled[i])
-            old_level[i] = level_at(&retail->voice[i], retail->origin, sample);
+            old_level[i] = voice_gain(&retail->voice[i], retail->origin,
+                                      sample);
 
     snapshot_previous(retail);
     for (int i = 0; i < 4; ++i)
         advance_voice(&retail->voice[i], retail->origin, sample);
     lfsr_advance(&retail->lfsr, &retail->steps, retail->origin,
                  retail->voice[3].period, retail->select, sample);
-    /* The noise voice's level at the command sample uses the LFSR polarity,
-     * not a timbre mask. */
-    if (was_enabled[3]) {
-        int32_t gain = voice_gain(&retail->voice[3], retail->origin, sample);
-        old_level[3] = (retail->lfsr & 1u) ? gain : -gain;
-    }
+    /* old_level is a magnitude; the LFSR polarity is applied once at render
+     * time. */
+    if (was_enabled[3])
+        old_level[3] = voice_gain(&retail->voice[3], retail->origin, sample);
 
     for (int i = 0; i < 4; ++i) {
         MappyVoice *voice = &retail->voice[i];
@@ -284,7 +296,10 @@ void mappy_sound_noise(MappySound *sound, const uint8_t payload[9],
         int enable = (payload[8] >> i) & 1;
         int32_t level_to =
             enable ? (int32_t)volume * MAPPY_SOUND_NOISE_STEP : 0;
-        int from_silence = enable && !was_enabled[i];
+        /* A voice at volume 0 is silent, so a later enabling attacks rather
+         * than ramping from zero. */
+        int from_silence = enable &&
+            (!was_enabled[i] || voice->level_to == 0);
 
         if (from_silence)
             voice->phase = 0;

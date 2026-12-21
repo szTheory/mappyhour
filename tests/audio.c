@@ -271,8 +271,10 @@ static void check_click_bounds(void)
     mappy_sound_retail_render(&sound, SAMPLES, 1, 0);
     assert(SAMPLES[0] == tone_level);
 
-    /* The absolute mean over one cycle is at most three quarters of the
-     * level for every authored mask. */
+    /* The absolute mean over one cycle is at most three quarters of the level
+     * for every authored mask when the cycle is a multiple of eight. Period 23
+     * gives cycle 48, six samples per slot, where the bound is exactly tight
+     * for the seven-eighths mask. */
     for (int timbre = 0; timbre < 8; ++timbre) {
         int cycle = 2 * (MEAN_PERIOD + 1);
         int32_t sum = 0;
@@ -283,6 +285,62 @@ static void check_click_bounds(void)
             sum += SAMPLES[i];
         assert(magnitude((int)sum) * 4 <= 3 * tone_level * cycle);
     }
+
+    /* A cycle that is not a multiple of eight has unequal slots, so the
+     * three-quarters bound is not claimed there. Period 4 gives cycle 10; the
+     * seven-eighths mask FEh puts nine of the ten samples high, a mean of
+     * exactly four fifths of the level. */
+    {
+        enum { PERIOD = 4, SEVEN_EIGHTHS = 6 };
+        int cycle = 2 * (PERIOD + 1);
+        int32_t sum = 0;
+        mappy_sound_reset(&sound);
+        mappy_sound_tone(&sound, SEVEN_EIGHTHS, PERIOD, VOLUME, 0);
+        mappy_sound_retail_render(&sound, SAMPLES, (size_t)cycle, 0);
+        for (int i = 0; i < cycle; ++i)
+            sum += SAMPLES[i];
+        assert(magnitude((int)sum) * 5 == 4 * tone_level * cycle);
+    }
+}
+
+/* A release or a repeat that begins in a voice's low half keeps the sign the
+ * voice had: level_from is a magnitude and the square sign is applied once at
+ * render time. A signed level_from would flip the polarity at the onset, a
+ * full-scale discontinuity. */
+static void check_low_half_release(void)
+{
+    enum { PERIOD = 23, VOLUME = 16, LEVEL = VOLUME * MAPPY_SOUND_TONE_STEP };
+    MappySound sound;
+    int before;
+
+    /* 00h release at sample 30, in the low half of the period-23 cycle. */
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 30, 0);
+    before = SAMPLES[29];
+    assert(before == -LEVEL);
+    mappy_sound_silence(&sound, 30);
+    mappy_sound_retail_render(&sound, SAMPLES, MAPPY_SOUND_RAMP + 1, 30);
+    /* The first released sample keeps the preceding sign and level, so there
+     * is no discontinuity, and the magnitude ramps monotonically to zero. */
+    assert(SAMPLES[0] == before);
+    int previous = magnitude(SAMPLES[0]);
+    for (int i = 1; i <= MAPPY_SOUND_RAMP; ++i) {
+        int current = magnitude(SAMPLES[i]);
+        assert(current <= previous);
+        previous = current;
+    }
+    assert(SAMPLES[MAPPY_SOUND_RAMP] == 0);
+
+    /* A repeat of the same 02h at a low-half sample keeps its sign too. */
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 30, 0);
+    before = SAMPLES[29];
+    assert(before == -LEVEL);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 30);
+    mappy_sound_retail_render(&sound, SAMPLES, 1, 30);
+    assert(SAMPLES[0] == before);
 }
 
 typedef struct {
@@ -410,6 +468,49 @@ static void check_pc3_release(void)
         assert(SAMPLES[i] == 0);
 }
 
+/* A tone between two noise commands leaves the three noise squares cleared, so
+ * a later noise command enabling them attacks from off at phase 0 instead of
+ * reading stale enable and level state as if they had been sounding. */
+static void check_mode_change_clears_noise(void)
+{
+    static const uint8_t payload[9] = {3, 16, 5, 16, 7, 16, 1, 16, 0x0f};
+    MappySound sound;
+
+    mappy_sound_reset(&sound);
+    mappy_sound_noise(&sound, payload, 0); /* all four voices on */
+    mappy_sound_retail_render(&sound, SAMPLES, 40, 0);
+
+    mappy_sound_tone(&sound, 0, 23, 16, 40);
+    assert(sound.retail.voice[1].enabled == 0);
+    assert(sound.retail.voice[2].enabled == 0);
+    assert(sound.retail.voice[3].enabled == 0);
+
+    mappy_sound_noise(&sound, payload, 80);
+    for (int voice = 1; voice < 4; ++voice) {
+        assert(sound.retail.voice[voice].phase == 0);
+        assert(sound.retail.voice[voice].level_from ==
+               sound.retail.voice[voice].level_to);
+    }
+}
+
+/* A tone at volume 0 is silent, so a following tone attacks at its full level
+ * on the onset sample instead of ramping from zero. */
+static void check_zero_volume_attacks(void)
+{
+    enum { PERIOD = 23, VOLUME = 16, LEVEL = VOLUME * MAPPY_SOUND_TONE_STEP };
+    MappySound sound;
+
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, 0, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 30, 0);
+    for (int i = 0; i < 30; ++i)
+        assert(SAMPLES[i] == 0);
+
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 30);
+    mappy_sound_retail_render(&sound, SAMPLES, 1, 30);
+    assert(SAMPLES[0] == LEVEL);
+}
+
 int main(void)
 {
     memset(arena, 0x5a, sizeof(arena));
@@ -422,6 +523,9 @@ int main(void)
     check_lfsr_zero();
     check_mix_ceiling();
     check_click_bounds();
+    check_low_half_release();
+    check_mode_change_clears_noise();
+    check_zero_volume_attacks();
     check_frame_autocorrelation();
     check_retail_chunks();
     check_pc3_release();
