@@ -49,6 +49,10 @@ RELEASE_FAIL = "protection-drift: FAIL reason=no-token"
 RELEASE_REPO = "szTheory/mappyhour"
 RELEASE_REF = "ref: ${{ github.event.repository.default_branch }}"
 
+# The exact gate-jobs argument the draft receipt records. The canary proves the
+# receipt control ran, so its removal must fail the release.
+GATE_JOBS = "--gate-jobs protection,linux,platforms,package,canary"
+
 USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)")
 
 
@@ -265,6 +269,12 @@ def check_release_protection(text):
         TOKEN + " a secret is referenced in an if:"
 
 
+def check_release_gate_jobs(text):
+    """The draft receipt records every gate job, including the canary."""
+    assert GATE_JOBS in text, \
+        TOKEN + " the draft receipt does not record the canary gate job"
+
+
 def refused(function, argument, label):
     """The function raises a named AssertionError for the planted defect."""
     try:
@@ -287,6 +297,8 @@ def main():
     check_drift(drift)
     cases += 1
     check_release_protection(release)
+    cases += 1
+    check_release_gate_jobs(release)
     cases += 1
 
     # The publish is removed: the result would never reach the OpenSSF API.
@@ -405,6 +417,15 @@ def main():
                 "          REPO: ${{ github.repository }}\n"
                 "        if: ${{ secrets.PROTECTION_TOKEN != '' }}\n"),
             "release secret in if")
+    cases += 1
+
+    # The canary is dropped from the gate jobs: the receipt would not record
+    # the control that proves the receipt path ran.
+    refused(check_release_gate_jobs,
+            release.replace(
+                GATE_JOBS,
+                "--gate-jobs protection,linux,platforms,package"),
+            "canary gate job")
     cases += 1
 
     print("maintenance workflows ok cases=%d" % cases)
