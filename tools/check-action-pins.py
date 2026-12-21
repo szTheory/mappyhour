@@ -43,6 +43,11 @@ USES = re.compile(
 USES_KEY = re.compile(
     r'^(?P<indent>\s*)(?:-\s+|\?\s+)?["\']?uses["\']?\s*:')
 
+# The YAML explicit-key spelling: "? uses" on its own line, with the value on
+# the next. An action reference is never valid here, so it fails closed.
+EXPLICIT = re.compile(
+    r'^(?P<indent>\s*)(?:-\s+)?\?\s*["\']?uses["\']?\s*$')
+
 # A block scalar header: a mapping key (optionally after a step marker) whose
 # value is | or >, with an optional chomping or indentation indicator and a
 # trailing comment. The pattern deliberately accepts a leading comment marker,
@@ -142,6 +147,9 @@ def check(root):
     uses = pinned = local = 0
     for name, path in names:
         for line in outside_blocks(read(path)):
+            if EXPLICIT.match(line):
+                return 1, "FAIL reason=%s workflow=%s uses=%s" % (
+                    UNPINNED, name, "explicit")
             if not USES_KEY.match(line):
                 continue
             item = value(line)

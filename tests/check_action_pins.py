@@ -221,6 +221,11 @@ def main():
             1, "FAIL reason=unpinned workflow=empty.yml uses=empty",
             {"empty.yml": workflow("- uses:\n    actions/checkout@v4")})
 
+        # The YAML explicit-key spelling is refused, not skipped.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=explicit.yml uses=explicit",
+            {"explicit.yml": workflow("- ? uses\n  : actions/checkout@v4")})
+
         # A missing workflows directory cannot be scanned.
         stand.expect(2, "ERROR reason=workflows", None)
 
