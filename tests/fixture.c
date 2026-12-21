@@ -493,6 +493,36 @@ static void patch_crc(uint8_t *bytes, size_t size, uint32_t target)
     assert(crc32_of(bytes, size) == target);
 }
 
+/* Firmware that starts a PCM command, writes two data bytes and lowers PC3,
+ * abandoning it: pcm_unfinished must be 1 and no terminator seen. */
+static void pcm_abandon_firmware(Program *program)
+{
+    emit2(program, 0x69, 0xff);     /* MVI A,FFh */
+    emit2(program, 0x4d, 0xc5);     /* MOV MC,A: port C out */
+    emit2(program, 0x64, 0x9a);     /* ORI PC,08h: raise PC3 */
+    emit(program, 0x08);
+    lxi_d(program, MAPPY_SOUND_ADDRESS);
+    mvix_d(program, 0x1f);          /* start PCM */
+    mvix_d(program, 0x11);
+    mvix_d(program, 0x22);
+    emit2(program, 0x64, 0x8a);     /* ANI PC,F7h: lower PC3 */
+    emit(program, 0xf7);
+    jmp(program, here(program));    /* spin */
+}
+
+/* Firmware that starts a PCM command and spins without a terminator: the
+ * command is still open at the end of the run. */
+static void pcm_open_firmware(Program *program)
+{
+    emit2(program, 0x69, 0xff);
+    emit2(program, 0x4d, 0xc5);
+    emit2(program, 0x64, 0x9a);
+    emit(program, 0x08);
+    lxi_d(program, MAPPY_SOUND_ADDRESS);
+    mvix_d(program, 0x1f);
+    jmp(program, here(program));    /* spin */
+}
+
 /* Write one image to standard output. */
 static int put(const uint8_t *bytes, size_t size)
 {
@@ -533,6 +563,16 @@ int main(int argc, char **argv)
         uint8_t chr[MAPPY_CHR_SIZE] = {0};
         patch_crc(chr, sizeof(chr), 0xdb521533u);
         return put(chr, sizeof(chr));
+    }
+    if (strcmp(argv[1], "pcm-abandon") == 0 ||
+        strcmp(argv[1], "pcm-open") == 0) {
+        uint8_t firmware[MAPPY_FIRMWARE_SIZE] = {0};
+        Program program = {.code = firmware, .limit = sizeof(firmware)};
+        if (strcmp(argv[1], "pcm-abandon") == 0)
+            pcm_abandon_firmware(&program);
+        else
+            pcm_open_firmware(&program);
+        return put(firmware, sizeof(firmware));
     }
     if (strcmp(argv[1], "cart") == 0 ||
         strcmp(argv[1], "self-start") == 0 ||

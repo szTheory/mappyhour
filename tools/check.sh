@@ -337,7 +337,7 @@ stage private-tools
 # qualification tests each build their own stand-ins and use their own
 # temporary directories, so they run together; each writes its log and status
 # beside them and the logs are printed in this order once all have finished.
-set -- trace boot frames reference oracle qualify
+set -- trace boot frames reference oracle qualify census
 for test; do
     (
         status=0
