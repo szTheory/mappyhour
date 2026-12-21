@@ -641,7 +641,53 @@ static void check_command_classes(void)
            machine.counters.sound_unknown);
 }
 
-/* A PCM command abandoned by PC3 low counts as unfinished, never terminated. */
+/* A terminated 1Fh command is acknowledged for every byte but the last, counted
+ * once as sound_pcm, and completely silent; both framing invariants hold. */
+static void check_pcm_command(void)
+{
+    static const uint8_t program[] = {
+        0x24, 0x00, 0x36,                   /* LXI D,3600h */
+        0x4a, 0x1f,                         /* 1Fh */
+        0x48, 0x02, 0x54, 0x05, 0x00,       /* wait for its acknowledge */
+        0x4a, 0x11,                         /* a data byte */
+        0x48, 0x02, 0x54, 0x0c, 0x00,
+        0x4a, 0x22,
+        0x48, 0x02, 0x54, 0x13, 0x00,
+        0x4a, 0x33,
+        0x48, 0x02, 0x54, 0x1a, 0x00,
+        0x4a, 0xfe,                         /* the terminator's first byte */
+        0x48, 0x02, 0x54, 0x21, 0x00,       /* wait for its acknowledge */
+        0x4a, 0x00                          /* the terminator: no acknowledge */
+    };
+    static MappyMachine machine;
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    size_t samples = 0;
+
+    run_program(&machine, program, sizeof(program));
+    assert(machine.counters.sound_pcm == 1);
+    assert(machine.counters.pcm_commands == 1);
+    assert(machine.counters.pcm_terminators == 1);
+    assert(machine.counters.pcm_unfinished == 0);
+    assert(machine.counters.pcm_bytes == 6);
+    /* Every byte of the command but the last raises INT1. */
+    assert(machine.counters.sound_acks == machine.counters.pcm_bytes - 1);
+    assert(machine.counters.sound_bytes ==
+           machine.counters.sound_silence +
+           4 * machine.counters.sound_tone +
+           10 * machine.counters.sound_noise +
+           machine.counters.pcm_bytes +
+           machine.counters.sound_unknown);
+    assert(machine.counters.pcm_commands ==
+           machine.counters.pcm_terminators + machine.counters.pcm_unfinished);
+
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    for (size_t i = 0; i < samples; ++i)
+        assert(audio[i] == 0);
+}
+
+/* A PCM command abandoned by PC3 low counts as unfinished, never terminated,
+ * and the machine is silent afterwards. */
 static void check_pcm_abandoned(void)
 {
     static const uint8_t program[] = {
@@ -653,11 +699,50 @@ static void check_pcm_abandoned(void)
         0x64, 0x8a, 0xf7        /* ANI PC,F7h: lower PC3, forget the command */
     };
     static MappyMachine machine;
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    size_t samples = 0;
+
     run_program(&machine, program, sizeof(program));
     assert(machine.counters.pcm_commands == 1);
     assert(machine.counters.pcm_unfinished == 1);
     assert(machine.counters.pcm_terminators == 0);
     assert(machine.counters.sound_pcm == 0);
+    assert(machine.counters.pcm_commands ==
+           machine.counters.pcm_terminators + machine.counters.pcm_unfinished);
+    assert(machine.counters.sound_bytes ==
+           machine.counters.sound_silence +
+           4 * machine.counters.sound_tone +
+           10 * machine.counters.sound_noise +
+           machine.counters.pcm_bytes +
+           machine.counters.sound_unknown);
+
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    for (size_t i = 0; i < samples; ++i)
+        assert(audio[i] == 0);
+}
+
+/* A PCM command still open at the end of a run leaves mappy_ack_unfinished
+ * true and is the runner's pcm_open, the third PCM-invariant term. */
+static void check_pcm_open(void)
+{
+    static const uint8_t program[] = {
+        0x24, 0x00, 0x36,       /* LXI D,3600h */
+        0x4a, 0x1f,             /* 1Fh: start PCM */
+        0x4a, 0x11              /* one data byte, then spin */
+    };
+    static MappyMachine machine;
+    uint64_t open;
+
+    run_program(&machine, program, sizeof(program));
+    assert(mappy_ack_unfinished(&machine.ack));
+    assert(machine.counters.pcm_commands == 1);
+    assert(machine.counters.pcm_terminators == 0);
+    assert(machine.counters.pcm_unfinished == 0);
+    open = mappy_ack_unfinished(&machine.ack) ? 1u : 0u;
+    assert(machine.counters.pcm_commands ==
+           machine.counters.pcm_terminators +
+           machine.counters.pcm_unfinished + open);
 }
 
 static void check_ack_reset_line(void)
@@ -1144,7 +1229,9 @@ int main(int argc, char **argv)
     check_handshake();
     check_ack_commands();
     check_command_classes();
+    check_pcm_command();
     check_pcm_abandoned();
+    check_pcm_open();
     check_ack_reset_line();
     check_guest_reset_line();
     check_retail_audio();
