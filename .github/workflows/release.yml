@@ -342,7 +342,7 @@ jobs:
           if [ -n "${VERIFIED:-}" ]; then
             args+=(--verify-result pass)
           fi
-          args+=(--gate-result pass --gate-jobs linux,platforms,package)
+          args+=(--gate-result pass --gate-jobs protection,linux,platforms,package)
           args+=(--verify-command 'gh attestation verify "$ARCHIVE" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners')
           python3 -I tools/release-receipt.py "${args[@]}"
       - if: always()
