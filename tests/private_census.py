@@ -271,13 +271,41 @@ def check_receipt_forged(top, stand):
         "private-census: FAIL reason=bytes"
 
 
+def check_receipt_negative(top, stand):
+    """A receipt with a negative counter fails schema, even when the byte
+    invariant still holds."""
+    path = valid_receipt(top, stand)
+    data = receipt(top)
+    # The census runner prints uint64_t values, so no counter can be negative.
+    data["sound_bytes"] -= 1
+    data["sound_silence"] -= 1
+    rewrite(path, data)
+    assert run(top, 1, "--check-receipt", path) == \
+        "private-census: FAIL reason=schema"
+
+
+def check_receipt_pcm_open(top, stand):
+    """A receipt whose pcm_open is not 0 or 1 fails schema, even when the PCM
+    invariant still holds."""
+    path = valid_receipt(top, stand)
+    data = receipt(top)
+    # pcm_open is ack.pcm != 0 ? 1 : 0, so 2 is impossible; pcm_commands
+    # follows it so the PCM invariant alone would not catch the forgery.
+    data["pcm_commands"] = 2
+    data["pcm_open"] = 2
+    rewrite(path, data)
+    assert run(top, 1, "--check-receipt", path) == \
+        "private-census: FAIL reason=schema"
+
+
 def main():
     with tempfile.TemporaryDirectory() as work:
         stand = stand_ins(work)
     cases = (check_skipped, check_pass, check_abandoned, check_tone_abandoned,
              check_open, check_stub_pcm, check_stub_bytes, check_stub_partial,
              check_schema, check_receipt_result, check_receipt_invariant,
-             check_receipt_types, check_receipt_forged)
+             check_receipt_types, check_receipt_forged, check_receipt_negative,
+             check_receipt_pcm_open)
     for check in cases:
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), stand)

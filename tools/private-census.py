@@ -33,7 +33,6 @@ ROOT = os.path.dirname(TOOLS)
 SCHEMA_VERSION = 1
 TOOL_NAME = "private-census"
 TOOL_VERSION = 1
-RECEIPT = os.path.join("receipt", "census.json")
 
 # The fixed receipt keys, in no particular order; the writer sorts them.
 KEYS = frozenset((
@@ -180,9 +179,10 @@ def census(root, runner):
 
 def check_receipt(path):
     """Validate an existing receipt: schema 1, exactly the fixed keys, a PASS
-    result, both invariants true, integer counters, and the two invariants
-    re-derived from the counters. A structural fault, a false result or a
-    false invariant is FAIL schema; a forged count is FAIL bytes or pcm."""
+    result, both invariants true, non-negative integer counters, a binary
+    pcm_open, and the two invariants re-derived from the counters. A structural
+    fault, a false result, a false invariant or an impossible counter value is
+    FAIL schema; a forged count is FAIL bytes or pcm."""
     try:
         with open(path, encoding="utf-8") as stream:
             receipt = json.load(stream)
@@ -200,8 +200,11 @@ def check_receipt(path):
         raise Stop("FAIL", "schema")
     for key in INT_KEYS:
         value = receipt.get(key)
-        if not isinstance(value, int) or isinstance(value, bool):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise Stop("FAIL", "schema")
+    # pcm_open is ack.pcm != 0 ? 1 : 0, so any other value is forged.
+    if receipt["pcm_open"] not in (0, 1):
+        raise Stop("FAIL", "schema")
     expected = (receipt["sound_silence"] + 4 * receipt["sound_tone"] +
                 10 * receipt["sound_noise"] + receipt["pcm_bytes"] +
                 receipt["sound_unknown"] + receipt["sound_abandoned"])
