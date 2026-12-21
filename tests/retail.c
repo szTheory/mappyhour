@@ -688,34 +688,150 @@ static void check_guest_reset_line(void)
     assert(machine.counters.sound_unknown_byte == 0);
 }
 
-/* The retail profile gives the usual number of samples, all zero, while the
- * guest sends its tone. The pad still reaches the guest. */
-static void check_silent_audio(void)
+/* The retail profile turns the stand-in's tone command into an audible square:
+ * every sample is 0 or exactly plus or minus 8192, the first nonzero sample is
+ * plus 8192, and it begins 24 samples high then 24 low. A volume-0 tone and a
+ * cartridge that writes no sound bytes are the negative controls: both are
+ * exactly zero. The pad still reaches the guest. */
+static void check_retail_audio(void)
 {
-    static uint8_t image[MAPPY_IMAGE_SIZE] = {
-        'M', 'H', 'D', 'G', 1, 1, 0, 0,
-        0x54, 0x00, 0x80 /* JMP to itself */
-    };
-    static MappyMachine retail, usual;
+    enum { FRAMES = 60, HALF = 24, LEVEL = 8192 };
+    static MappyMachine machine;
     static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
-    static int16_t other[MAPPY_AUDIO_MAX_SAMPLES];
-    load(&retail, stand_in_firmware, stand_in_cart);
-    assert(mappy_load(&usual, image, sizeof(image)) == MAPPY_LOAD_OK);
-    for (int frame = 0; frame < 60; ++frame) {
-        size_t samples = 0, expected = 0;
-        memset(audio, 0x55, sizeof(audio));
-        assert(mappy_run_frame(&retail, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+    static int16_t all[FRAMES * MAPPY_AUDIO_MAX_SAMPLES];
+    static const uint8_t muted[] = {
+        0x24, 0x00, 0x36,                               /* LXI D,3600h */
+        0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0xe0, /* volume 0 */
+        0x54, 0x0b, 0x00                                /* spin at 0x000b */
+    };
+    static const uint8_t quiet[] = {0x54, 0x00, 0x00}; /* spin at 0 */
+    size_t total = 0;
+
+    load(&machine, stand_in_firmware, stand_in_cart);
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        size_t samples = 0;
+        assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
                                &samples).reason == MAPPY_STOP_BUDGET);
-        assert(mappy_run_frame(&usual, 0, other, MAPPY_AUDIO_MAX_SAMPLES,
-                               &expected).reason == MAPPY_STOP_BUDGET);
-        assert(samples == expected && samples > 0);
+        assert(total + samples <= sizeof(all) / sizeof(all[0]));
+        memcpy(all + total, audio, samples * sizeof(*audio));
+        total += samples;
+    }
+    size_t first = 0;
+    while (first < total && all[first] == 0)
+        ++first;
+    assert(first < total);
+    for (size_t i = 0; i < total; ++i)
+        assert(all[i] == 0 || all[i] == LEVEL || all[i] == -LEVEL);
+    assert(all[first] == LEVEL);
+    assert(first + 2 * HALF <= total);
+    for (size_t i = 0; i < HALF; ++i) {
+        assert(all[first + i] == LEVEL);
+        assert(all[first + HALF + i] == -LEVEL);
+    }
+    assert(machine.counters.sound_bytes == 4);
+    assert(machine.video[2] == 0xee);
+    run_frames(&machine, MAPPY_INPUT_P1_T1, 1);
+    assert(machine.video[2] == 0xcc);
+
+    /* Negative controls: a volume-0 tone, and a cartridge with no sound. */
+    load_program(&machine, muted, sizeof(muted), stand_in_cart);
+    for (int frame = 0; frame < 2; ++frame) {
+        size_t samples = 0;
+        assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                               &samples).reason == MAPPY_STOP_BUDGET);
         for (size_t i = 0; i < samples; ++i)
             assert(audio[i] == 0);
     }
-    assert(retail.counters.sound_bytes == 4);
-    assert(retail.video[2] == 0xee);
-    run_frames(&retail, MAPPY_INPUT_P1_T1, 1);
-    assert(retail.video[2] == 0xcc);
+    assert(machine.counters.sound_bytes == 4);
+    load_program(&machine, quiet, sizeof(quiet), stand_in_cart);
+    for (int frame = 0; frame < 2; ++frame) {
+        size_t samples = 0;
+        assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                               &samples).reason == MAPPY_STOP_BUDGET);
+        for (size_t i = 0; i < samples; ++i)
+            assert(audio[i] == 0);
+    }
+    assert(machine.counters.sound_bytes == 0);
+}
+
+/* A byte of E0h selects timbre 7 at the machine seam: bits 7-5, not a masked
+ * low three bits, which would select timbre 0 and the 24/24 square. Timbre 7
+ * (mask 90h) at period 23 has six-sample slots: 6 high, 12 low, 6 high, 24
+ * low. */
+static void check_retail_timbre_selector(void)
+{
+    static const uint8_t program[] = {
+        0x24, 0x00, 0x36,                               /* LXI D,3600h */
+        0x4a, 0x02, 0x4a, 0xe0, 0x4a, 0x17, 0x4a, 0x10, /* 02h E0h 17h 10h */
+        0x54, 0x0b, 0x00                                /* spin at 0x000b */
+    };
+    static MappyMachine machine;
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    size_t samples = 0;
+
+    load_program(&machine, program, sizeof(program), stand_in_cart);
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    size_t first = 0;
+    while (first < samples && audio[first] == 0)
+        ++first;
+    assert(first + 48 <= samples);
+    for (size_t i = 0; i < samples; ++i)
+        assert(audio[i] == 0 || audio[i] == 8192 || audio[i] == -8192);
+    for (size_t i = 0; i < 6; ++i)
+        assert(audio[first + i] == 8192);
+    for (size_t i = 6; i < 18; ++i)
+        assert(audio[first + i] == -8192);
+    for (size_t i = 18; i < 24; ++i)
+        assert(audio[first + i] == 8192);
+    for (size_t i = 24; i < 48; ++i)
+        assert(audio[first + i] == -8192);
+    assert(machine.ack.completed == MAPPY_COMMAND_TONE);
+}
+
+/* A completed 00h command stops a sounding tone through the same release the
+ * PC3 path uses: after the completing frame, every sample from 96 onward is
+ * exactly 0, and the next full frame is entirely 0. The delay loop keeps the
+ * tone sounding for several frames first. */
+static void check_retail_silence_command(void)
+{
+    static const uint8_t program[] = {
+        0x24, 0x00, 0x36,                               /* LXI D,3600h */
+        0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10, /* 02h 00h 17h 10h */
+        0x34, 0x88, 0x13,                               /* LXI H,5000 */
+        0x33,                                           /* delay: DCX H */
+        0x0e,                                           /* MOV A,H */
+        0x60, 0x9f,                                     /* ORA A,L */
+        0x48, 0x0c,                                     /* SKZ: skip the JR */
+        0xf9,                                           /* JR delay (-7) */
+        0x4a, 0x00,                                     /* 00h */
+        0x54, 0x17, 0x00                                /* spin at 0x0017 */
+    };
+    static MappyMachine machine;
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    int heard = 0, completed = 0;
+
+    load_program(&machine, program, sizeof(program), stand_in_cart);
+    for (int frame = 0; frame < 20 && !completed; ++frame) {
+        size_t samples = 0;
+        assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                               &samples).reason == MAPPY_STOP_BUDGET);
+        for (size_t i = 0; i < samples; ++i)
+            if (audio[i] == 8192 || audio[i] == -8192)
+                heard = 1;
+        completed = machine.ack.completed == MAPPY_COMMAND_SILENCE;
+    }
+    assert(heard && completed);
+
+    size_t samples = 0;
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    for (size_t i = MAPPY_SOUND_RAMP; i < samples; ++i)
+        assert(audio[i] == 0);
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    for (size_t i = 0; i < samples; ++i)
+        assert(audio[i] == 0);
 }
 
 static uint32_t next_random(uint32_t *state)
@@ -891,7 +1007,9 @@ int main(int argc, char **argv)
     check_ack_commands();
     check_ack_reset_line();
     check_guest_reset_line();
-    check_silent_audio();
+    check_retail_audio();
+    check_retail_timbre_selector();
+    check_retail_silence_command();
     check_random_loads();
     check_random_programs();
     return 0;

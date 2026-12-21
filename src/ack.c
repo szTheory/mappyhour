@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* The sound handshake, as MappyHour assumes it. No sound processor is
- * modelled: a command byte is taken, acknowledged on INT1 and makes no sound.
- * Every rule of the handshake is in this file, so that a trace of the real one
- * changes nothing else. The grades are those of docs/cpu.md; "TKD" is the
- * hobby analysis https://takeda-toshiya.my.coocan.jp/scv/scv.pdf, whose author
- * calls its sound section provisional.
+ * modelled: a command byte is taken, acknowledged on INT1, and the class and
+ * arguments of a completed command are reported for the retail mixer in
+ * src/sound.c. Every rule of the handshake is in this file, so that a trace of
+ * the real one changes nothing else. The grades are those of docs/cpu.md;
+ * "TKD" is the hobby analysis https://takeda-toshiya.my.coocan.jp/scv/scv.pdf,
+ * whose author calls its sound section provisional.
  *
  * datasheet  INT1 requests on its rising edge.
  * emulator   MAME wires the sound processor to INT1, and port C bit 3 low
@@ -14,6 +15,8 @@
  * assumed    The commands are 00h alone, 02h and 3 bytes, 01h and 9 bytes, and
  *            1Fh up to the bytes FEh 00h (TKD).
  * assumed    An unknown first byte is a whole command.
+ * assumed    The command classes and their argument bytes are those shapes;
+ *            the retail mixer consumes them and adds no parser.
  * assumed    An acknowledge takes 85 us, which no source gives.
  * assumed    The reset line rising while no command is unfinished gives one
  *            acknowledge.
@@ -53,19 +56,44 @@ void mappy_ack_reset(MappyAck *ack)
 int mappy_ack_write(MappyAck *ack, uint8_t byte, uint64_t completion)
 {
     int known = 1;
+    ack->completed = MAPPY_COMMAND_NONE;
+    ack->pcm_started = 0;
+    ack->pcm_byte = 0;
+    ack->pcm_terminated = 0;
     if (ack->pcm != PCM_NONE) {
-        if (ack->pcm == PCM_ENDING && byte == PCM_END_SECOND)
+        ack->pcm_byte = 1;
+        if (ack->pcm == PCM_ENDING && byte == PCM_END_SECOND) {
             ack->pcm = PCM_NONE;
-        else
+            ack->pcm_terminated = 1;
+            ack->completed = MAPPY_COMMAND_PCM;
+        } else {
             ack->pcm = byte == PCM_END_FIRST ? PCM_ENDING : PCM_DATA;
+        }
     } else if (ack->left > 0) {
+        /* The payload holds a fixed-length command's argument bytes; the
+         * array is nine bytes, the longest payload. */
+        if (ack->payload_at < sizeof(ack->payload))
+            ack->payload[ack->payload_at++] = byte;
         --ack->left;
+        if (ack->left == 0) {
+            if (ack->payload_at == 3)
+                ack->completed = MAPPY_COMMAND_TONE;
+            else if (ack->payload_at == 9)
+                ack->completed = MAPPY_COMMAND_NOISE;
+        }
     } else {
+        ack->payload_at = 0;
         switch (byte) {
-        case COMMAND_SILENCE: break;
+        case COMMAND_SILENCE:
+            ack->completed = MAPPY_COMMAND_SILENCE;
+            break;
         case COMMAND_NOISE: ack->left = 9; break;
         case COMMAND_TONE: ack->left = 3; break;
-        case COMMAND_PCM: ack->pcm = PCM_DATA; break;
+        case COMMAND_PCM:
+            ack->pcm = PCM_DATA;
+            ack->pcm_started = 1;
+            ack->pcm_byte = 1;
+            break;
         default: known = 0; break;
         }
     }

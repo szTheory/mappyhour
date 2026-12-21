@@ -25,6 +25,11 @@ enum {
     MAPPY_RAM_SIZE = 128,
     MAPPY_AUDIO_RATE = 48000,
     MAPPY_AUDIO_MAX_SAMPLES = 802,
+    /* The retail mixer's steps and its declared ceiling (docs/audio.md). */
+    MAPPY_SOUND_TONE_STEP = 512,
+    MAPPY_SOUND_NOISE_STEP = 128,
+    MAPPY_SOUND_CEILING = 15872,
+    MAPPY_SOUND_RAMP = 96,
     /* Japanese NTSC frames per second, as a fraction. */
     MAPPY_FRAME_RATE_NUMERATOR = 4772727,
     MAPPY_FRAME_RATE_DENOMINATOR = 79648,
@@ -104,6 +109,52 @@ typedef struct {
     uint16_t opcode;
 } MappyRun;
 
+/* The class of a command the framer has just completed. */
+typedef enum {
+    MAPPY_COMMAND_NONE,
+    MAPPY_COMMAND_SILENCE,
+    MAPPY_COMMAND_TONE,
+    MAPPY_COMMAND_NOISE,
+    MAPPY_COMMAND_PCM
+} MappyCommand;
+
+/* One retail voice at the moment its parameters took effect. phase is the
+ * voice's sample phase at MappyRetail.origin and stays below one cycle of
+ * 2 * (period + 1). */
+typedef struct {
+    uint8_t enabled;
+    uint8_t period;
+    uint8_t volume;
+    uint8_t timbre;
+    uint32_t phase;
+    int16_t level_from;
+    int16_t level_to;
+} MappyVoice;
+
+/* The retail sound state in effect from an absolute sample. */
+typedef struct {
+    MappyVoice voice[4];
+    uint8_t mode;    /* 0 silent, 1 tone; 14-03 adds noise */
+    uint8_t select;  /* the noise clock select of the latest command */
+    uint16_t lfsr;   /* the LFSR state at origin */
+    uint64_t origin; /* the absolute sample at which it took effect */
+    uint64_t steps;  /* the LFSR step count at origin */
+} MappyRetailState;
+
+/* The current retail state and the one it replaced, so a render range that
+ * starts before the current origin renders its early samples under the state
+ * that actually applied then. */
+typedef struct {
+    MappyVoice voice[4];
+    uint8_t mode;
+    uint8_t select;
+    uint16_t lfsr;
+    uint64_t origin;
+    uint64_t steps;
+    MappyRetailState previous;
+    uint8_t has_previous;
+} MappyRetail;
+
 /* Behavioral tone model behind the sound command address. */
 typedef struct {
     uint8_t command[4];
@@ -112,6 +163,7 @@ typedef struct {
     uint8_t volume;
     uint8_t playing;
     uint32_t phase;
+    MappyRetail retail; /* the retail mixer's state; unused by the diagnostic */
 } MappySound;
 
 /* A latency at which no acknowledge arrives, for a negative control. */
@@ -126,6 +178,13 @@ typedef struct {
     uint8_t pending;  /* an acknowledge is due */
     uint8_t high;     /* the INT1 level */
     uint8_t pc3;      /* the last level of the reset line */
+    /* The latest write's report of a completed command; each write clears it. */
+    uint8_t completed;      /* a MappyCommand value */
+    uint8_t payload[9];     /* the arguments of a fixed-length command */
+    uint8_t payload_at;     /* bytes of payload stored so far */
+    uint8_t pcm_started;    /* this byte started a PCM command */
+    uint8_t pcm_byte;       /* this byte was inside a PCM command */
+    uint8_t pcm_terminated; /* this byte completed FEh 00h */
 } MappyAck;
 
 /* What the retail profile has seen since its load: guest use that is accepted
@@ -192,8 +251,9 @@ int mappy_vblank(uint64_t cycles);
 /* Run complete instructions within the supplied CPU cycle budget. Guest
  * faults retain their first PC, cycle counter and access until reload. The
  * inputs of the last frame stay held. Sound writes are accepted, but no samples
- * are produced and the tone phase does not advance. The retail profile takes
- * every sound byte and its samples are all zero. A following
+ * are produced and the diagnostic tone phase does not advance. The retail
+ * profile takes every sound byte; its samples come from the absolute sample
+ * clock, so a run with no audio sink shifts nothing. A following
  * mappy_run_frame runs a frame from where this call stopped. */
 MappyRun mappy_run(MappyMachine *machine, uint32_t budget);
 
@@ -227,5 +287,23 @@ int mappy_sound_write(MappySound *sound, uint8_t byte);
 
 /* Produce the next count samples of the current output. */
 void mappy_sound_render(MappySound *sound, int16_t *audio, size_t count);
+
+/* Reset the retail sound state to silence from sample 0. */
+void mappy_sound_reset(MappySound *sound);
+
+/* Apply a completed 02h tone at the absolute sample at which it completed.
+ * timbre is the selector byte, period and volume the two fields. */
+void mappy_sound_tone(MappySound *sound, uint8_t timbre, uint8_t period,
+                      uint8_t volume, uint64_t sample);
+
+/* Apply a completed 00h command: every voice ramps to silence from sample. */
+void mappy_sound_silence(MappySound *sound, uint64_t sample);
+
+/* Render retail samples [first, first + count) from the absolute sample clock.
+ * Samples before the current origin render under the retained previous state,
+ * and every sample at or after it under the current one; the caller renders up
+ * to a command's completion before applying it. */
+void mappy_sound_retail_render(MappySound *sound, int16_t *audio, size_t count,
+                               uint64_t first);
 
 #endif
