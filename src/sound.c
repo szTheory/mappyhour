@@ -3,7 +3,8 @@
  * published hardware notes; the pitch, timbre, volume, mixing and silence
  * choices are invented (docs/audio.md). The diagnostic renderer below is
  * frozen; the retail mixer beside it derives every sample from the absolute
- * sample clock. */
+ * sample clock. The 01h bit map is invented and marked OPEN: the private
+ * variation check did not confirm the field assignment. */
 #include "machine.h"
 
 #include <string.h>
@@ -12,7 +13,10 @@ enum {
     COMMAND_SILENCE = 0x00,
     COMMAND_TONE = 0x02, /* followed by timbre, period and volume */
     VOLUME_MASK = 0x1f,
-    VOLUME_STEP = 512
+    VOLUME_STEP = 512,
+    NOISE_SEED = 0xace1,
+    NOISE_MASK = 0xb400,
+    NOISE_PERIOD = 65535
 };
 
 /* The eight authored timbres: one 8-bit mask each, bit 7 the first of eight
@@ -64,6 +68,19 @@ void mappy_sound_render(MappySound *sound, int16_t *audio, size_t count)
     }
 }
 
+/* One step of a generic 16-bit Galois LFSR with the published mask B400h.
+ * Authored, not a chip table; a zero state reloads the seed before stepping. */
+uint16_t mappy_sound_lfsr_step(uint16_t state)
+{
+    if (state == 0)
+        state = NOISE_SEED;
+    unsigned lsb = state & 1u;
+    state >>= 1;
+    if (lsb)
+        state = (uint16_t)(state ^ NOISE_MASK);
+    return state;
+}
+
 /* One fundamental cycle: exactly 2 * (period + 1) samples for every mask. */
 static uint32_t cycle_of(uint8_t period)
 {
@@ -80,29 +97,66 @@ static uint32_t phase_at(const MappyVoice *voice, uint64_t origin,
     return (voice->phase + elapsed) % cycle;
 }
 
-/* A voice's signed sample at an absolute sample under its current parameters:
- * the mask's slot decides the sign, and the integer ramp decides the level. */
-static int32_t level_at(const MappyVoice *voice, uint64_t origin,
-                        uint64_t sample)
+/* A voice's ramped level (its signed magnitude) at an absolute sample: the
+ * 96-sample integer ramp from level_from to level_to, then exact. */
+static int32_t voice_gain(const MappyVoice *voice, uint64_t origin,
+                          uint64_t sample)
+{
+    uint64_t since = sample > origin ? sample - origin : 0u;
+    uint32_t gain = since < (uint64_t)MAPPY_SOUND_RAMP ?
+        (uint32_t)since : (uint32_t)MAPPY_SOUND_RAMP;
+    return (int32_t)voice->level_from +
+        ((int32_t)voice->level_to - (int32_t)voice->level_from) *
+        (int32_t)gain / (int32_t)MAPPY_SOUND_RAMP;
+}
+
+/* The sign of a square voice at an absolute sample: the mask's slot decides. */
+static int voice_high(const MappyVoice *voice, uint64_t origin, uint64_t sample)
 {
     uint32_t cycle = cycle_of(voice->period);
     uint32_t phase = phase_at(voice, origin, sample);
     uint32_t slot = phase * 8u / cycle;
-    unsigned high =
-        (unsigned)((TIMBRE_MASK[voice->timbre & 7u] >> (7u - slot)) & 1u);
-    uint64_t since = sample > origin ? sample - origin : 0u;
-    uint32_t gain = since < (uint64_t)MAPPY_SOUND_RAMP ?
-        (uint32_t)since : (uint32_t)MAPPY_SOUND_RAMP;
-    int32_t level = (int32_t)voice->level_from +
-        ((int32_t)voice->level_to - (int32_t)voice->level_from) *
-        (int32_t)gain / (int32_t)MAPPY_SOUND_RAMP;
-    return high ? level : -level;
+    return (int)((TIMBRE_MASK[voice->timbre & 7u] >> (7u - slot)) & 1u);
+}
+
+/* A square voice's signed sample at an absolute sample. */
+static int32_t level_at(const MappyVoice *voice, uint64_t origin,
+                        uint64_t sample)
+{
+    int32_t level = voice_gain(voice, origin, sample);
+    return voice_high(voice, origin, sample) ? level : -level;
 }
 
 /* Move a voice's phase from origin to an absolute sample. */
 static void advance_voice(MappyVoice *voice, uint64_t origin, uint64_t sample)
 {
     voice->phase = phase_at(voice, origin, sample);
+}
+
+/* Advance an LFSR from its cached step count to an absolute sample under the
+ * given origin, period and clock select. The cached state is the state after
+ * *steps steps from origin. A target behind the cache reloads the seed, so the
+ * subtraction never underflows. */
+static void lfsr_advance(uint16_t *lfsr, uint64_t *steps, uint64_t origin,
+                         uint8_t period, uint8_t select, uint64_t sample)
+{
+    uint32_t step_samples = ((uint32_t)period + 1u) << (select & 3u);
+    uint64_t target = sample > origin ?
+        (sample - origin) / step_samples : 0u;
+    uint16_t state;
+    if (target >= *steps) {
+        uint64_t delta = (target - *steps) % (uint64_t)NOISE_PERIOD;
+        state = *lfsr;
+        for (uint64_t i = 0; i < delta; ++i)
+            state = mappy_sound_lfsr_step(state);
+    } else {
+        uint64_t delta = target % (uint64_t)NOISE_PERIOD;
+        state = NOISE_SEED;
+        for (uint64_t i = 0; i < delta; ++i)
+            state = mappy_sound_lfsr_step(state);
+    }
+    *lfsr = state;
+    *steps = target;
 }
 
 /* Retain the state that was current before the latest command, with its own
@@ -122,9 +176,9 @@ static void snapshot_previous(MappyRetail *retail)
 void mappy_sound_reset(MappySound *sound)
 {
     memset(sound, 0, sizeof(*sound));
-    sound->retail.lfsr = 0xace1;
+    sound->retail.lfsr = NOISE_SEED;
     snapshot_previous(&sound->retail);
-    sound->retail.previous.lfsr = 0xace1;
+    sound->retail.previous.lfsr = NOISE_SEED;
     sound->retail.previous.origin = 0;
     sound->retail.previous.mode = 0;
 }
@@ -142,6 +196,10 @@ void mappy_sound_tone(MappySound *sound, uint8_t timbre, uint8_t period,
     snapshot_previous(retail);
     for (size_t i = 0; i < sizeof(retail->voice) / sizeof(retail->voice[0]); ++i)
         advance_voice(&retail->voice[i], retail->origin, sample);
+    /* Carry the LFSR to the command sample under the old origin and step rate
+     * before the shared origin moves, so no step is lost. */
+    lfsr_advance(&retail->lfsr, &retail->steps, retail->origin,
+                 retail->voice[3].period, retail->select, sample);
 
     uint32_t cycle = cycle_of(period);
     if (period != voice->period)
@@ -163,13 +221,26 @@ void mappy_sound_tone(MappySound *sound, uint8_t timbre, uint8_t period,
 void mappy_sound_silence(MappySound *sound, uint64_t sample)
 {
     MappyRetail *retail = &sound->retail;
+    int32_t level[4];
+
+    /* The level each voice had at the command sample, before it is changed. */
+    for (int i = 0; i < 3; ++i)
+        level[i] = retail->voice[i].enabled ?
+            level_at(&retail->voice[i], retail->origin, sample) : 0;
     snapshot_previous(retail);
-    for (size_t i = 0; i < sizeof(retail->voice) / sizeof(retail->voice[0]); ++i) {
+    lfsr_advance(&retail->lfsr, &retail->steps, retail->origin,
+                 retail->voice[3].period, retail->select, sample);
+    if (retail->voice[3].enabled) {
+        int32_t gain = voice_gain(&retail->voice[3], retail->origin, sample);
+        level[3] = (retail->lfsr & 1u) ? gain : -gain;
+    } else {
+        level[3] = 0;
+    }
+
+    for (int i = 0; i < 4; ++i) {
         MappyVoice *voice = &retail->voice[i];
-        int32_t level = voice->enabled ?
-            level_at(voice, retail->origin, sample) : 0;
         advance_voice(voice, retail->origin, sample);
-        voice->level_from = (int16_t)level;
+        voice->level_from = (int16_t)level[i];
         voice->level_to = 0;
         /* Disabled marks the next tone as one starting from silence. */
         voice->enabled = 0;
@@ -178,16 +249,87 @@ void mappy_sound_silence(MappySound *sound, uint64_t sample)
     retail->steps = 0;
 }
 
+void mappy_sound_noise(MappySound *sound, const uint8_t payload[9],
+                       uint64_t sample)
+{
+    MappyRetail *retail = &sound->retail;
+    int32_t old_level[4];
+    int was_enabled[4];
+
+    for (int i = 0; i < 4; ++i) {
+        was_enabled[i] = retail->voice[i].enabled;
+        old_level[i] = 0;
+    }
+    for (int i = 0; i < 3; ++i)
+        if (was_enabled[i])
+            old_level[i] = level_at(&retail->voice[i], retail->origin, sample);
+
+    snapshot_previous(retail);
+    for (int i = 0; i < 4; ++i)
+        advance_voice(&retail->voice[i], retail->origin, sample);
+    lfsr_advance(&retail->lfsr, &retail->steps, retail->origin,
+                 retail->voice[3].period, retail->select, sample);
+    /* The noise voice's level at the command sample uses the LFSR polarity,
+     * not a timbre mask. */
+    if (was_enabled[3]) {
+        int32_t gain = voice_gain(&retail->voice[3], retail->origin, sample);
+        old_level[3] = (retail->lfsr & 1u) ? gain : -gain;
+    }
+
+    for (int i = 0; i < 4; ++i) {
+        MappyVoice *voice = &retail->voice[i];
+        size_t at = i < 3 ? (size_t)2 * (size_t)i : 6u;
+        uint8_t period = payload[at];
+        uint8_t volume = (uint8_t)(payload[at + 1] & VOLUME_MASK);
+        int enable = (payload[8] >> i) & 1;
+        int32_t level_to =
+            enable ? (int32_t)volume * MAPPY_SOUND_NOISE_STEP : 0;
+        int from_silence = enable && !was_enabled[i];
+
+        if (from_silence)
+            voice->phase = 0;
+        else if (period != voice->period)
+            voice->phase %= cycle_of(period);
+        voice->timbre = 0;
+        voice->period = period;
+        voice->volume = volume;
+        voice->enabled = (uint8_t)enable;
+        voice->level_to = (int16_t)level_to;
+        voice->level_from = from_silence ? (int16_t)level_to :
+            (int16_t)old_level[i];
+    }
+    retail->mode = 2;
+    retail->select = (uint8_t)((payload[8] >> 4) & 3u);
+    retail->origin = sample;
+    retail->steps = 0;
+}
+
 /* Emit count samples from an absolute index. A sample before the state's
  * origin emits exactly 0; the caller splits its range at the current origin, so
  * this is the total-function fallback. */
-static void render_state(const MappyRetailState *state, int16_t *audio,
-                         size_t count, uint64_t first)
+static void render_state(MappyRetailState *state, int16_t *audio, size_t count,
+                         uint64_t first)
 {
     for (size_t i = 0; i < count; ++i) {
         uint64_t sample = first + i;
-        int32_t level = sample < state->origin || state->mode == 0 ?
-            0 : level_at(&state->voice[0], state->origin, sample);
+        int32_t level = 0;
+        if (sample >= state->origin) {
+            if (state->mode == 1) {
+                level = level_at(&state->voice[0], state->origin, sample);
+            } else if (state->mode == 2) {
+                lfsr_advance(&state->lfsr, &state->steps, state->origin,
+                             state->voice[3].period, state->select, sample);
+                int noise_high = (int)(state->lfsr & 1u);
+                for (int v = 0; v < 4; ++v) {
+                    int32_t gain =
+                        voice_gain(&state->voice[v], state->origin, sample);
+                    int high = v < 3 ?
+                        voice_high(&state->voice[v], state->origin, sample) :
+                        noise_high;
+                    level += high ? gain : -gain;
+                }
+            }
+        }
         audio[i] = (int16_t)level;
     }
 }
@@ -208,15 +350,17 @@ void mappy_sound_retail_render(MappySound *sound, int16_t *audio, size_t count,
     if (first < retail->origin) {
         uint64_t ahead = retail->origin - first;
         before = ahead < (uint64_t)count ? (size_t)ahead : count;
-        if (retail->has_previous)
-            render_state(&retail->previous, audio, before, first);
-        else
+        if (retail->has_previous) {
+            MappyRetailState previous = retail->previous;
+            render_state(&previous, audio, before, first);
+        } else {
             memset(audio, 0, before * sizeof(*audio));
+        }
     }
     if (before < count)
         render_state(&cur, audio + before, count - before, first + before);
 
-    /* 14-03 advances the LFSR here; the cache must carry its progress. */
+    /* The LFSR cache carries the steps the rendered range consumed. */
     retail->lfsr = cur.lfsr;
     retail->steps = cur.steps;
 }

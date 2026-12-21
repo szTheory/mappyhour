@@ -134,7 +134,7 @@ typedef struct {
 /* The retail sound state in effect from an absolute sample. */
 typedef struct {
     MappyVoice voice[4];
-    uint8_t mode;    /* 0 silent, 1 tone; 14-03 adds noise */
+    uint8_t mode;    /* 0 silent, 1 tone, 2 noise */
     uint8_t select;  /* the noise clock select of the latest command */
     uint16_t lfsr;   /* the LFSR state at origin */
     uint64_t origin; /* the absolute sample at which it took effect */
@@ -315,6 +315,16 @@ void mappy_sound_tone(MappySound *sound, uint8_t timbre, uint8_t period,
 
 /* Apply a completed 00h command: every voice ramps to silence from sample. */
 void mappy_sound_silence(MappySound *sound, uint64_t sample);
+
+/* Apply a completed 01h noise command at the absolute sample at which it
+ * completed. The nine payload bytes hold four (period, volume) pairs and one
+ * control byte; the bit map is invented and marked OPEN in docs/audio.md. */
+void mappy_sound_noise(MappySound *sound, const uint8_t payload[9],
+                       uint64_t sample);
+
+/* One step of the 16-bit Galois LFSR: mask B400h, seed ACE1h, and a zero state
+ * reloads the seed before stepping. Its period is 65,535. */
+uint16_t mappy_sound_lfsr_step(uint16_t state);
 
 /* Render retail samples [first, first + count) from the absolute sample clock.
  * Samples before the current origin render under the retained previous state,

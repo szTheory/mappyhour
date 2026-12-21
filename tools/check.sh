@@ -161,9 +161,12 @@ cc_strict tests/retail.c $CORE_SOURCES \
     -o "$task_dir/retail-test"
 cc_strict tests/video.c $CORE_SOURCES \
     -o "$task_dir/video-test"
+cc_strict tests/audio.c $CORE_SOURCES \
+    -o "$task_dir/audio-test"
 "$task_dir/machine-test"
 "$task_dir/cpu-test"
 "$task_dir/video-test"
+"$task_dir/audio-test"
 # The privacy check and the planted CPU defects are cheap and high-signal;
 # running them before the sanitized builds and the analyzer surfaces a failure
 # in under a minute instead of after the slow stages.
@@ -204,17 +207,21 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/video.c $CORE_SOURCES \
     -o "$task_dir/video-sanitized"
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    tests/audio.c $CORE_SOURCES \
+    -o "$task_dir/audio-sanitized"
 "$task_dir/machine-sanitized"
 "$task_dir/cpu-sanitized"
 "$task_dir/video-sanitized"
+"$task_dir/audio-sanitized"
 stage analyzer
 
 # Every tracked C file is analyzed. The one exemption needs libfuturo, which
 # the gate does not have.
 analyzed="$CORE_SOURCES src/libretro.c tools/diagnostic.c tools/boot-run.c
     tools/play-run.c tools/vram-render.c
-    tests/cpu.c tests/machine.c tests/fixture.c tests/replay.c tests/retail.c
-    tests/speed.c tests/libretro_smoke.c tests/video.c"
+    tests/audio.c tests/cpu.c tests/machine.c tests/fixture.c tests/replay.c
+    tests/retail.c tests/speed.c tests/libretro_smoke.c tests/video.c"
 exempt=tools/native-probe/probe.c
 
 # Fails, showing the difference, unless the files given and the exemption are

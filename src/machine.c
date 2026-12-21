@@ -331,6 +331,9 @@ static void bus_write(void *context, uint16_t address, uint8_t value)
                              machine->ack.payload[1],
                              (uint8_t)(machine->ack.payload[2] & 0x1fu),
                              sample_index(bus->completion));
+        else if (machine->ack.completed == MAPPY_COMMAND_NOISE)
+            mappy_sound_noise(&machine->sound, machine->ack.payload,
+                              sample_index(bus->completion));
         else if (machine->ack.completed == MAPPY_COMMAND_SILENCE)
             mappy_sound_silence(&machine->sound,
                                 sample_index(bus->completion));
