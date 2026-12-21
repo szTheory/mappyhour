@@ -36,8 +36,11 @@ check reports `ERROR reason=settings-unverified` rather than a false pass.
 
 The grant is wider than the check needs, so keep it bounded: the token is
 scoped to this one repository, it lives only in the `PROTECTION_TOKEN` secret,
-and both workflows that use it run from the default branch only. The workflow's
-own `GITHUB_TOKEN` stays read-only.
+and the committed JSON is read from the default branch only. The drift workflow
+runs only when `github.ref_name` is the default branch, and the release
+preflight checks out `github.event.repository.default_branch`, so a branch's
+weaker JSON cannot drive either check. The workflow's own `GITHUB_TOKEN` stays
+read-only.
 
 ## Create it
 
