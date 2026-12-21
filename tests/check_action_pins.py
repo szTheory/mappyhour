@@ -226,6 +226,16 @@ def main():
             1, "FAIL reason=unpinned workflow=explicit.yml uses=explicit",
             {"explicit.yml": workflow("- ? uses\n  : actions/checkout@v4")})
 
+        # A trailing comment does not hide the explicit-key spelling.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=explicitnote.yml uses=explicit",
+            {"explicitnote.yml": workflow(
+                "- ? uses  # note\n  : actions/checkout@v4")})
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=explicitquote.yml uses=explicit",
+            {"explicitquote.yml": workflow(
+                '- ? "uses"  # note\n  : actions/checkout@v4')})
+
         # A missing workflows directory cannot be scanned.
         stand.expect(2, "ERROR reason=workflows", None)
 
