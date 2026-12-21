@@ -46,7 +46,7 @@ USES_KEY = re.compile(
 # The YAML explicit-key spelling: "? uses" on its own line, with the value on
 # the next. An action reference is never valid here, so it fails closed.
 EXPLICIT = re.compile(
-    r'^(?P<indent>\s*)(?:-\s+)?\?\s*["\']?uses["\']?\s*$')
+    r'^(?P<indent>\s*)(?:-\s+)?\?\s*["\']?uses["\']?\s*(?:#.*)?$')
 
 # A block scalar header: a mapping key (optionally after a step marker) whose
 # value is | or >, with an optional chomping or indentation indicator and a
