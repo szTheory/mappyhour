@@ -12,12 +12,17 @@
 
 enum {
     GUARD = 64,
-    FRAME = 801
+    FRAME = 801,
+    LONG_SAMPLES = 10 * FRAME
 };
 
 /* The mixer's sample buffer, with guard bytes on both sides. */
 static int16_t arena[GUARD + MAPPY_AUDIO_MAX_SAMPLES + GUARD];
 #define SAMPLES (arena + GUARD)
+
+/* A long buffer for the frame-lag autocorrelation. */
+static int16_t long_arena[GUARD + LONG_SAMPLES + GUARD];
+#define LONG_AUDIO (long_arena + GUARD)
 
 /* The authored 1/2 square at an absolute sample: high for the first half of
  * the cycle of 2 * (period + 1) samples. */
@@ -186,15 +191,167 @@ static void check_mix_ceiling(void)
     assert(!within_ceiling(mutation));
 }
 
+static int magnitude(int value)
+{
+    return value < 0 ? -value : value;
+}
+
+/* Off, volume change and release step the gain envelope by at most 168 (166
+ * for the single tone); a timbre or period change moves the sample by at most
+ * twice the channel level; an onset is at full level; and the absolute mean
+ * over one cycle is at most three quarters of the level for every mask. */
+static void check_click_bounds(void)
+{
+    enum { PERIOD = 255, VOLUME = 31, MEAN_PERIOD = 23 };
+    static const uint8_t four[9] = {
+        255, 31, 255, 31, 255, 31, 255, 31, 0x0f
+    };
+    int tone_level = VOLUME * MAPPY_SOUND_TONE_STEP;
+    MappySound sound;
+
+    /* A tone's release. */
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 100, 0);
+    mappy_sound_silence(&sound, 100);
+    mappy_sound_retail_render(&sound, SAMPLES, 97, 100);
+    for (int i = 1; i <= 96; ++i)
+        assert(magnitude(SAMPLES[i]) - magnitude(SAMPLES[i - 1]) <= 166 &&
+               magnitude(SAMPLES[i - 1]) - magnitude(SAMPLES[i]) <= 166);
+    assert(SAMPLES[96] == 0);
+
+    /* A four-voice release, all four in phase for the ramp window. */
+    mappy_sound_reset(&sound);
+    mappy_sound_noise(&sound, four, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 100, 0);
+    mappy_sound_silence(&sound, 100);
+    mappy_sound_retail_render(&sound, SAMPLES, 97, 100);
+    for (int i = 1; i <= 96; ++i)
+        assert(magnitude(SAMPLES[i]) - magnitude(SAMPLES[i - 1]) <= 168 &&
+               magnitude(SAMPLES[i - 1]) - magnitude(SAMPLES[i]) <= 168);
+    assert(SAMPLES[96] == 0);
+
+    /* A volume change is ramped, not stepped. */
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 100, 0);
+    mappy_sound_tone(&sound, 0, PERIOD, 8, 100);
+    mappy_sound_retail_render(&sound, SAMPLES, 97, 100);
+    for (int i = 1; i <= 96; ++i)
+        assert(magnitude(SAMPLES[i]) - magnitude(SAMPLES[i - 1]) <= 166 &&
+               magnitude(SAMPLES[i - 1]) - magnitude(SAMPLES[i]) <= 166);
+    assert(SAMPLES[96] == 8 * MAPPY_SOUND_TONE_STEP);
+
+    /* A timbre change keeps the phase and moves the sample by at most twice
+     * the channel level. */
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 100, 0);
+    int before = SAMPLES[99];
+    mappy_sound_tone(&sound, 7, PERIOD, VOLUME, 100);
+    mappy_sound_retail_render(&sound, SAMPLES, 1, 100);
+    assert(magnitude(SAMPLES[0] - before) <= 2 * tone_level);
+
+    /* A period change keeps the phase modulo the new cycle. */
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 100, 0);
+    before = SAMPLES[99];
+    mappy_sound_tone(&sound, 0, MEAN_PERIOD, VOLUME, 100);
+    mappy_sound_retail_render(&sound, SAMPLES, 1, 100);
+    assert(magnitude(SAMPLES[0] - before) <= 2 * tone_level);
+
+    /* An onset from silence is at full level in its first sample. */
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 1, 0);
+    assert(SAMPLES[0] == tone_level);
+
+    /* The absolute mean over one cycle is at most three quarters of the
+     * level for every authored mask. */
+    for (int timbre = 0; timbre < 8; ++timbre) {
+        int cycle = 2 * (MEAN_PERIOD + 1);
+        int32_t sum = 0;
+        mappy_sound_reset(&sound);
+        mappy_sound_tone(&sound, (uint8_t)timbre, MEAN_PERIOD, VOLUME, 0);
+        mappy_sound_retail_render(&sound, SAMPLES, (size_t)cycle, 0);
+        for (int i = 0; i < cycle; ++i)
+            sum += SAMPLES[i];
+        assert(magnitude((int)sum) * 4 <= 3 * tone_level * cycle);
+    }
+}
+
+typedef struct {
+    int64_t num;
+    int64_t e0;
+    int64_t e1;
+} Correlation;
+
+/* The normalized autocorrelation at lag 801, scaled by the noise step so every
+ * product fits in 64 bits. */
+static Correlation frame_lag(const int16_t *audio)
+{
+    Correlation c = {0, 0, 0};
+    for (int i = 0; i < LONG_SAMPLES - FRAME; ++i) {
+        int64_t a = audio[i] / MAPPY_SOUND_NOISE_STEP;
+        int64_t b = audio[i + FRAME] / MAPPY_SOUND_NOISE_STEP;
+        c.num += a * b;
+        c.e0 += a * a;
+        c.e1 += b * b;
+    }
+    return c;
+}
+
+/* A constant payload updated every frame does not buzz at the frame rate; a
+ * control that restarts every phase each update does, and fails the same
+ * bound. */
+static void check_frame_autocorrelation(void)
+{
+    static const uint8_t payload[9] = {3, 16, 11, 16, 17, 16, 1, 16, 0x0f};
+    MappySound sound;
+
+    mappy_sound_reset(&sound);
+    for (int frame = 0; frame < 10; ++frame) {
+        uint64_t at = (uint64_t)frame * (uint64_t)FRAME;
+        mappy_sound_noise(&sound, payload, at);
+        mappy_sound_retail_render(&sound,
+                                  LONG_AUDIO + (size_t)frame * (size_t)FRAME,
+                                  (size_t)FRAME, at);
+    }
+    Correlation kept = frame_lag(LONG_AUDIO);
+    assert(16 * kept.num * kept.num <= kept.e0 * kept.e1);
+
+    /* The control restarts every phase and the LFSR at each update, making
+     * the stream exactly periodic at the frame lag. */
+    mappy_sound_reset(&sound);
+    for (int frame = 0; frame < 10; ++frame) {
+        uint64_t at = (uint64_t)frame * (uint64_t)FRAME;
+        mappy_sound_noise(&sound, payload, at);
+        for (int voice = 0; voice < 4; ++voice)
+            sound.retail.voice[voice].phase = 0;
+        sound.retail.lfsr = 0xace1;
+        sound.retail.steps = 0;
+        mappy_sound_retail_render(&sound,
+                                  LONG_AUDIO + (size_t)frame * (size_t)FRAME,
+                                  (size_t)FRAME, at);
+    }
+    Correlation reset = frame_lag(LONG_AUDIO);
+    assert(reset.num > 0);
+    assert(100 * reset.num * reset.num >= 81 * reset.e0 * reset.e1);
+}
+
 int main(void)
 {
     memset(arena, 0x5a, sizeof(arena));
+    memset(long_arena, 0x5a, sizeof(long_arena));
 
     check_noise_parse();
     check_noise_phase();
     check_lfsr_period();
     check_lfsr_zero();
     check_mix_ceiling();
+    check_click_bounds();
+    check_frame_autocorrelation();
 
     assert(arena[GUARD - 1] == 0x5a5a);
     assert(arena[GUARD + MAPPY_AUDIO_MAX_SAMPLES] == 0x5a5a);
