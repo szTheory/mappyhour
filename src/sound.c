@@ -363,4 +363,22 @@ void mappy_sound_retail_render(MappySound *sound, int16_t *audio, size_t count,
     /* The LFSR cache carries the steps the rendered range consumed. */
     retail->lfsr = cur.lfsr;
     retail->steps = cur.steps;
+
+    /* Once a release has run its full ramp with every voice off and every
+     * level at zero, the output is exactly silent; clear the mode so a later
+     * command starts from silence. */
+    if (retail->mode != 0 && count > 0 &&
+        first <= UINT64_MAX - (uint64_t)(count - 1)) {
+        uint64_t last = first + (uint64_t)(count - 1);
+        if (retail->origin <= UINT64_MAX - (uint64_t)MAPPY_SOUND_RAMP &&
+            last >= retail->origin + (uint64_t)MAPPY_SOUND_RAMP) {
+            int silent = 1;
+            for (int i = 0; i < 4; ++i)
+                if (retail->voice[i].enabled ||
+                    retail->voice[i].level_to != 0)
+                    silent = 0;
+            if (silent)
+                retail->mode = 0;
+        }
+    }
 }

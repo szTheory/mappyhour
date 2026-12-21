@@ -461,12 +461,22 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
             /* PC3 drives its latch in port mode, else it reads low. */
             unsigned reset = (unsigned)machine->cpu.pc_latch &
                              machine->cpu.mc & SOUND_RESET_PIN;
+            int reset_before = machine->ack.pc3;
             int pcm_before = machine->ack.pcm;
             mappy_ack_pc3(&machine->ack, reset != 0, context.completion);
             /* A falling reset line forgets an active PCM command; that command
              * is unfinished, never terminated. */
             if (pcm_before != 0 && machine->ack.pcm == 0)
                 ++machine->counters.pcm_unfinished;
+            /* The falling edge releases every voice to exact zero from the
+             * completing sample, sharing the 00h command's release. Render the
+             * samples up to the edge first so the ramp starts there. */
+            if (reset_before != 0 && machine->ack.pc3 == 0) {
+                if (sink)
+                    render_until(machine, sink, context.completion);
+                mappy_sound_silence(&machine->sound,
+                                    sample_index(context.completion));
+            }
         }
         machine->cycles = context.completion;
         budget -= step.states;

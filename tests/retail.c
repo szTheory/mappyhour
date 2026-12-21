@@ -813,11 +813,35 @@ static void check_retail_audio(void)
 static void check_load_silence(void)
 {
     static const uint8_t quiet[] = {0x54, 0x00, 0x00}; /* spin at 0 */
+    static const uint8_t tone[] = {
+        0x24, 0x00, 0x36,                               /* LXI D,3600h */
+        0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10, /* 02h 00h 17h 10h */
+        0x54, 0x0b, 0x00                                /* spin at 0x000b */
+    };
     static MappyMachine machine;
     static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
     size_t samples = 0;
 
     load_program(&machine, quiet, sizeof(quiet), stand_in_cart);
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    assert(samples == 801 || samples == 802);
+    for (size_t i = 0; i < samples; ++i)
+        assert(audio[i] == 0);
+    assert(machine.counters.sound_bytes == 0);
+
+    /* A reload after a tone returns to exact silence for a whole frame. */
+    load_program(&machine, tone, sizeof(tone), stand_in_cart);
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    int heard = 0;
+    for (size_t i = 0; i < samples; ++i)
+        if (audio[i] != 0)
+            heard = 1;
+    assert(heard);
+
+    load_program(&machine, quiet, sizeof(quiet), stand_in_cart);
+    samples = 0;
     assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
                            &samples).reason == MAPPY_STOP_BUDGET);
     assert(samples == 801 || samples == 802);
@@ -896,6 +920,48 @@ static void check_retail_silence_command(void)
     assert(heard && completed);
 
     size_t samples = 0;
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    for (size_t i = MAPPY_SOUND_RAMP; i < samples; ++i)
+        assert(audio[i] == 0);
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    for (size_t i = 0; i < samples; ++i)
+        assert(audio[i] == 0);
+}
+
+/* A PC3 falling edge while a tone sounds releases every voice to exact zero:
+ * the tone is heard first, then after the drop the release tail is gone within
+ * one frame and the following frame is entirely silent. */
+static void check_pc3_release_audio(void)
+{
+    static const uint8_t program[] = {
+        0x64, 0x9a, 0x08,                   /* ORI PC,08h: raise PC3 */
+        0x24, 0x00, 0x36,                   /* LXI D,3600h */
+        0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10, /* tone */
+        0x34, 0x88, 0x13,                   /* LXI H,5000 */
+        0x33, 0x0e, 0x60, 0x9f, 0x48, 0x0c, 0xf9, /* delay loop */
+        0x64, 0x8a, 0xf7,                   /* ANI PC,F7h: lower PC3 */
+        0x54, 0x1b, 0x00                    /* spin at 0x001b */
+    };
+    static MappyMachine machine;
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    int heard = 0, dropped = 0;
+    size_t samples = 0;
+
+    load_program(&machine, program, sizeof(program), stand_in_cart);
+    for (int frame = 0; frame < 20 && !dropped; ++frame) {
+        assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                               &samples).reason == MAPPY_STOP_BUDGET);
+        for (size_t i = 0; i < samples; ++i)
+            if (audio[i] != 0)
+                heard = 1;
+        if (frame > 0 && machine.ack.pc3 == 0)
+            dropped = 1;
+    }
+    assert(heard && dropped);
+
+    /* The release is at most 96 samples into the next frame. */
     assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
                            &samples).reason == MAPPY_STOP_BUDGET);
     for (size_t i = MAPPY_SOUND_RAMP; i < samples; ++i)
@@ -1085,6 +1151,7 @@ int main(int argc, char **argv)
     check_load_silence();
     check_retail_timbre_selector();
     check_retail_silence_command();
+    check_pc3_release_audio();
     check_random_loads();
     check_random_programs();
     return 0;
