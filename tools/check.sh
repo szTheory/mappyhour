@@ -24,6 +24,8 @@ tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 # The reserved-path check is instant and high-signal; run it first.
 python3 -I tests/public_tree.py
+# The provenance denylist is the same kind of instant, high-signal check.
+python3 -I tools/check-provenance.py
 
 task_dir=$(mktemp -d "${TMPDIR:-/tmp}/mappyhour-check.XXXXXX")
 # The checks that run together have their pids killed if the gate is
@@ -67,11 +69,16 @@ ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-action-pins.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_action_pins.py
 python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-provenance.py
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/provenance.py
+python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/maintenance_config.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/maintenance_workflows.py
 python3 -I tools/check-action-pins.py
 python3 -I tests/check_action_pins.py
+python3 -I tests/provenance.py
 python3 -I tests/maintenance_config.py
 python3 -I tests/maintenance_workflows.py
 # The committed rulesets and settings validate with no network and no token.

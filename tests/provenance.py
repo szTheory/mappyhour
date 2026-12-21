@@ -54,9 +54,22 @@ def markdown(text):
     return "A note.\n\n```c\n%s```\n" % text
 
 
+def review():
+    """The provenance review section of the audio contract."""
+    with open(os.path.join(ROOT, "docs", "audio.md"),
+              encoding="utf-8") as stream:
+        text = stream.read()
+    start = text.find("### Provenance review")
+    assert start >= 0, "the audio contract has no provenance review"
+    end = text.find("###", start + 1)
+    section = text[start:] if end < 0 else text[start:end]
+    assert "no known ROM-derived table" in section, section
+    assert "tools/check-provenance.py" in section, section
+    assert "the remainder is a documented review" in section, section
+
+
 class Stand:
     """The temporary repositories and the cases run against them."""
-
     def __init__(self, work):
         self.work = work
         self.count = 0
@@ -129,6 +142,10 @@ def main():
 
         # An empty repository has nothing to refuse.
         stand.expect(0, "PASS files=0", "unused", None)
+
+        # The audio contract states the exact claim and bounds it.
+        review()
+        stand.cases += 1
 
         print("provenance ok cases=%d" % stand.cases)
 
