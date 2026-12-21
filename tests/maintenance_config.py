@@ -20,6 +20,8 @@ TOKEN = "maintenance config:"
 
 ENTRY = re.compile(r'^  - package-ecosystem: "?([a-z-]+)"?\s*$')
 DOCKER_BASE = re.compile(r'^FROM ubuntu:([a-z][a-z0-9]*)@sha256:([0-9a-f]{64})$')
+# Any Ubuntu FROM line, so a second untagged base cannot hide from the count.
+FROM_UBUNTU = re.compile(r'^\s*FROM\s+ubuntu(?:[:\s@]|$)', re.IGNORECASE)
 DIRECTORY = re.compile(r'^\s+directory:\s*"?([^"\s]+)"?\s*$')
 INTERVAL = re.compile(r'^\s+interval:\s*"?([a-z]+)"?\s*$')
 LIMIT_LINE = re.compile(r'^\s+open-pull-requests-limit:\s*(\d+)\s*$')
@@ -141,12 +143,14 @@ def check_dockerfile(text, tag):
 
     The digest value is deliberately not pinned: Dependabot refreshes it, and a
     test that hard-codes it would fail every dependency PR. The tag is pinned so
-    a digest refresh cannot jump the base release.
+    a digest refresh cannot jump the base release. Every Ubuntu FROM line is
+    counted, so an extra untagged base cannot hide from a tagged-line count.
     """
-    found = [DOCKER_BASE.match(line) for line in text.splitlines()]
-    found = [match.groups() for match in found if match]
-    assert len(found) == 1, TOKEN + " expected one tagged base line"
-    assert found[0][0] == tag, \
+    bases = [line for line in text.splitlines() if FROM_UBUNTU.match(line)]
+    assert len(bases) == 1, TOKEN + " expected one Ubuntu base line"
+    match = DOCKER_BASE.match(bases[0])
+    assert match, TOKEN + " the base line is not the tagged digest form"
+    assert match.group(1) == tag, \
         TOKEN + " the base tag is not %s" % tag
     # DOCKER_BASE already requires a 64-lowercase-hex digest in the match.
 
@@ -295,6 +299,12 @@ def main():
             re.sub(r"sha256:[0-9a-f]{64}", "sha256:" + "A" * 64,
                    package_dockerfile, count=1),
             "digest")
+    cases += 1
+
+    # An extra untagged Ubuntu base hides from a count of tagged lines.
+    refused(lambda text: check_dockerfile(text, PACKAGE_TAG),
+            package_dockerfile + "FROM ubuntu@sha256:" + "a" * 64 + "\n",
+            "extra untagged base")
     cases += 1
 
     # A sed that only matches the untagged form: the tagged line is empty.
