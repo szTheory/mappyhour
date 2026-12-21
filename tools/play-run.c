@@ -51,6 +51,19 @@ static size_t read_file(const char *path, uint8_t *bytes, size_t size)
     return got;
 }
 
+/* Whether a step's name is safe to join under the output directory: no path
+ * separator and not "." or "..", so a serialized step file cannot write outside
+ * the directory. */
+static int safe_name(const char *name)
+{
+    if (name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        return 0;
+    for (const char *at = name; *at; ++at)
+        if (*at == '/' || *at == '\\')
+            return 0;
+    return 1;
+}
+
 /* Write the screen to name in directory. Returns zero on failure. */
 static int write_screen(const char *directory, const char *name,
                         const uint8_t *pixels)
@@ -237,13 +250,17 @@ int main(int argc, char **argv)
         } else if (strcmp(line, "P\n") == 0) {
             playing = 1;
         } else if (sscanf(line, "S %15s", name) == 1) {
-            if (mappy_render(&machine, pixels, sizeof(pixels)) !=
+            if (!safe_name(name))
+                status = 2;
+            else if (mappy_render(&machine, pixels, sizeof(pixels)) !=
                 MAPPY_RENDER_OK)
                 video = "unsupported";
             else if (writes && !write_screen(argv[5], name, pixels))
                 status = 2;
         } else if (sscanf(line, "V %15s", name) == 1) {
-            if (!writes || !write_video(argv[5], name, &machine))
+            if (!safe_name(name))
+                status = 2;
+            else if (!writes || !write_video(argv[5], name, &machine))
                 status = 2;
         } else {
             status = 2;
