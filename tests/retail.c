@@ -754,6 +754,25 @@ static void check_retail_audio(void)
     assert(machine.counters.sound_bytes == 0);
 }
 
+/* A freshly loaded retail machine that writes no sound command is exactly
+ * silent for a whole frame. 14-04 extends this rather than defining a second
+ * load-silence case. */
+static void check_load_silence(void)
+{
+    static const uint8_t quiet[] = {0x54, 0x00, 0x00}; /* spin at 0 */
+    static MappyMachine machine;
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    size_t samples = 0;
+
+    load_program(&machine, quiet, sizeof(quiet), stand_in_cart);
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    assert(samples == 801 || samples == 802);
+    for (size_t i = 0; i < samples; ++i)
+        assert(audio[i] == 0);
+    assert(machine.counters.sound_bytes == 0);
+}
+
 /* A byte of E0h selects timbre 7 at the machine seam: bits 7-5, not a masked
  * low three bits, which would select timbre 0 and the 24/24 square. Timbre 7
  * (mask 90h) at period 23 has six-sample slots: 6 high, 12 low, 6 high, 24
@@ -1008,6 +1027,7 @@ int main(int argc, char **argv)
     check_ack_reset_line();
     check_guest_reset_line();
     check_retail_audio();
+    check_load_silence();
     check_retail_timbre_selector();
     check_retail_silence_command();
     check_random_loads();

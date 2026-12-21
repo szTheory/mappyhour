@@ -984,6 +984,35 @@ static void check_retail_timbres(void)
     assert(measure_half(&sound, 11) != measure_half(&sound, 23));
 }
 
+/* The retail tone's 32 volume steps are exact and strictly increasing, and
+ * volume 0 is exactly zero. */
+static void check_retail_volume_sweep(void)
+{
+    MappySound sound;
+    int16_t audio[48];
+    int previous = 0;
+    for (int volume = 0; volume < 32; ++volume) {
+        mappy_sound_reset(&sound);
+        mappy_sound_tone(&sound, 0, 23, (uint8_t)volume, 0);
+        mappy_sound_retail_render(&sound, audio, 48, 0);
+        int peak = 0;
+        for (size_t i = 0; i < 48; ++i) {
+            int level = audio[i] < 0 ? -audio[i] : audio[i];
+            if (level > peak)
+                peak = level;
+        }
+        assert(peak == volume * 512);
+        if (volume == 0) {
+            for (size_t i = 0; i < 48; ++i)
+                assert(audio[i] == 0);
+        } else {
+            assert(peak > previous);
+        }
+        previous = peak;
+    }
+    assert(previous == 31 * 512);
+}
+
 /* Sound commands: direct writes and small guest programs. */
 static void check_sound_commands(void)
 {
@@ -1409,6 +1438,7 @@ int main(void)
     check_sound_commands();
     check_volume_sweep();
     check_retail_timbres();
+    check_retail_volume_sweep();
     check_sound_write_timing();
     check_volume_change_and_refusal();
     check_sound_address();
