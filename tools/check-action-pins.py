@@ -32,8 +32,18 @@ UNPINNED = "unpinned"
 # Bound on each workflow read.
 LIMIT = 64 * 1024
 
-# A uses: mapping key at 0 to 8 leading spaces, with an optional step marker.
-USES = re.compile(r"^ {0,8}(?:- )?uses:[ \t]*(.*?)[ \t]*$")
+# A uses: mapping key at any indentation, with an optional step marker, an
+# optional space before the colon and an optionally quoted key.
+USES = re.compile(
+    r'^(?P<indent>\s*)(?:-\s+)?["\']?uses["\']?\s*:\s*(?P<value>\S.*)$')
+
+# A block scalar header: a mapping key (optionally after a step marker) whose
+# value is | or >, with an optional chomping or indentation indicator and a
+# trailing comment. The pattern deliberately accepts a leading comment marker,
+# so the comment guard in outside_blocks is what keeps a commented header from
+# opening a block.
+BLOCK = re.compile(
+    r'^(?P<indent>\s*)(?:-\s+)?(?:#\s*)?[^:\s][^:]*:\s*[|>][+-]?\d?\s*(?:#.*)?$')
 
 # owner/repo[/path]@<40 lowercase hex>.
 PINNED = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
@@ -84,14 +94,31 @@ def workflows(root):
     return [(name, os.path.join(directory, name)) for name in names]
 
 
+def outside_blocks(text):
+    """The lines that are neither a block scalar header nor inside its body."""
+    block = None
+    for line in text.splitlines():
+        if block is not None:
+            if not line.strip():
+                continue
+            if len(line) - len(line.lstrip()) > block:
+                continue
+            block = None
+        if line.lstrip().startswith("#"):
+            continue
+        header = BLOCK.match(line)
+        if header:
+            block = len(header.group("indent"))
+            continue
+        yield line
+
+
 def value(line):
     """The classified uses value on a line, or None when the line is not one."""
-    if line.lstrip().startswith("#"):
-        return None
     match = USES.match(line)
     if not match:
         return None
-    text = match.group(1).split(" #", 1)[0].rstrip()
+    text = match.group("value").split(" #", 1)[0].rstrip()
     if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
         text = text[1:-1]
     return text
@@ -102,7 +129,7 @@ def check(root):
     names = workflows(root)
     uses = pinned = local = 0
     for name, path in names:
-        for line in read(path).splitlines():
+        for line in outside_blocks(read(path)):
             item = value(line)
             if item is None:
                 continue

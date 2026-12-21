@@ -3,10 +3,10 @@
 
 Plants workflow trees against tools/check-action-pins.py: the unchanged control
 passes first, then every unpinned shape, an ignored comment, an ignored
-run-block line, the allowed docker digest, local and reusable forms, and the
-missing or empty workflow directory are each classified with their exact line.
-It shows these planted cases are classified, not that every encoding of an
-action reference would be.
+run-block line, each ordinary YAML spelling of a uses: key, the allowed docker
+digest, local and reusable forms, and the missing or empty workflow directory
+are each classified with their exact line. It shows these planted cases are
+classified, not that every encoding of an action reference would be.
 """
 
 import os
@@ -170,6 +170,30 @@ def main():
                 "      - run: |\n"
                 "          uses: actions/checkout@v4\n"
                 "      - uses: actions/checkout@%s\n" % SHA)})
+
+        # Each ordinary YAML spelling of an unpinned uses: is caught, not
+        # skipped by an indentation bound or a key-shape assumption.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=deep.yml "
+               "uses=actions/checkout@v4",
+            {"deep.yml": (
+                "name: test\n"
+                "jobs:\n"
+                "  build:\n"
+                "    steps:\n"
+                "          - uses: actions/checkout@v4\n")})
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=twospace.yml "
+               "uses=actions/checkout@v4",
+            {"twospace.yml": workflow("-  uses: actions/checkout@v4")})
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=spacecolon.yml "
+               "uses=actions/checkout@v4",
+            {"spacecolon.yml": workflow("- uses : actions/checkout@v4")})
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=quotedkey.yml "
+               "uses=actions/checkout@v4",
+            {"quotedkey.yml": workflow('- "uses": actions/checkout@v4')})
 
         # A missing workflows directory cannot be scanned.
         stand.expect(2, "ERROR reason=workflows", None)
