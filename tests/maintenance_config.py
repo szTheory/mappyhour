@@ -28,7 +28,7 @@ LIMIT_LINE = re.compile(r'^\s+open-pull-requests-limit:\s*(\d+)\s*$')
 DAYS = re.compile(r'^\s+default-days:\s*(\d+)\s*$')
 APPLIES = re.compile(r'^\s+applies-to:\s*"?([a-z-]+)"?\s*$')
 PATTERNS = re.compile(r'^\s+patterns:\s*\["([^"]*)"\]\s*$')
-RUNNER = re.compile(r'^\s*runs-on:\s*(\S+)\s*$')
+RUNNER = re.compile(r'^\s*runs-on:\s*(\S+)(?:\s+#.*)?$')
 
 WORKFLOWS_DIR = ".github/workflows"
 
@@ -319,6 +319,12 @@ def main():
     refused(check_runners,
             [("planted.yml", "    runs-on: ubuntu-latest\n")],
             "floating runner")
+    cases += 1
+
+    # A trailing comment does not hide a floating runner.
+    refused(check_runners,
+            [("planted.yml", "    runs-on: ubuntu-latest # not pinned\n")],
+            "commented runner")
     cases += 1
 
     # An old Node-20 checkout pin is appended: the refreshed counts still hold,
