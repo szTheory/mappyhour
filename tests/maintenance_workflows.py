@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """usage: maintenance_workflows.py
 
-Checks the committed Scorecard and protection-drift workflows: the canonical
-weekly and dispatch triggers, the least-privilege permissions, the pinned
-actions, the Scorecard publish shape and the guarded uploads, and the drift
-job's step-scoped token, fixed skip line and read-only check. It plants a
-defect for each of those properties. It shows the committed shape is what is
-intended, not that GitHub has run either workflow.
+Checks the committed Scorecard, protection-drift and release-protection
+workflows: the canonical weekly and dispatch triggers, the least-privilege
+permissions, the pinned actions, the Scorecard publish shape and the guarded
+uploads, the drift job's step-scoped token, fixed skip line and read-only check,
+and the release preflight's event guard, fail-closed token and default-branch
+checkout. It plants a defect for each of those properties. It shows the
+committed shape is what is intended, not that GitHub has run any workflow.
 """
 
 import os
@@ -18,6 +19,7 @@ TOKEN = "maintenance workflows:"
 
 SCORECARD = ".github/workflows/scorecard.yml"
 DRIFT = ".github/workflows/protection-drift.yml"
+RELEASE = ".github/workflows/release.yml"
 
 # The four actions the Scorecard publish accepts, each at a full commit SHA.
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -35,6 +37,13 @@ DEFAULT_BRANCH = \
 SKIP = "protection-drift: SKIPPED reason=no-token"
 GUARD = 'if [ -z "${GH_TOKEN:-}" ]'
 SECRET = "secrets.PROTECTION_TOKEN"
+
+# The release preflight: its event guard, fail-closed line, repository scope and
+# the authoritative default-branch checkout.
+RELEASE_GUARD = 'if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then'
+RELEASE_FAIL = "protection-drift: FAIL reason=no-token"
+RELEASE_REPO = "szTheory/mappyhour"
+RELEASE_REF = "ref: ${{ github.event.repository.default_branch }}"
 
 USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)")
 
@@ -208,6 +217,29 @@ def check_drift(text):
         TOKEN + " the checkout keeps its credentials"
 
 
+def check_release_protection(text):
+    """The release preflight guards the event, fails closed and reads main."""
+    lines = text.splitlines()
+    jobs = nested(lines, "jobs:", 0)
+    assert jobs is not None, TOKEN + " the release jobs block is missing"
+    job = nested(jobs, "protection:", 2)
+    assert job is not None, TOKEN + " the protection job is missing"
+    body = "\n".join(job)
+    assert RELEASE_GUARD in body, \
+        TOKEN + " the protection job has no release-event guard"
+    assert RELEASE_FAIL in body, \
+        TOKEN + " a missing token does not fail the release"
+    assert RELEASE_REPO in body, \
+        TOKEN + " the fail-closed guard is not scoped to this repository"
+    assert "exit 1" in body, \
+        TOKEN + " a missing token does not stop the release"
+    assert RELEASE_REF in body, \
+        TOKEN + " the checkout does not read the default branch"
+    for line in lines:
+        if line.strip().startswith("if:") and SECRET in line:
+            raise AssertionError(TOKEN + " a secret is referenced in an if:")
+
+
 def refused(function, argument, label):
     """The function raises a named AssertionError for the planted defect."""
     try:
@@ -222,11 +254,14 @@ def main():
     cases = 0
     scorecard = read(SCORECARD)
     drift = read(DRIFT)
+    release = read(RELEASE)
 
     # The unchanged controls pass first.
     check_scorecard(scorecard)
     cases += 1
     check_drift(drift)
+    cases += 1
+    check_release_protection(release)
     cases += 1
 
     # The publish is removed: the result would never reach the OpenSSF API.
@@ -287,6 +322,36 @@ def main():
     refused(check_drift,
             drift.replace("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest"),
             "floating runner")
+    cases += 1
+
+    # The release-event guard is removed: a pull request would run the check.
+    refused(check_release_protection,
+            release.replace(RELEASE_GUARD, ""),
+            "release guard")
+    cases += 1
+
+    # A missing token falls back to the old skip and the release proceeds.
+    refused(check_release_protection,
+            release.replace(RELEASE_FAIL,
+                            "protection-drift: SKIPPED reason=no-token"),
+            "fail-closed token")
+    cases += 1
+
+    # The checkout reads the dispatched ref again instead of the default branch.
+    refused(check_release_protection,
+            release.replace(
+                "          ref: ${{ github.event.repository.default_branch }}\n",
+                ""),
+            "default-branch checkout")
+    cases += 1
+
+    # A secret is added to a step if:, which the expression context forbids.
+    refused(check_release_protection,
+            release.replace(
+                "          REPO: ${{ github.repository }}\n",
+                "          REPO: ${{ github.repository }}\n"
+                "        if: ${{ secrets.PROTECTION_TOKEN != '' }}\n"),
+            "release secret in if")
     cases += 1
 
     print("maintenance workflows ok cases=%d" % cases)
