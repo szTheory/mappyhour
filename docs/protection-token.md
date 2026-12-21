@@ -17,12 +17,27 @@ authenticated person.
 |---------|-------|
 | Resource owner | the account that owns the repository |
 | Repository access | only `mappyhour` |
-| Administration | Read-only |
+| Administration | Read-only (rulesets and the immutable-releases flag) |
+| Contents | Read and write (the merge settings; see below) |
 | Metadata | Read-only (mandatory for every fine-grained token) |
 | Expiration | 90 days is a reasonable default |
 
 Nothing else. The check only reads rulesets, repository settings and the
 immutable-releases flag; it never writes.
+
+### Why Contents write
+
+GitHub's "Get a repository" endpoint notes that merge-related settings
+(`allow_merge_commit`, `allow_squash_merge`, `allow_rebase_merge`,
+`delete_branch_on_merge`, `allow_update_branch`, `allow_auto_merge`) are
+visible only to a token with `contents:read` and `contents:write`. A token with
+Administration read alone sees `default_branch` but not those fields, so the
+check reports `ERROR reason=settings-unverified` rather than a false pass.
+
+The grant is wider than the check needs, so keep it bounded: the token is
+scoped to this one repository, it lives only in the `PROTECTION_TOKEN` secret,
+and both workflows that use it run from the default branch only. The workflow's
+own `GITHUB_TOKEN` stays read-only.
 
 ## Create it
 
@@ -69,7 +84,7 @@ and passes; a fork or a checkout without the secret is never blocked.
 | Line | Meaning | Fix |
 |------|---------|-----|
 | `protection-drift: SKIPPED reason=no-token` | the secret is absent | store it as above |
-| `protection-check: ERROR reason=settings-unverified` | the token cannot read the merge settings (they come back `null`) | grant **Administration: Read-only**; the rulesets may read anyway because the repository is public |
+| `protection-check: ERROR reason=settings-unverified` | the token cannot read the merge settings (they are omitted from the response) | grant **Contents: Read and write**; Administration read alone does not expose them |
 | `protection-check: ERROR reason=bypass-unverified` | the token cannot read `bypass_actors` | confirm Administration is Read-only on this repository |
 | `protection-check: ERROR reason=gh` or `reason=api` | the token is expired, revoked or scoped to another repository | issue a new token and replace the secret |
 | `protection-check: FAIL reason=drift field=…` | the live repository really drifted | run `python3 -I tools/check-protection.py --apply` from a clean checkout, then re-check |
