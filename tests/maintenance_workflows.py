@@ -38,6 +38,10 @@ SKIP = "protection-drift: SKIPPED reason=no-token"
 GUARD = 'if [ -z "${GH_TOKEN:-}" ]'
 SECRET = "secrets.PROTECTION_TOKEN"
 
+# Both words a secret expression must carry, however it is spelled: the dot
+# form, the bracket form and a folded value all name them.
+SECRET_WORDS = ("secrets", "PROTECTION_TOKEN")
+
 # The release preflight: its event guard, fail-closed line, repository scope and
 # the authoritative default-branch checkout.
 RELEASE_GUARD = 'if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then'
@@ -90,6 +94,29 @@ def nested(lines, key, level):
                 body.append(item)
             return body
     return None
+
+
+def secret_in_if(lines):
+    """True when an if: value, inline or folded, names the protection secret."""
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        base = indent(line)
+        if stripped.startswith("- "):
+            stripped = stripped[2:].lstrip()
+            base += 2
+        if not stripped.startswith("if:"):
+            continue
+        value = stripped[3:].strip()
+        if value[:1] in ("|", ">"):
+            body = []
+            for item in lines[index + 1:]:
+                if item.strip() and indent(item) <= base:
+                    break
+                body.append(item)
+            value = "\n".join(body)
+        if all(word in value for word in SECRET_WORDS):
+            return True
+    return False
 
 
 def check_scorecard(text):
@@ -196,9 +223,8 @@ def check_drift(text):
     for line in job:
         if indent(line) == 4 and line.strip().startswith("env:"):
             raise AssertionError(TOKEN + " a job-level env exposes the token")
-    for line in lines:
-        if line.strip().startswith("if:") and SECRET in line:
-            raise AssertionError(TOKEN + " a secret is referenced in an if:")
+    assert not secret_in_if(lines), \
+        TOKEN + " a secret is referenced in an if:"
 
     found = [index for index, line in enumerate(job) if line.strip() == "env:"]
     assert len(found) == 1, TOKEN + " expected one step-scoped env"
@@ -235,9 +261,8 @@ def check_release_protection(text):
         TOKEN + " a missing token does not stop the release"
     assert RELEASE_REF in body, \
         TOKEN + " the checkout does not read the default branch"
-    for line in lines:
-        if line.strip().startswith("if:") and SECRET in line:
-            raise AssertionError(TOKEN + " a secret is referenced in an if:")
+    assert not secret_in_if(lines), \
+        TOKEN + " a secret is referenced in an if:"
 
 
 def refused(function, argument, label):
@@ -300,6 +325,34 @@ def main():
                 "      - name: Drift check\n"
                 "        if: ${{ secrets.PROTECTION_TOKEN != '' }}\n"),
             "secret in if")
+    cases += 1
+
+    # The bracket form is the same secret in the same forbidden context.
+    refused(check_drift,
+            drift.replace(
+                "      - name: Drift check\n",
+                "      - name: Drift check\n"
+                "        if: ${{ secrets['PROTECTION_TOKEN'] != '' }}\n"),
+            "bracket secret in if")
+    cases += 1
+
+    # A folded if: puts the expression on a later line and is still refused.
+    refused(check_drift,
+            drift.replace(
+                "      - name: Drift check\n",
+                "      - name: Drift check\n"
+                "        if: >\n"
+                "          ${{ secrets.PROTECTION_TOKEN != '' }}\n"),
+            "folded secret in if")
+    cases += 1
+
+    # A step if: on the dash line is the same forbidden context.
+    refused(check_drift,
+            drift.replace(
+                "      - name: Drift check\n",
+                "      - if: ${{ secrets.PROTECTION_TOKEN != '' }}\n"
+                "        name: Drift check\n"),
+            "dash secret in if")
     cases += 1
 
     # A write command runs beside the read-only check on the schedule.
