@@ -168,7 +168,10 @@ check as a preflight and, on this repository, fails with
 `protection-drift: FAIL reason=no-token` when the secret is absent, so a release
 cannot be cut on a drifted repository or without the check. A fork skips it.
 The token's exact permissions, the form fields, the one-time setup and its
-failure modes are in [the protection drift token](protection-token.md).
+failure modes are in [the protection drift token](protection-token.md). A
+read-only token may not see `bypass_actors`; a PASS from the weekly run does not
+cover bypass-actor drift, and the local owner run is the authoritative bypass
+check.
 
 If `--apply` reports `FAIL reason=owner-step field=immutable-releases`, enable
 release immutability in the repository UI under Settings, Releases, or run

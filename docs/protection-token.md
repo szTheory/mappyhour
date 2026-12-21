@@ -42,6 +42,21 @@ preflight checks out `github.event.repository.default_branch`, so a branch's
 weaker JSON cannot drive either check. The workflow's own `GITHUB_TOKEN` stays
 read-only.
 
+### The bypass-actor blind spot
+
+When the token cannot read a ruleset's `bypass_actors`, GitHub omits the field.
+The check then accepts the ruleset only when `current_user_can_bypass` is
+`never`, but that field describes the requesting user, not whether the ruleset
+has any bypass actors. A read-only token therefore cannot prove the committed
+`bypass_actors: []` still holds: a ruleset that gained a bypass actor the token
+is not in would still report `never` and pass. `ERROR reason=bypass-unverified`
+appears only when `current_user_can_bypass` is not `never`.
+
+The authoritative bypass check is the local `python3 -I
+tools/check-protection.py --check` run as the repository owner, or a credential
+that can read `bypass_actors`. Treat a weekly PASS with the read-only token as
+covering the other ruleset fields, not bypass actors.
+
 ## Create it
 
 1. Open <https://github.com/settings/personal-access-tokens/new>.
@@ -92,7 +107,7 @@ so a release cannot be cut without the drift check. A fork still skips it.
 | `protection-drift: SKIPPED reason=no-token` | the secret is absent on the scheduled or a fork run | store it as above |
 | `protection-drift: FAIL reason=no-token` | the secret is absent on a release preflight for this repository | store it as above |
 | `protection-check: ERROR reason=settings-unverified` | the token cannot read the merge settings (they are omitted from the response) | grant **Contents: Read and write**; Administration read alone does not expose them |
-| `protection-check: ERROR reason=bypass-unverified` | the token cannot read `bypass_actors` | confirm Administration is Read-only on this repository |
+| `protection-check: ERROR reason=bypass-unverified` | the token cannot read `bypass_actors` and `current_user_can_bypass` is not `never` | run the local owner check; the read-only token cannot verify bypass actors |
 | `protection-check: ERROR reason=gh` or `reason=api` | the token is expired, revoked or scoped to another repository | issue a new token and replace the secret |
 | `protection-check: FAIL reason=drift field=…` | the live repository really drifted | run `python3 -I tools/check-protection.py --apply` from a clean checkout, then re-check |
 
