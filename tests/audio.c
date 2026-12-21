@@ -24,6 +24,10 @@ static int16_t arena[GUARD + MAPPY_AUDIO_MAX_SAMPLES + GUARD];
 static int16_t long_arena[GUARD + LONG_SAMPLES + GUARD];
 #define LONG_AUDIO (long_arena + GUARD)
 
+/* Four guard-buffered buffers, one per render chunk size. */
+static int16_t chunk_arena[4][GUARD + MAPPY_AUDIO_MAX_SAMPLES + GUARD];
+#define CHUNK_AUDIO(i) (chunk_arena[i] + GUARD)
+
 /* The authored 1/2 square at an absolute sample: high for the first half of
  * the cycle of 2 * (period + 1) samples. */
 static int square_high(uint8_t period, uint64_t sample)
@@ -340,10 +344,77 @@ static void check_frame_autocorrelation(void)
     assert(100 * reset.num * reset.num >= 81 * reset.e0 * reset.e1);
 }
 
+/* Render MAPPY_AUDIO_MAX_SAMPLES from the absolute clock in fixed chunks. */
+static void render_chunks(const MappySound *base, size_t chunk, int16_t *out)
+{
+    MappySound sound = *base;
+    size_t at = 0;
+    while (at < MAPPY_AUDIO_MAX_SAMPLES) {
+        size_t left = MAPPY_AUDIO_MAX_SAMPLES - at;
+        size_t count = left < chunk ? left : chunk;
+        mappy_sound_retail_render(&sound, out + at, count, (uint64_t)at);
+        at += count;
+    }
+    assert(at == MAPPY_AUDIO_MAX_SAMPLES);
+}
+
+/* The same sounding state rendered in chunks of 1, 7, 96 and 801 samples
+ * produces byte-identical PCM, so a split cannot shift a phase or an LFSR
+ * step. Both the tone and the four-channel noise state are checked. */
+static void check_retail_chunks(void)
+{
+    static const size_t chunks[] = {1, 7, 96, 801};
+    static const uint8_t payload[9] = {3, 16, 5, 16, 7, 16, 1, 16, 0x0f};
+    MappySound tone, noise;
+
+    mappy_sound_reset(&tone);
+    mappy_sound_tone(&tone, 0, 23, 16, 0);
+    mappy_sound_reset(&noise);
+    mappy_sound_noise(&noise, payload, 0);
+
+    for (int state = 0; state < 2; ++state) {
+        const MappySound *base = state == 0 ? &tone : &noise;
+        for (size_t run = 0; run < sizeof(chunks) / sizeof(chunks[0]); ++run)
+            render_chunks(base, chunks[run], CHUNK_AUDIO(run));
+        for (size_t run = 1; run < sizeof(chunks) / sizeof(chunks[0]); ++run)
+            assert(memcmp(CHUNK_AUDIO(0), CHUNK_AUDIO(run),
+                          MAPPY_AUDIO_MAX_SAMPLES *
+                              sizeof(CHUNK_AUDIO(0)[0])) == 0);
+    }
+}
+
+/* A PC3 release ramps a sounding tone to exact zero over the 96-sample
+ * release, with a step of at most 86 on the 8,192 level, and no nonzero tail
+ * survives. This is the same release the PC3 falling edge calls. */
+static void check_pc3_release(void)
+{
+    enum { PERIOD = 23, VOLUME = 16, RELEASE = MAPPY_SOUND_RAMP };
+    MappySound sound;
+
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 100, 0);
+    mappy_sound_silence(&sound, 100);
+    mappy_sound_retail_render(&sound, SAMPLES, RELEASE + 100, 100);
+
+    int previous = magnitude(SAMPLES[0]);
+    assert(previous == VOLUME * MAPPY_SOUND_TONE_STEP);
+    for (int i = 1; i <= RELEASE; ++i) {
+        int current = magnitude(SAMPLES[i]);
+        assert(current <= previous);
+        assert(previous - current <= 86);
+        previous = current;
+    }
+    assert(SAMPLES[RELEASE] == 0);
+    for (int i = RELEASE; i < RELEASE + 100; ++i)
+        assert(SAMPLES[i] == 0);
+}
+
 int main(void)
 {
     memset(arena, 0x5a, sizeof(arena));
     memset(long_arena, 0x5a, sizeof(long_arena));
+    memset(chunk_arena, 0x5a, sizeof(chunk_arena));
 
     check_noise_parse();
     check_noise_phase();
@@ -352,8 +423,14 @@ int main(void)
     check_mix_ceiling();
     check_click_bounds();
     check_frame_autocorrelation();
+    check_retail_chunks();
+    check_pc3_release();
 
     assert(arena[GUARD - 1] == 0x5a5a);
     assert(arena[GUARD + MAPPY_AUDIO_MAX_SAMPLES] == 0x5a5a);
+    for (size_t run = 0; run < 4; ++run) {
+        assert(chunk_arena[run][GUARD - 1] == 0x5a5a);
+        assert(chunk_arena[run][GUARD + MAPPY_AUDIO_MAX_SAMPLES] == 0x5a5a);
+    }
     return 0;
 }
