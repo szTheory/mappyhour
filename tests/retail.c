@@ -638,7 +638,8 @@ static void check_command_classes(void)
            4 * machine.counters.sound_tone +
            10 * machine.counters.sound_noise +
            machine.counters.pcm_bytes +
-           machine.counters.sound_unknown);
+           machine.counters.sound_unknown +
+           machine.counters.sound_abandoned);
 }
 
 /* A terminated 1Fh command is acknowledged for every byte but the last, counted
@@ -676,7 +677,8 @@ static void check_pcm_command(void)
            4 * machine.counters.sound_tone +
            10 * machine.counters.sound_noise +
            machine.counters.pcm_bytes +
-           machine.counters.sound_unknown);
+           machine.counters.sound_unknown +
+           machine.counters.sound_abandoned);
     assert(machine.counters.pcm_commands ==
            machine.counters.pcm_terminators + machine.counters.pcm_unfinished);
 
@@ -714,7 +716,42 @@ static void check_pcm_abandoned(void)
            4 * machine.counters.sound_tone +
            10 * machine.counters.sound_noise +
            machine.counters.pcm_bytes +
-           machine.counters.sound_unknown);
+           machine.counters.sound_unknown +
+           machine.counters.sound_abandoned);
+
+    assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    for (size_t i = 0; i < samples; ++i)
+        assert(audio[i] == 0);
+}
+
+/* A non-PCM command abandoned mid-run by PC3 low never completes, but its
+ * bytes are counted in sound_abandoned so the byte invariant still holds. */
+static void check_tone_abandoned(void)
+{
+    static const uint8_t program[] = {
+        0x69, 0xff, 0x4d, 0xc5, /* MVI A,FFh; MOV MC,A: port C out */
+        0x64, 0x9a, 0x08,       /* ORI PC,08h: raise PC3 */
+        0x24, 0x00, 0x36,       /* LXI D,3600h */
+        0x4a, 0x02,             /* 02h: start a tone */
+        0x4a, 0x00, 0x4a, 0x17, /* two of the three payload bytes */
+        0x64, 0x8a, 0xf7        /* ANI PC,F7h: lower PC3, abandon the tone */
+    };
+    static MappyMachine machine;
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    size_t samples = 0;
+
+    run_program(&machine, program, sizeof(program));
+    assert(machine.counters.sound_bytes == 3);
+    assert(machine.counters.sound_tone == 0);
+    assert(machine.counters.sound_abandoned == 3);
+    assert(machine.counters.sound_bytes ==
+           machine.counters.sound_silence +
+           4 * machine.counters.sound_tone +
+           10 * machine.counters.sound_noise +
+           machine.counters.pcm_bytes +
+           machine.counters.sound_unknown +
+           machine.counters.sound_abandoned);
 
     assert(mappy_run_frame(&machine, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
                            &samples).reason == MAPPY_STOP_BUDGET);
@@ -1231,6 +1268,7 @@ int main(int argc, char **argv)
     check_command_classes();
     check_pcm_command();
     check_pcm_abandoned();
+    check_tone_abandoned();
     check_pcm_open();
     check_ack_reset_line();
     check_guest_reset_line();

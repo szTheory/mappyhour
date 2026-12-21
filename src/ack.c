@@ -76,6 +76,7 @@ int mappy_ack_write(MappyAck *ack, uint8_t byte, uint64_t completion)
             ack->payload[ack->payload_at++] = byte;
         --ack->left;
         if (ack->left == 0) {
+            ack->command_length = 0;
             if (ack->payload_at == 3)
                 ack->completed = MAPPY_COMMAND_TONE;
             else if (ack->payload_at == 9)
@@ -83,12 +84,19 @@ int mappy_ack_write(MappyAck *ack, uint8_t byte, uint64_t completion)
         }
     } else {
         ack->payload_at = 0;
+        ack->command_length = 0;
         switch (byte) {
         case COMMAND_SILENCE:
             ack->completed = MAPPY_COMMAND_SILENCE;
             break;
-        case COMMAND_NOISE: ack->left = 9; break;
-        case COMMAND_TONE: ack->left = 3; break;
+        case COMMAND_NOISE:
+            ack->left = 9;
+            ack->command_length = 10;
+            break;
+        case COMMAND_TONE:
+            ack->left = 3;
+            ack->command_length = 4;
+            break;
         case COMMAND_PCM:
             ack->pcm = PCM_DATA;
             ack->pcm_started = 1;
@@ -112,6 +120,7 @@ void mappy_ack_pc3(MappyAck *ack, int level, uint64_t completion)
     ack->pc3 = (uint8_t)up;
     if (!up) {
         ack->left = 0;
+        ack->command_length = 0;
         ack->pcm = PCM_NONE;
         ack->pending = 0;
         ack->high = 0;

@@ -174,6 +174,9 @@ typedef struct {
     uint64_t due;     /* guest time of the pending acknowledge */
     uint64_t latency; /* states from a byte to its acknowledge, above 0 */
     uint8_t left;     /* bytes a command of fixed length still expects */
+    uint8_t command_length; /* bytes the in-flight fixed-length command takes,
+                             * 0 when none; lets PC3 low count its abandoned
+                             * bytes */
     uint8_t pcm;      /* nonzero inside a PCM command */
     uint8_t pending;  /* an acknowledge is due */
     uint8_t high;     /* the INT1 level */
@@ -204,6 +207,8 @@ typedef struct {
     uint64_t sound_unknown; /* of those, unknown first bytes of a command */
     uint8_t sound_unknown_byte; /* first byte of the first unknown command; 0
                                  * until one (see sound_unknown) */
+    uint64_t sound_abandoned; /* bytes of a non-PCM command abandoned by PC3
+                               * low before it completed */
     uint64_t sound_acks;    /* acknowledges delivered on INT1 */
     /* The command classes and PCM framing, for the private census
      * (docs/audio.md). Counts only; no byte value or path is kept. */

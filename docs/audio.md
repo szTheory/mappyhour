@@ -142,17 +142,20 @@ clamp path cannot hide an arithmetic defect.
 The counters satisfy two invariants:
 
 ```text
-sound_bytes == sound_silence * 1
-             + sound_tone    * 4
-             + sound_noise   * 10
+sound_bytes == sound_silence   * 1
+             + sound_tone      * 4
+             + sound_noise     * 10
              + pcm_bytes
-             + sound_unknown * 1
+             + sound_unknown   * 1
+             + sound_abandoned * 1
 
 pcm_commands == pcm_terminators + pcm_unfinished + pcm_open
 ```
 
-The byte total assumes no unfinished non-PCM command at the end. The `01h`
-command is ten bytes, so its term is `sound_noise * 10`.
+The byte total assumes no unfinished non-PCM command at the end. A non-PCM
+command abandoned mid-run by PC3 low is counted in `sound_abandoned`, so its
+bytes stay in the total. The `01h` command is ten bytes, so its term is
+`sound_noise * 10`.
 
 ## Census
 
@@ -164,6 +167,7 @@ never print a byte, a path or a target name.
 | `sound_bytes` | bytes written to `3600h` | invented |
 | `sound_unknown` | of those, unknown first bytes of a command | invented |
 | `sound_unknown_byte` | the first byte of the first unknown command; 0 until one | invented |
+| `sound_abandoned` | bytes of a non-PCM command abandoned by PC3 low before it completed | invented |
 | `sound_silence` | completed `00h` commands | invented |
 | `sound_tone` | completed `02h` commands | invented |
 | `sound_noise` | completed `01h` commands | invented |

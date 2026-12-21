@@ -23,9 +23,9 @@ SCRIPT = "hold 10\nshot title\nhold 10\nshot gameplay\n"
 KEYS = frozenset((
     "schema_version", "tool", "tool_version", "revision", "frames",
     "sound_bytes", "sound_silence", "sound_tone", "sound_noise", "sound_pcm",
-    "sound_unknown", "pcm_bytes", "pcm_commands", "pcm_terminators",
-    "pcm_unfinished", "pcm_open", "sound_acks", "noise_fields", "invariants",
-    "result",
+    "sound_unknown", "sound_abandoned", "pcm_bytes", "pcm_commands",
+    "pcm_terminators", "pcm_unfinished", "pcm_open", "sound_acks",
+    "noise_fields", "invariants", "result",
 ))
 
 # No path, byte value, target name or temporary directory may appear.
@@ -48,7 +48,8 @@ def stand_ins(work):
     return {variant: subprocess.run(
         [fixture, variant], stdout=subprocess.PIPE, check=True,
         timeout=60).stdout
-        for variant in ("firmware", "cart", "pcm-abandon", "pcm-open")}
+        for variant in ("firmware", "cart", "pcm-abandon", "pcm-open",
+                        "tone-abandon")}
 
 
 def plant(top, firmware, cart):
@@ -90,6 +91,7 @@ def figures(**overrides):
         "sound_noise": 0,
         "sound_pcm": 0,
         "sound_unknown": 0,
+        "sound_abandoned": 0,
         "pcm_bytes": 3,
         "pcm_commands": 1,
         "pcm_terminators": 0,
@@ -154,6 +156,18 @@ def check_abandoned(top, stand):
     assert data["pcm_terminators"] == 0 and data["pcm_open"] == 0
     assert data["invariants"] == {"bytes": True, "pcm": True}
     assert data["sound_bytes"] == 3 and data["pcm_bytes"] == 3
+
+
+def check_tone_abandoned(top, stand):
+    """A non-PCM command abandoned mid-run counts its bytes in sound_abandoned,
+    so the byte invariant still holds."""
+    plant(top, stand["tone-abandon"], stand["cart"])
+    line = run(top, 0)
+    assert line.startswith("private-census: PASS schema=1 "), line
+    data = receipt(top)
+    assert data["sound_bytes"] == 3 and data["sound_abandoned"] == 3
+    assert data["sound_tone"] == 0
+    assert data["invariants"] == {"bytes": True, "pcm": True}
 
 
 def check_open(top, stand):

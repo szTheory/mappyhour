@@ -463,6 +463,8 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
                              machine->cpu.mc & SOUND_RESET_PIN;
             int reset_before = machine->ack.pc3;
             int pcm_before = machine->ack.pcm;
+            unsigned left_before = machine->ack.left;
+            unsigned command_before = machine->ack.command_length;
             mappy_ack_pc3(&machine->ack, reset != 0, context.completion);
             /* A falling reset line forgets an active PCM command; that command
              * is unfinished, never terminated. */
@@ -472,6 +474,12 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
              * completing sample, sharing the 00h command's release. Render the
              * samples up to the edge first so the ramp starts there. */
             if (reset_before != 0 && machine->ack.pc3 == 0) {
+                /* A non-PCM command in flight is abandoned by the same edge.
+                 * Its bytes are already counted in sound_bytes, so count them
+                 * here as a term of the byte invariant. */
+                if (left_before > 0 && command_before >= left_before)
+                    machine->counters.sound_abandoned +=
+                        (uint64_t)(command_before - left_before);
                 if (sink)
                     render_until(machine, sink, context.completion);
                 mappy_sound_silence(&machine->sound,

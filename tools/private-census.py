@@ -39,9 +39,18 @@ RECEIPT = os.path.join("receipt", "census.json")
 KEYS = frozenset((
     "schema_version", "tool", "tool_version", "revision", "frames",
     "sound_bytes", "sound_silence", "sound_tone", "sound_noise", "sound_pcm",
-    "sound_unknown", "pcm_bytes", "pcm_commands", "pcm_terminators",
-    "pcm_unfinished", "pcm_open", "sound_acks", "noise_fields", "invariants",
-    "result",
+    "sound_unknown", "sound_abandoned", "pcm_bytes", "pcm_commands",
+    "pcm_terminators", "pcm_unfinished", "pcm_open", "sound_acks",
+    "noise_fields", "invariants", "result",
+))
+
+# The receipt's integer counters; bool is rejected even though it is an int
+# subclass. schema_version and tool_version are integers too.
+INT_KEYS = frozenset((
+    "schema_version", "tool_version", "frames", "sound_bytes", "sound_silence",
+    "sound_tone", "sound_noise", "sound_pcm", "sound_unknown",
+    "sound_abandoned", "pcm_bytes", "pcm_commands", "pcm_terminators",
+    "pcm_unfinished", "pcm_open", "sound_acks",
 ))
 
 
@@ -134,7 +143,7 @@ def census(root, runner):
         raise Stop("FAIL", "partial")
     expected = (values["sound_silence"] + 4 * values["sound_tone"] +
                 10 * values["sound_noise"] + values["pcm_bytes"] +
-                values["sound_unknown"])
+                values["sound_unknown"] + values["sound_abandoned"])
     if values["sound_bytes"] != expected:
         raise Stop("FAIL", "bytes")
     if values["pcm_commands"] != (values["pcm_terminators"] +
@@ -153,6 +162,7 @@ def census(root, runner):
         "sound_noise": values["sound_noise"],
         "sound_pcm": values["sound_pcm"],
         "sound_unknown": values["sound_unknown"],
+        "sound_abandoned": values["sound_abandoned"],
         "pcm_bytes": values["pcm_bytes"],
         "pcm_commands": values["pcm_commands"],
         "pcm_terminators": values["pcm_terminators"],
