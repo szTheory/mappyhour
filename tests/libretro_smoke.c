@@ -1175,11 +1175,13 @@ static void withdraw_firmware(void)
     host.answer_directory = 0;
 }
 
-/* The stand-in cartridge boots, shows player 1 trigger 1 and stays silent, and
- * reset gives the same frames again. */
+/* The stand-in cartridge boots, shows player 1 trigger 1, plays its tone, and
+ * reset gives the same frames again. The mono mixer reaches the frontend as an
+ * equal pair on both channels. */
 static void check_retail_boot(void)
 {
     static Recording fresh, again;
+    int heard = 0;
     offer_firmware();
     host.pad[0] = 0;
     assert(load(stand_in_cart, sizeof(stand_in_cart)));
@@ -1188,9 +1190,16 @@ static void check_retail_boot(void)
     for (int i = 0; i < RECORDED; ++i) {
         memcpy(host.pixels, fresh.pixels[i], sizeof(host.pixels));
         assert(cell_is(9, 4, i > 0 ? YELLOW : GREY));
-        for (size_t n = 0; n < 2 * fresh.frames[i]; ++n)
-            assert(fresh.stereo[i][n] == 0);
+        for (size_t n = 0; n < fresh.frames[i]; ++n) {
+            int16_t left = fresh.stereo[i][2 * n];
+            int16_t right = fresh.stereo[i][2 * n + 1];
+            assert(left == right);
+            assert(left == 0 || left == 8192 || left == -8192);
+            if (left != 0)
+                heard = 1;
+        }
     }
+    assert(heard);
     core.retro_reset();
     record(&again);
     assert(memcmp(&fresh, &again, sizeof(fresh)) == 0);
