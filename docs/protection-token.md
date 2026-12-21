@@ -64,7 +64,9 @@ covering the other ruleset fields, not bypass actors.
 3. Under **Repository access**, choose **Only select repositories** and pick
    `mappyhour`.
 4. Under **Permissions → Repository permissions**, set
-   **Administration** to **Read-only**. Leave **Metadata** at **Read-only**.
+   **Administration** to **Read-only** and **Contents** to **Read and write**.
+   Leave **Metadata** at **Read-only**. Administration read alone is not enough:
+   the merge settings need Contents write.
 5. Generate the token and copy it. GitHub shows it once.
 
 ## Store it
