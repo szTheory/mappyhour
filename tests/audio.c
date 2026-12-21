@@ -137,6 +137,55 @@ static void check_lfsr_zero(void)
     assert(from_zero == mappy_sound_lfsr_step(0xace1));
 }
 
+static int within_ceiling(int32_t sum)
+{
+    return sum <= MAPPY_SOUND_CEILING && sum >= -MAPPY_SOUND_CEILING;
+}
+
+/* Four voices at full volume sum to exactly the declared ceiling, the single
+ * tone reaches it too, and no sample exceeds it. */
+static void check_mix_ceiling(void)
+{
+    enum { PERIOD = 255, VOLUME = 31 };
+    static const uint8_t four[9] = {
+        255, 31, 255, 31, 255, 31, 255, 31, 0x0f
+    };
+    static const uint8_t two[9] = {
+        255, 31, 255, 31, 0, 0, 0, 0, 0x03
+    };
+    int level = VOLUME * MAPPY_SOUND_NOISE_STEP;
+    MappySound sound;
+
+    /* Period 255 keeps every square high and the LFSR bit 1 for 256 samples. */
+    mappy_sound_reset(&sound);
+    mappy_sound_noise(&sound, four, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 256, 0);
+    for (int i = 0; i < 256; ++i) {
+        assert(SAMPLES[i] == 4 * level);
+        assert(within_ceiling(SAMPLES[i]));
+    }
+    assert(4 * level == MAPPY_SOUND_CEILING);
+
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, 23, VOLUME, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 48, 0);
+    assert(SAMPLES[0] == MAPPY_SOUND_CEILING);
+    for (int i = 0; i < 48; ++i)
+        assert(within_ceiling(SAMPLES[i]));
+
+    mappy_sound_reset(&sound);
+    mappy_sound_noise(&sound, two, 0);
+    mappy_sound_retail_render(&sound, SAMPLES, 256, 0);
+    assert(SAMPLES[0] == 2 * level);
+    assert(2 * level == 7936);
+
+    /* Mutation control: four voices at step 512 would sum to 63,488, which the
+     * same ceiling assertion refuses. It is never the implementation. */
+    int32_t mutation = 4 * 31 * 512;
+    assert(mutation == 63488);
+    assert(!within_ceiling(mutation));
+}
+
 int main(void)
 {
     memset(arena, 0x5a, sizeof(arena));
@@ -145,6 +194,7 @@ int main(void)
     check_noise_phase();
     check_lfsr_period();
     check_lfsr_zero();
+    check_mix_ceiling();
 
     assert(arena[GUARD - 1] == 0x5a5a);
     assert(arena[GUARD + MAPPY_AUDIO_MAX_SAMPLES] == 0x5a5a);
