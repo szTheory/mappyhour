@@ -81,7 +81,9 @@ The eight timbres are authored 8-bit masks, not sampled waveforms:
 | 7 | two-pulse | `90h` | invented |
 
 The `01h` noise command carries four (period, volume) pairs and one control
-byte. `provisional: private variation check pending (14-02)`.
+byte. `OPEN: variation 0/4 on enable bits and 3/4 on volume fields; the
+assignment is not validated`. The four period fields varied 4/4; the
+counts-only receipt is `census.json`.
 
 | Byte | Field | Bits | Grade |
 | --- | --- | --- | --- |
