@@ -2,11 +2,12 @@
 """usage: check_action_pins.py
 
 Plants workflow trees against tools/check-action-pins.py: the unchanged control
-passes first, then every unpinned shape, an ignored comment, an ignored
-run-block line, each ordinary YAML spelling of a uses: key, the allowed docker
-digest, local and reusable forms, and the missing or empty workflow directory
-are each classified with their exact line. It shows these planted cases are
-classified, not that every encoding of an action reference would be.
+passes first, then every unpinned shape, an ignored comment, a commented block
+header that must not hide a step, an ignored run-block line, each ordinary YAML
+spelling of a uses: key, the allowed docker digest, local and reusable forms,
+and the missing or empty workflow directory are each classified with their
+exact line. It shows these planted cases are classified, not that every
+encoding of an action reference would be.
 """
 
 import os
@@ -157,6 +158,22 @@ def main():
             {"comment.yml": workflow(
                 "# - uses: actions/checkout@v4",
                 "- uses: actions/checkout@%s" % SHA)})
+
+        # A commented block-scalar header must not swallow the step below it:
+        # without the comment guard, `# run: |` would open a block and hide the
+        # unpinned action.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=comment-block.yml "
+               "uses=actions/checkout@v4",
+            {"comment-block.yml": (
+                "name: test\n"
+                "jobs:\n"
+                "  build:\n"
+                "    steps:\n"
+                "      - name: x\n"
+                "        run: echo hi\n"
+                "    # run: |\n"
+                "      - uses: actions/checkout@v4\n")})
 
         # A uses: line at ten or more leading spaces inside a run block is
         # ignored; only the real step is counted.
