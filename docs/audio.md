@@ -103,7 +103,7 @@ counts-only receipt is `census.json`.
 | Generator | 16-bit Galois LFSR, mask `B400h`, seed `ACE1h` | invented |
 | Period | 65,535 states; the all-zero state never occurs | invented |
 | Step rate | one step per `(period + 1) << select` samples | invented |
-| Per-frame update | an `01h` update preserves phase; only an enabling from off resets it | invented |
+| Per-frame update | an `01h` update preserves phase; only an enabling from off resets it. A voice at volume 0 is treated as off, so a later update that enables or raises it attacks from phase 0 | invented |
 
 ## Mix
 
@@ -124,7 +124,7 @@ clamp path cannot hide an arithmetic defect.
 | --- | --- | --- |
 | No command playing | every sample is exactly 0 | invented |
 | At load | every sample is exactly 0 until a command completes | invented |
-| Attack | instantaneous: a tone or an enabling voice starts at its full level at the onset sample | invented |
+| Attack | instantaneous: a tone or an enabling voice starts at its full level at the onset sample. A voice at volume 0 is treated as off, so raising it attacks from phase 0 | invented |
 | Release | a 96-sample linear level ramp on off, volume change and PC3 release, then exact 0 | invented |
 | Gain step bound | at most 168 per sample in the four-voice mix, 166 for the single tone | invented |
 | Timbre or period change bound | the emitted sample changes by at most twice the channel level | invented |

@@ -203,7 +203,8 @@ static int magnitude(int value)
 /* Off, volume change and release step the gain envelope by at most 168 (166
  * for the single tone); a timbre or period change moves the sample by at most
  * twice the channel level; an onset is at full level; and the absolute mean
- * over one cycle is at most three quarters of the level for every mask. */
+ * over one cycle is at most three quarters of the level for every mask when
+ * the cycle is a multiple of eight. */
 static void check_click_bounds(void)
 {
     enum { PERIOD = 255, VOLUME = 31, MEAN_PERIOD = 23 };
