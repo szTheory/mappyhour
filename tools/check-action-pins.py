@@ -37,6 +37,12 @@ LIMIT = 64 * 1024
 USES = re.compile(
     r'^(?P<indent>\s*)(?:-\s+)?["\']?uses["\']?\s*:\s*(?P<value>\S.*)$')
 
+# A uses: key at any indentation, with an optional step marker or explicit
+# key marker, an optional space before the colon and an optionally quoted key.
+# Its value may be absent, a block indicator, or a scalar.
+USES_KEY = re.compile(
+    r'^(?P<indent>\s*)(?:-\s+|\?\s+)?["\']?uses["\']?\s*:')
+
 # A block scalar header: a mapping key (optionally after a step marker) whose
 # value is | or >, with an optional chomping or indentation indicator and a
 # trailing comment. The pattern deliberately accepts a leading comment marker,
@@ -106,6 +112,12 @@ def outside_blocks(text):
             block = None
         if line.lstrip().startswith("#"):
             continue
+        # A uses: key is always yielded, even when its value is a block
+        # indicator or absent: an action reference cannot be a block scalar,
+        # so the classifier must see and refuse it.
+        if USES_KEY.match(line):
+            yield line
+            continue
         header = BLOCK.match(line)
         if header:
             block = len(header.group("indent"))
@@ -130,9 +142,12 @@ def check(root):
     uses = pinned = local = 0
     for name, path in names:
         for line in outside_blocks(read(path)):
-            item = value(line)
-            if item is None:
+            if not USES_KEY.match(line):
                 continue
+            item = value(line)
+            if not item:
+                return 1, "FAIL reason=%s workflow=%s uses=%s" % (
+                    UNPINNED, name, "empty")
             uses += 1
             if item.startswith("./"):
                 local += 1
