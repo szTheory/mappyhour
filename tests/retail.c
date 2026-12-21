@@ -607,6 +607,59 @@ static void check_ack_commands(void)
     assert(mappy_ack_unfinished(&ack));
 }
 
+/* Every completed command increments exactly one class counter, the PCM
+ * framing counters count the 1Fh bytes, and the byte invariant holds. */
+static void check_command_classes(void)
+{
+    static const uint8_t classes[] = {
+        0x24, 0x00, 0x36,                               /* LXI D,3600h */
+        0x4a, 0x00,                                     /* 00h */
+        0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10, /* 02h 00h 17h 10h */
+        0x4a, 0x01,                                     /* 01h */
+        0x4a, 0x11, 0x4a, 0x21, 0x4a, 0x31, 0x4a, 0x41,
+        0x4a, 0x51, 0x4a, 0x61, 0x4a, 0x71, 0x4a, 0x81,
+        0x4a, 0x91,                                     /* nine payload bytes */
+        0x4a, 0x1f, 0x4a, 0x11, 0x4a, 0x22, 0x4a, 0x33,
+        0x4a, 0xfe, 0x4a, 0x00                          /* 1Fh, data, FEh 00h */
+    };
+    static MappyMachine machine;
+    run_program(&machine, classes, sizeof(classes));
+    assert(machine.counters.sound_silence == 1);
+    assert(machine.counters.sound_tone == 1);
+    assert(machine.counters.sound_noise == 1);
+    assert(machine.counters.sound_pcm == 1);
+    assert(machine.counters.pcm_commands == 1);
+    assert(machine.counters.pcm_terminators == 1);
+    assert(machine.counters.pcm_bytes == 6);
+    assert(machine.counters.pcm_unfinished == 0);
+    assert(machine.counters.sound_unknown == 0);
+    assert(machine.counters.sound_bytes ==
+           machine.counters.sound_silence +
+           4 * machine.counters.sound_tone +
+           10 * machine.counters.sound_noise +
+           machine.counters.pcm_bytes +
+           machine.counters.sound_unknown);
+}
+
+/* A PCM command abandoned by PC3 low counts as unfinished, never terminated. */
+static void check_pcm_abandoned(void)
+{
+    static const uint8_t program[] = {
+        0x69, 0xff, 0x4d, 0xc5, /* MVI A,FFh; MOV MC,A: port C out */
+        0x64, 0x9a, 0x08,       /* ORI PC,08h: raise PC3 */
+        0x24, 0x00, 0x36,       /* LXI D,3600h */
+        0x4a, 0x1f,             /* 1Fh: start PCM */
+        0x4a, 0x11, 0x4a, 0x22, /* two data bytes */
+        0x64, 0x8a, 0xf7        /* ANI PC,F7h: lower PC3, forget the command */
+    };
+    static MappyMachine machine;
+    run_program(&machine, program, sizeof(program));
+    assert(machine.counters.pcm_commands == 1);
+    assert(machine.counters.pcm_unfinished == 1);
+    assert(machine.counters.pcm_terminators == 0);
+    assert(machine.counters.sound_pcm == 0);
+}
+
 static void check_ack_reset_line(void)
 {
     MappyAck ack;
@@ -1024,6 +1077,8 @@ int main(int argc, char **argv)
     check_diagnostic_has_no_vblank();
     check_handshake();
     check_ack_commands();
+    check_command_classes();
+    check_pcm_abandoned();
     check_ack_reset_line();
     check_guest_reset_line();
     check_retail_audio();

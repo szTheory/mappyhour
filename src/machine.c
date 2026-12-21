@@ -256,6 +256,27 @@ static MappyCpuStatus bus_accepts(void *context, uint16_t address,
     return mappy_sound_write(&probe, value) ? MAPPY_CPU_OK : MAPPY_CPU_SOUND;
 }
 
+/* Record which fields of a completed 01h payload take more than one value.
+ * noise_varied gets bit i when payload byte i differs from the previous
+ * payload; noise_enable_varied gets bit i for each differing enable bit of the
+ * control byte. Counts only: the previous payload is kept, nothing is printed. */
+static void observe_noise(MappyCounters *counters, const uint8_t *payload)
+{
+    if (counters->noise_seen) {
+        for (size_t i = 0; i < sizeof(counters->noise_last); ++i)
+            if (payload[i] != counters->noise_last[i])
+                counters->noise_varied |= UINT64_C(1) << i;
+        unsigned changed =
+            (unsigned)(payload[8] ^ counters->noise_last_control) & 0x0fu;
+        for (size_t i = 0; i < 4; ++i)
+            if (changed & (1u << i))
+                counters->noise_enable_varied |= UINT64_C(1) << i;
+    }
+    memcpy(counters->noise_last, payload, sizeof(counters->noise_last));
+    counters->noise_last_control = payload[8];
+    counters->noise_seen = 1;
+}
+
 static void bus_write(void *context, uint16_t address, uint8_t value)
 {
     const Bus *bus = context;
@@ -288,6 +309,22 @@ static void bus_write(void *context, uint16_t address, uint8_t value)
                 counters->sound_unknown_byte = value;
             ++counters->sound_unknown;
         }
+        switch (machine->ack.completed) {
+        case MAPPY_COMMAND_SILENCE: ++counters->sound_silence; break;
+        case MAPPY_COMMAND_TONE: ++counters->sound_tone; break;
+        case MAPPY_COMMAND_NOISE:
+            ++counters->sound_noise;
+            observe_noise(counters, machine->ack.payload);
+            break;
+        case MAPPY_COMMAND_PCM: ++counters->sound_pcm; break;
+        default: break;
+        }
+        if (machine->ack.pcm_started)
+            ++counters->pcm_commands;
+        if (machine->ack.pcm_byte)
+            ++counters->pcm_bytes;
+        if (machine->ack.pcm_terminated)
+            ++counters->pcm_terminators;
         if (machine->ack.completed == MAPPY_COMMAND_TONE)
             mappy_sound_tone(&machine->sound,
                              (uint8_t)((machine->ack.payload[0] >> 5) & 7u),
@@ -421,7 +458,12 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
             /* PC3 drives its latch in port mode, else it reads low. */
             unsigned reset = (unsigned)machine->cpu.pc_latch &
                              machine->cpu.mc & SOUND_RESET_PIN;
+            int pcm_before = machine->ack.pcm;
             mappy_ack_pc3(&machine->ack, reset != 0, context.completion);
+            /* A falling reset line forgets an active PCM command; that command
+             * is unfinished, never terminated. */
+            if (pcm_before != 0 && machine->ack.pcm == 0)
+                ++machine->counters.pcm_unfinished;
         }
         machine->cycles = context.completion;
         budget -= step.states;

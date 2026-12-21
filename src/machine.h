@@ -205,6 +205,23 @@ typedef struct {
     uint8_t sound_unknown_byte; /* first byte of the first unknown command; 0
                                  * until one (see sound_unknown) */
     uint64_t sound_acks;    /* acknowledges delivered on INT1 */
+    /* The command classes and PCM framing, for the private census
+     * (docs/audio.md). Counts only; no byte value or path is kept. */
+    uint64_t sound_silence;   /* completed 00h commands */
+    uint64_t sound_tone;      /* completed 02h commands */
+    uint64_t sound_noise;     /* completed 01h commands */
+    uint64_t sound_pcm;       /* completed 1Fh commands */
+    uint64_t pcm_bytes;       /* every byte of every 1Fh command */
+    uint64_t pcm_commands;    /* 1Fh commands started */
+    uint64_t pcm_terminators; /* 1Fh commands that saw FEh 00h */
+    uint64_t pcm_unfinished;  /* 1Fh commands abandoned by PC3 low */
+    /* Which 01h payload fields took more than one value: bit i for payload
+     * byte i, and bit i for each of the four control-byte enable bits. */
+    uint64_t noise_varied;
+    uint64_t noise_enable_varied;
+    uint8_t noise_last[9];      /* the previous 01h payload */
+    uint8_t noise_last_control; /* its control byte */
+    uint8_t noise_seen;         /* a 01h payload has been seen */
 } MappyCounters;
 
 typedef struct {
