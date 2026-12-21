@@ -21,14 +21,14 @@ TOKEN = "maintenance config:"
 ENTRY = re.compile(r'^  - package-ecosystem: "?([a-z-]+)"?\s*$')
 DOCKER_BASE = re.compile(r'^FROM ubuntu:([a-z][a-z0-9]*)@sha256:([0-9a-f]{64})$')
 # Any Ubuntu FROM line, so a second untagged base cannot hide from the count.
-FROM_UBUNTU = re.compile(r'^\s*FROM\s+ubuntu(?:[:\s@]|$)', re.IGNORECASE)
+FROM_UBUNTU = re.compile(r'^\s*FROM\s+(?:--\S+\s+)*ubuntu(?:[:\s@]|$)', re.IGNORECASE)
 DIRECTORY = re.compile(r'^\s+directory:\s*"?([^"\s]+)"?\s*$')
 INTERVAL = re.compile(r'^\s+interval:\s*"?([a-z]+)"?\s*$')
 LIMIT_LINE = re.compile(r'^\s+open-pull-requests-limit:\s*(\d+)\s*$')
 DAYS = re.compile(r'^\s+default-days:\s*(\d+)\s*$')
 APPLIES = re.compile(r'^\s+applies-to:\s*"?([a-z-]+)"?\s*$')
 PATTERNS = re.compile(r'^\s+patterns:\s*\["([^"]*)"\]\s*$')
-RUNNER = re.compile(r'^\s*runs-on:\s*(\S+)(?:\s+#.*)?$')
+RUNNER = re.compile(r'^\s*runs-on:\s*(.+?)\s*$')
 
 WORKFLOWS_DIR = ".github/workflows"
 
@@ -194,7 +194,10 @@ def check_runners(texts):
             match = RUNNER.match(line)
             if not match:
                 continue
-            label = match.group(1)
+            label = match.group(1).split(" #", 1)[0].strip()
+            if label.startswith(("${{", "[")):
+                raise AssertionError(
+                    TOKEN + " %s runs on a non-literal runner %s" % (name, label))
             if label.startswith("ubuntu"):
                 assert label == "ubuntu-24.04", \
                     TOKEN + " %s runs on %s" % (name, label)
@@ -307,6 +310,13 @@ def main():
             "extra untagged base")
     cases += 1
 
+    # A flagged extra base cannot hide behind the platform option.
+    refused(lambda text: check_dockerfile(text, PACKAGE_TAG),
+            package_dockerfile
+            + "FROM --platform=linux/amd64 ubuntu@sha256:" + "a" * 64 + "\n",
+            "flagged extra base")
+    cases += 1
+
     # A sed that only matches the untagged form: the tagged line is empty.
     old_script = "base=$(sed -n '%s' \"$work/Dockerfile\")" % OLD_SED_EXPRESSION
     assert run_sed(OLD_SED_EXPRESSION,
@@ -325,6 +335,12 @@ def main():
     refused(check_runners,
             [("planted.yml", "    runs-on: ubuntu-latest # not pinned\n")],
             "commented runner")
+    cases += 1
+
+    # A matrix expression could resolve to a floating runner.
+    refused(check_runners,
+            [("planted.yml", "    runs-on: ${{ matrix.os }}\n")],
+            "matrix runner")
     cases += 1
 
     # An old Node-20 checkout pin is appended: the refreshed counts still hold,

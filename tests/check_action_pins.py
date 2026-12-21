@@ -212,6 +212,15 @@ def main():
                "uses=actions/checkout@v4",
             {"quotedkey.yml": workflow('- "uses": actions/checkout@v4')})
 
+        # A block scalar, an empty value and a multi-line value are refused
+        # rather than skipped: an action reference cannot be a block scalar.
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=block.yml uses=>-",
+            {"block.yml": workflow("- uses: >-\n    actions/checkout@v4")})
+        stand.expect(
+            1, "FAIL reason=unpinned workflow=empty.yml uses=empty",
+            {"empty.yml": workflow("- uses:\n    actions/checkout@v4")})
+
         # A missing workflows directory cannot be scanned.
         stand.expect(2, "ERROR reason=workflows", None)
 
