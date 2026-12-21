@@ -161,12 +161,14 @@ the committed files, with no network call.
 time`, never concurrently. `--check` is read-only. Phase 13 adds
 `.github/workflows/protection-drift.yml`, which runs
 `python3 -I tools/check-protection.py --check` weekly and on dispatch with the
-repository secret `PROTECTION_TOKEN`. When the secret is absent the job prints
-exactly `protection-drift: SKIPPED reason=no-token` and exits 0; a present but
-invalid token fails the job. The Release workflow runs the same check as a
-preflight, so a release cannot be cut on a drifted repository. The token's
-exact permissions, the form fields, the one-time setup and its failure modes
-are in [the protection drift token](protection-token.md).
+repository secret `PROTECTION_TOKEN`. When the secret is absent the scheduled
+job prints exactly `protection-drift: SKIPPED reason=no-token` and exits 0; a
+present but invalid token fails the job. The Release workflow runs the same
+check as a preflight and, on this repository, fails with
+`protection-drift: FAIL reason=no-token` when the secret is absent, so a release
+cannot be cut on a drifted repository or without the check. A fork skips it.
+The token's exact permissions, the form fields, the one-time setup and its
+failure modes are in [the protection drift token](protection-token.md).
 
 If `--apply` reports `FAIL reason=owner-step field=immutable-releases`, enable
 release immutability in the repository UI under Settings, Releases, or run
