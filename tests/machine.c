@@ -917,6 +917,73 @@ static void check_volume_sweep(void)
     assert(previous > 0);
 }
 
+/* The eight authored timbres, one 8-bit mask each (docs/audio.md). */
+static const uint8_t timbre_masks[8] = {
+    0xf0, 0x80, 0xc0, 0xe0, 0xf8, 0xfc, 0xfe, 0x90
+};
+
+/* The length of one polarity run, from silence, at period: period + 1. */
+static int measure_half(MappySound *sound, uint8_t period)
+{
+    int cycle = 2 * (period + 1);
+    int16_t audio[512];
+    mappy_sound_reset(sound);
+    mappy_sound_tone(sound, 0, period, 16, 0);
+    mappy_sound_retail_render(sound, audio, (size_t)cycle, 0);
+    int half = 0;
+    while (half < cycle && audio[half] == audio[0])
+        ++half;
+    return half;
+}
+
+/* Every timbre's exact sample signature is computed from the contract formula
+ * and the authored mask, never stored as a table of expected samples. */
+static void check_retail_timbres(void)
+{
+    enum { PERIOD = 23, VOLUME = 16, CYCLE = 48, LEVEL = 8192 };
+    static const uint8_t tone[] = {0x02, 0x00, 0x17, 0x10};
+    static const uint8_t periods[] = {0, 1, 23, 255};
+    MappySound sound;
+    int16_t audio[512];
+    int16_t retail[512];
+
+    for (int timbre = 0; timbre < 8; ++timbre) {
+        mappy_sound_reset(&sound);
+        mappy_sound_tone(&sound, (uint8_t)timbre, PERIOD, VOLUME, 0);
+        mappy_sound_retail_render(&sound, audio, CYCLE, 0);
+        for (int i = 0; i < CYCLE; ++i) {
+            int slot = i * 8 / CYCLE;
+            int high = (timbre_masks[timbre] >> (7 - slot)) & 1;
+            assert(audio[i] == (high ? LEVEL : -LEVEL));
+        }
+    }
+
+    /* Timbre 0 reproduces the diagnostic square exactly. */
+    MappySound diagnostic = {0};
+    send(&diagnostic, tone, sizeof(tone));
+    mappy_sound_render(&diagnostic, audio, CYCLE);
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 0);
+    mappy_sound_retail_render(&sound, retail, CYCLE, 0);
+    assert(memcmp(audio, retail, CYCLE * sizeof(*audio)) == 0);
+
+    /* A tone starting from silence at odd sample 1 still begins at phase 0. */
+    mappy_sound_reset(&sound);
+    mappy_sound_tone(&sound, 0, PERIOD, VOLUME, 1);
+    mappy_sound_retail_render(&sound, audio, CYCLE, 1);
+    for (int i = 0; i < 24; ++i)
+        assert(audio[i] == LEVEL);
+    for (int i = 24; i < CYCLE; ++i)
+        assert(audio[i] == -LEVEL);
+
+    /* The measured half-period is period + 1 for four periods. */
+    for (size_t k = 0; k < sizeof(periods) / sizeof(periods[0]); ++k)
+        assert(measure_half(&sound, periods[k]) == periods[k] + 1);
+    assert(measure_half(&sound, 11) == 12);
+    assert(measure_half(&sound, 23) == 24);
+    assert(measure_half(&sound, 11) != measure_half(&sound, 23));
+}
+
 /* Sound commands: direct writes and small guest programs. */
 static void check_sound_commands(void)
 {
@@ -1341,6 +1408,7 @@ int main(void)
     check_refused_sound_leaves_tone();
     check_sound_commands();
     check_volume_sweep();
+    check_retail_timbres();
     check_sound_write_timing();
     check_volume_change_and_refusal();
     check_sound_address();
