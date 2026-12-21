@@ -179,7 +179,10 @@ def census(root, runner):
 
 
 def check_receipt(path):
-    """Validate an existing receipt: schema 1 and exactly the fixed keys."""
+    """Validate an existing receipt: schema 1, exactly the fixed keys, a PASS
+    result, both invariants true, integer counters, and the two invariants
+    re-derived from the counters. A structural fault, a false result or a
+    false invariant is FAIL schema; a forged count is FAIL bytes or pcm."""
     try:
         with open(path, encoding="utf-8") as stream:
             receipt = json.load(stream)
@@ -188,6 +191,26 @@ def check_receipt(path):
     if (not isinstance(receipt, dict) or receipt.get("schema_version") !=
             SCHEMA_VERSION or set(receipt) != KEYS):
         raise Stop("FAIL", "schema")
+    if receipt.get("result") != "PASS":
+        raise Stop("FAIL", "schema")
+    invariants = receipt.get("invariants")
+    if not (isinstance(invariants, dict) and
+            set(invariants) == {"bytes", "pcm"} and
+            all(value is True for value in invariants.values())):
+        raise Stop("FAIL", "schema")
+    for key in INT_KEYS:
+        value = receipt.get(key)
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise Stop("FAIL", "schema")
+    expected = (receipt["sound_silence"] + 4 * receipt["sound_tone"] +
+                10 * receipt["sound_noise"] + receipt["pcm_bytes"] +
+                receipt["sound_unknown"] + receipt["sound_abandoned"])
+    if receipt["sound_bytes"] != expected:
+        raise Stop("FAIL", "bytes")
+    if receipt["pcm_commands"] != (receipt["pcm_terminators"] +
+                                  receipt["pcm_unfinished"] +
+                                  receipt["pcm_open"]):
+        raise Stop("FAIL", "pcm")
     print(pass_line(receipt))
     return 0
 

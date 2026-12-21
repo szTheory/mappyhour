@@ -220,11 +220,64 @@ def check_schema(top, stand):
         "private-census: FAIL reason=schema"
 
 
+def valid_receipt(top, stand):
+    """Run the clean firmware and return the path of its valid receipt."""
+    plant(top, stand["firmware"], stand["cart"])
+    run(top, 0)
+    return os.path.join(top, "receipt", "census.json")
+
+
+def rewrite(path, data):
+    write(path, json.dumps(data, sort_keys=True, indent=2) + "\n")
+
+
+def check_receipt_result(top, stand):
+    """A receipt whose result is not PASS fails schema."""
+    path = valid_receipt(top, stand)
+    data = receipt(top)
+    data["result"] = "FAIL"
+    rewrite(path, data)
+    assert run(top, 1, "--check-receipt", path) == \
+        "private-census: FAIL reason=schema"
+
+
+def check_receipt_invariant(top, stand):
+    """A receipt whose invariants are not both true fails schema."""
+    path = valid_receipt(top, stand)
+    data = receipt(top)
+    data["invariants"] = {"bytes": False, "pcm": True}
+    rewrite(path, data)
+    assert run(top, 1, "--check-receipt", path) == \
+        "private-census: FAIL reason=schema"
+
+
+def check_receipt_types(top, stand):
+    """A malformed invariants value is FAIL schema, not ERROR internal."""
+    path = valid_receipt(top, stand)
+    data = receipt(top)
+    data["invariants"] = []
+    rewrite(path, data)
+    assert run(top, 1, "--check-receipt", path) == \
+        "private-census: FAIL reason=schema"
+
+
+def check_receipt_forged(top, stand):
+    """A receipt whose counters break the byte invariant fails bytes."""
+    path = valid_receipt(top, stand)
+    data = receipt(top)
+    data["sound_bytes"] += 1
+    rewrite(path, data)
+    assert run(top, 1, "--check-receipt", path) == \
+        "private-census: FAIL reason=bytes"
+
+
 def main():
     with tempfile.TemporaryDirectory() as work:
         stand = stand_ins(work)
-    cases = (check_skipped, check_pass, check_abandoned, check_open,
-             check_stub_pcm, check_stub_bytes, check_stub_partial, check_schema)
+    cases = (check_skipped, check_pass, check_abandoned, check_tone_abandoned,
+             check_open, check_stub_pcm, check_stub_bytes, check_stub_partial,
+             check_schema, check_receipt_result, check_receipt_invariant,
+             check_receipt_types, check_receipt_forged)
     for check in cases:
         with tempfile.TemporaryDirectory() as top:
             check(os.path.realpath(top), stand)
