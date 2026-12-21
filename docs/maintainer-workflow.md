@@ -77,8 +77,7 @@ a separate decision.
 ## Download and verify a release
 
 A published release is verified from the download alone, with no checkout. Run
-these from an empty directory; the receipt step uses the
-`release-receipt-publish` artifact from the post-publish run.
+these from an empty directory:
 
     gh release download v0.4.0-preview --repo szTheory/mappyhour \
       --pattern 'mappyhour-0.4.0-preview-linux-x86_64.tar.gz*'
@@ -92,12 +91,17 @@ these from an empty directory; the receipt step uses the
       mappyhour-0.4.0-preview-linux-x86_64.tar.gz --repo szTheory/mappyhour
     gh release view v0.4.0-preview --repo szTheory/mappyhour \
       --json isImmutable --jq .isImmutable
-    python3 -I tools/check-release-receipt.py --expect-verdict pass release-receipt.json
 
 The digest must match the shipped `.sha256`, the attestation must name the
-release workflow, `--deny-self-hosted-runners` must hold, the release must
-report `isImmutable` true, and the receipt validator must print PASS. Any
-failure means do not install the archive.
+release workflow, `--deny-self-hosted-runners` must hold, and the release must
+report `isImmutable` true. Any failure means do not install the archive.
+
+The receipt validator is the one step that needs a source checkout, because
+`tools/check-release-receipt.py` lives in the repository. Download the
+`release-receipt-publish` artifact from the post-publish run and run, from a
+checkout:
+
+    python3 -I tools/check-release-receipt.py --expect-verdict pass release-receipt.json
 
 ## Release receipt
 
