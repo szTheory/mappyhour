@@ -503,18 +503,31 @@ are not complete on MAME-equal evidence alone.
 ## Deck receipt (owner)
 
 Observe in this order. First, on a machine with RetroArch, install the exact
-`0.3.0-preview` archive named in `docs/releases/0.3.0-preview.md` and follow
+`0.5.0-preview` archive named in `docs/releases/0.5.0-preview.md` and follow
 the package's launch steps. Put `upd7801g.s01` (4096 bytes) and
 `epochtv.chr.s02` (1024 bytes) in RetroArch's system directory and start the
 8192-byte cartridge; the title and first gameplay screen are the prerequisite.
-Then, on the Deck, install and launch that same exact `0.3.0-preview` archive,
+Then, on the Deck, install and launch that same exact `0.5.0-preview` archive,
 with ES-DE listing the cartridge under the `mappyhour` system. Step the keypad
 with LB/RB, press the selected key with Y, pause with Menu/Start, quit with
 View+Menu, and relaunch.
 
+The candidate is the exact `v0.5.0-preview` archive whose digest, module and
+revision are recorded in `docs/releases/0.5.0-preview.md`; copy the `revision`
+value from that note into the receipt. Confirm the candidate's audio is heard:
+the title and first gameplay screen play with audible sound, and record
+`audio=heard`.
+
+Then run the silent control on the same Deck and frontend. Install the exact
+published `v0.4.0-preview` archive, launch the same cartridge, and confirm the
+title or gameplay video progresses while the audio is exactly zero; record
+`silent_control=silent`. The control is what the candidate's audio is measured
+against.
+
 The receipt records the Deck ES-DE session; the direct RetroArch session is a
-prerequisite. The `launcher` line carries the ES-DE version and the `frontend`
-line carries the RetroArch version.
+prerequisite. The `launcher` line carries the ES-DE version, the `frontend`
+line carries the RetroArch version, and the fixed words `revision`, `audio` and
+`silent_control` record the candidate's triple and the two ear-check answers.
 
 The tracked template is `docs/deck-receipt-template.md`. Copy it to
 `.local/receipt/deck-receipt.md` and fill one value per fixed word as you
@@ -526,7 +539,7 @@ Check the record on the machine that holds it:
 
     python3 -I tools/check-receipt.py .local/receipt/deck-receipt.md
 
-Add `--archive path/to/mappyhour-0.3.0-preview-linux-x86_64.tar.gz` to derive
+Add `--archive path/to/mappyhour-0.5.0-preview-linux-x86_64.tar.gz` to derive
 the `.info` member's digest and require it to equal `info_sha256`.
 
 | Last line | Meaning | Exit |
@@ -541,8 +554,8 @@ A session that stops on an unsupported video mode is `not-observed` for that
 screen. There is no original hardware, so the real-hardware comparison is
 unavailable and must appear in the `not observed:` list.
 
-Until the filled receipt exists and the validator prints `PASS`, HOST-05,
-ESDE-02 and DECK-01 are OUTSTANDING.
+Until the filled receipt exists and the validator prints `PASS`, HOST-02 is
+OUTSTANDING.
 
 ## GCC gate
 
