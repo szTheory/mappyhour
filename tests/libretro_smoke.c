@@ -1046,6 +1046,30 @@ typedef struct {
     size_t frames[RECORDED];
 } Recording;
 
+/* The bound predicate has teeth: the in-range case passes, one frame too many
+ * and a peak beyond the ceiling in either direction are refused. Then a
+ * multi-frame sweep keeps every diagnostic batch inside the bound. */
+static void check_host_audio_bounds(const Image *diag)
+{
+    enum { FRAMES = 32 };
+    /* The unchanged in-range case passes. */
+    assert(within((size_t)MAPPY_AUDIO_MAX_SAMPLES, MAPPY_SOUND_CEILING));
+    /* One more frame than the bound, one sample above the ceiling, and one
+     * below the negative ceiling are each refused. */
+    assert(!within((size_t)(MAPPY_AUDIO_MAX_SAMPLES + 1), 0));
+    assert(!within((size_t)1, MAPPY_SOUND_CEILING + 1));
+    assert(!within((size_t)1, -MAPPY_SOUND_CEILING - 1));
+
+    /* Many frames, each bounded and within the ceiling. */
+    host.pad[0] = 0;
+    assert(load(diag->bytes, diag->size));
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        step();
+        assert(within(host.frames, peak()));
+    }
+    core.retro_unload_game();
+}
+
 /* Every frame from load submits the samples that are due, none lost or added.
  * The run is long enough for frames of 802. */
 static void check_audio_total(const Image *diag)
@@ -1520,6 +1544,7 @@ int main(int argc, char **argv)
     check_selector(&diag, 1);
     check_descriptors(&diag);
     check_selection_is_host_only(&diag);
+    check_host_audio_bounds(&diag);
     check_audio_total(&diag);
     check_silent_control(&nosound);
     check_refusals(&diag, 0);
