@@ -6,8 +6,10 @@ passes first, then every unpinned shape, an ignored comment, a commented block
 header that must not hide a step, an ignored run-block line, each ordinary YAML
 spelling of a uses: key, the allowed docker digest, local and reusable forms,
 and the missing or empty workflow directory are each classified with their
-exact line. It shows these planted cases are classified, not that every
-encoding of an action reference would be.
+exact line. A quoted asterisk is a literal. A flow collection, an anchor, an
+alias, a tag, a duplicate key and a second document are each refused. It shows
+these planted cases are classified, not that every encoding of an action
+reference would be.
 """
 
 import os
@@ -91,6 +93,15 @@ def main():
         stand.expect(
             0, "PASS workflows=1 uses=2 pinned=1 local=1",
             {"ci.yml": workflow(
+                "- uses: actions/checkout@%s # v7.0.1" % SHA,
+                "- uses: ./.github/workflows/package.yml")})
+
+        # A quoted asterisk is a literal, not an alias: the same clean control
+        # with an extra step still passes.
+        stand.expect(
+            0, "PASS workflows=1 uses=2 pinned=1 local=1",
+            {"quoted-star.yml": workflow(
+                '- name: "*"',
                 "- uses: actions/checkout@%s # v7.0.1" % SHA,
                 "- uses: ./.github/workflows/package.yml")})
 
@@ -252,6 +263,46 @@ def main():
             0, "PASS workflows=1 uses=1 pinned=1 local=0",
             {"call.yml": reusable(
                 "szTheory/mappyhour/.github/workflows/package.yml@%s" % SHA)})
+
+        # A non-empty flow sequence on a value is refused, never half-parsed.
+        stand.expect(
+            2, "ERROR reason=flow",
+            {"flow.yml": workflow("- uses: [actions/checkout@v4]")})
+
+        # A non-empty flow mapping on a value is refused.
+        stand.expect(
+            2, "ERROR reason=flow",
+            {"flowmap.yml": workflow("- uses: {a: b}")})
+
+        # An anchor, an alias and a tag are each refused.
+        stand.expect(
+            2, "ERROR reason=anchor",
+            {"anchor.yml": workflow("- uses: &x actions/checkout@v4")})
+        stand.expect(
+            2, "ERROR reason=alias",
+            {"alias.yml": workflow("- uses: *x")})
+        stand.expect(
+            2, "ERROR reason=tag",
+            {"tag.yml": workflow("- uses: !tag actions/checkout@v4")})
+
+        # A duplicate uses: key within one step mapping is refused.
+        stand.expect(
+            2, "ERROR reason=duplicate",
+            {"duplicate.yml": workflow(
+                "- uses: actions/checkout@%s" % SHA,
+                "  uses: actions/checkout@%s" % OTHER)})
+
+        # A second document after --- is refused.
+        stand.expect(
+            2, "ERROR reason=documents",
+            {"documents.yml": (
+                "name: test\n"
+                "jobs:\n"
+                "  build:\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@%s\n"
+                "---\n"
+                "name: other\n" % SHA)})
 
         print("action pins ok cases=%d" % stand.cases)
 
