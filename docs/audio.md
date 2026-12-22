@@ -172,6 +172,12 @@ bytes stay in the total. The `01h` command is ten bytes, so its term is
 The committed class counters are the census's only source. They are counts and
 never print a byte, a path or a target name.
 
+Over boot plus 3,940 scripted frames, the public census counts 42,876 sound
+bytes: 34 silence commands, 823 tone commands, 3,955 noise commands,
+0 `1Fh` PCM commands and 0 unknown commands, with 38,065 acknowledges. `1Fh`
+PCM is accepted, acknowledged and counted but not synthesized. No cartridge
+name and no byte value other than the documented `1Fh` is published here.
+
 | Counter | Meaning | Grade |
 | --- | --- | --- |
 | `sound_bytes` | bytes written to `3600h` | invented |

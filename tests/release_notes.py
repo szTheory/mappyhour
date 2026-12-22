@@ -82,6 +82,19 @@ README_CLAIM = (
     "[the audio notes](docs/audio.md)",
 )
 
+# The public census counts the audio notes must publish in one paragraph, and
+# the only byte value that paragraph may name.
+CENSUS = (
+    "42,876",
+    "34 silence",
+    "823 tone",
+    "3,955 noise",
+    "0 `1Fh` PCM",
+    "0 unknown",
+    "38,065 acknowledges",
+    "not synthesized",
+)
+
 # Private paths and identities the notes must not name. The same six tokens the
 # release receipt checker refuses.
 FORBIDDEN = ("/Users/", "/home/", ".local", "owner", "gho_", "Bearer ")
@@ -216,6 +229,22 @@ def check_claim_text(audio, readme):
     for word in ("B400h", "ACE1h"):
         assert word not in readme, \
             "release notes: the README restates the LFSR values"
+    # The public census is one counts-only paragraph: every count, and no byte
+    # value but the documented `1Fh`, no path and no private token.
+    paragraphs = [part for part in audio.split("\n\n") if "42,876" in part]
+    assert len(paragraphs) == 1, \
+        "release notes: expected one public census paragraph"
+    census = paragraphs[0]
+    for word in CENSUS:
+        assert word in census, \
+            "release notes: the public census does not say %r" % word
+    for token in re.findall(r"\b[0-9A-F]{2,4}h\b", census):
+        assert token == "1Fh", \
+            "release notes: the public census names another byte value"
+    assert "/" not in census, "release notes: the public census names a path"
+    for token in FORBIDDEN:
+        assert token not in census, \
+            "release notes: the public census names a private token"
 
 
 def check_claim():
@@ -246,6 +275,8 @@ def planted_claim():
                      readme, "a missing mapping word")
     count += refused(audio, readme.replace("docs/audio.md", "the audio notes"),
                      "a missing README pointer")
+    count += refused(audio.replace("34 silence", ""), readme,
+                     "a missing census count")
     return count
 
 
