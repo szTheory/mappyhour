@@ -23,10 +23,12 @@ libfuturo has no Super Cassette Vision profile yet; the
 
 The Linux x86-64 libretro core is `0.4.0-preview`. The published 0.1.0 release
 runs the diagnostic only; this source also starts an 8 KiB cartridge with your
-own firmware, reaching the title and first gameplay screen. Retail play is
-silent, and video the target does not use is refused. On one machine's private
-files the title and gameplay match MAME pixel for pixel; real hardware has not
-been compared. `tools/package-linux.sh` builds the archive and
+own firmware, reaching the title and first gameplay screen. Retail play is audible
+with an invented behavioral sound model, not a hardware-accurate one, and
+[the audio notes](docs/audio.md) pin the mappings; video the target does not
+use is refused. On one machine's private files the title and gameplay match
+MAME pixel for pixel; real hardware has not been compared.
+`tools/package-linux.sh` builds the archive and
 `tools/retroarch-check.sh` launches that archive in a real RetroArch;
 [the adapter notes](docs/libretro.md) record what was and was not verified.
 

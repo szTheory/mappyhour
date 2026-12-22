@@ -15,6 +15,7 @@ import subprocess
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 RELEASES = os.path.join(ROOT, "docs", "releases")
 README = os.path.join(ROOT, "README.md")
+AUDIO = os.path.join(ROOT, "docs", "audio.md")
 INFO = os.path.join(ROOT, "src", "mappyhour_libretro.info")
 VERSION = re.compile(r"^(\d+\.\d+\.\d+-preview)\.md$")
 DIGEST = re.compile(r"^digest: ([0-9a-f]{64})$", re.M)
@@ -58,6 +59,28 @@ RECIPE = (
     "isImmutable",
 )
 TWO_BUILD = ("byte for byte",)
+
+# The pinned behavioral claim in docs/audio.md: the heading and every invented
+# mapping it must name. The README repeats only the one-line claim and points
+# to this block; it does not restate the mapping values.
+CLAIM = (
+    "## Behavioral claim",
+    "behavioral model, not hardware-accurate",
+    "no known ROM-derived table",
+    "invented",
+    "`f = 24000 / (period + 1)` Hz",
+    "eight authored 8-bit timbre masks",
+    "16-bit Galois LFSR",
+    "mask `B400h`",
+    "seed `ACE1h`",
+    "5-bit volume steps",
+    "96-sample release ramp",
+)
+README_CLAIM = (
+    "Retail play is audible",
+    "behavioral sound model, not a hardware-accurate one",
+    "[the audio notes](docs/audio.md)",
+)
 
 # Private paths and identities the notes must not name. The same six tokens the
 # release receipt checker refuses.
@@ -172,6 +195,60 @@ def check_readme():
         "release notes: the README does not name the declared version"
 
 
+def claim_sources():
+    """The public audio notes and the README text."""
+    with open(AUDIO, encoding="utf-8") as stream:
+        audio = stream.read()
+    with open(README, encoding="utf-8") as stream:
+        readme = stream.read()
+    return audio, readme
+
+
+def check_claim_text(audio, readme):
+    """The pinned claim and its pointers hold; the README does not restate."""
+    for word in CLAIM:
+        assert word in audio, \
+            "release notes: the audio notes do not say %r" % word
+    for word in README_CLAIM:
+        assert word in readme, "release notes: the README does not say %r" % word
+    assert "docs/audio.md" in readme, \
+        "release notes: the README does not point to the audio notes"
+    for word in ("B400h", "ACE1h"):
+        assert word not in readme, \
+            "release notes: the README restates the LFSR values"
+
+
+def check_claim():
+    """The pinned claim and its pointers hold."""
+    check_claim_text(*claim_sources())
+
+
+def planted_claim():
+    """Every planted claim removal is refused, and counted."""
+    audio, readme = claim_sources()
+    # The unchanged control passes first.
+    check_claim_text(audio, readme)
+
+    def refused(audio_text, readme_text, why):
+        assert (audio_text, readme_text) != (audio, readme), \
+            "release notes: the planted claim defect did not change the text"
+        try:
+            check_claim_text(audio_text, readme_text)
+        except AssertionError:
+            return 1
+        raise AssertionError(
+            "release notes: the planted claim defect passed: %s" % why)
+
+    count = 0
+    count += refused(audio.replace("## Behavioral claim", ""), readme,
+                     "a missing claim heading")
+    count += refused(audio.replace("eight authored 8-bit timbre masks", ""),
+                     readme, "a missing mapping word")
+    count += refused(audio, readme.replace("docs/audio.md", "the audio notes"),
+                     "a missing README pointer")
+    return count
+
+
 def main():
     assert os.path.isdir(RELEASES), "release notes: no notes directory"
     files = sorted(os.path.join(RELEASES, name)
@@ -184,8 +261,10 @@ def main():
     for version, path in entries:
         check(version, path, version == newest)
     check_readme()
+    check_claim()
     newest_entry = next(item for item in entries if item[0] == newest)
     planted_count = planted(*newest_entry)
+    planted_count += planted_claim()
     print("release notes ok files=%d planted=%d"
           % (len(entries), planted_count))
 

@@ -9,6 +9,16 @@ completed; no wall time and no host enter. This page records the mappings, the
 mix, the silence rules, what is accepted but silent, the private census, and how
 far each statement is from the hardware.
 
+## Behavioral claim
+
+The audio is a behavioral model, not hardware-accurate. The pitch mapping
+(`f = 24000 / (period + 1)` Hz), the eight authored 8-bit timbre masks, the
+16-bit Galois LFSR with mask `B400h` and seed `ACE1h`, the 5-bit volume steps
+and the 96-sample release ramp are all invented. The tables below record each
+mapping in full; this block is the single pinned statement. The public tree
+contains no known ROM-derived table, and the claim is exactly "no known
+ROM-derived table".
+
 **Grades.** The words are those of [the CPU notes](cpu.md#grades), plus one of
 this page's own: `invented` is a MappyHour choice with no hardware claim, stated
 exactly so tests can freeze it. Nothing here is hardware-verified. MAME marks
