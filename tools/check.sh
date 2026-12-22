@@ -65,6 +65,8 @@ ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-protection.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_protection.py
 python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/yaml-subset.py
+python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-action-pins.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_action_pins.py
