@@ -295,6 +295,30 @@ static bool load(const void *data, size_t size)
     return core.retro_load_game(&game);
 }
 
+/* The largest absolute sample of the recorded batch, in a wider signed type so
+ * the most negative sample cannot overflow. */
+static long peak(void)
+{
+    long largest = 0;
+    for (size_t i = 0; i < host.frames; ++i) {
+        for (size_t channel = 0; channel < 2; ++channel) {
+            long sample = host.stereo[2 * i + channel];
+            long magnitude = sample < 0 ? -sample : sample;
+            if (magnitude > largest)
+                largest = magnitude;
+        }
+    }
+    return largest;
+}
+
+/* The host delivery bound: a batch is at most MAPPY_AUDIO_MAX_SAMPLES frames
+ * and its peak is within MAPPY_SOUND_CEILING in either direction. */
+static int within(size_t frames, long level)
+{
+    return frames <= MAPPY_AUDIO_MAX_SAMPLES &&
+           level <= MAPPY_SOUND_CEILING && level >= -MAPPY_SOUND_CEILING;
+}
+
 /* One frame: exactly one input poll, one picture and one audio batch. */
 static void step(void)
 {
@@ -303,6 +327,7 @@ static void step(void)
     core.retro_run();
     assert(host.polls == 1 && host.videos == 1 && host.batches == 1);
     assert(host.frames == 801 || host.frames == 802);
+    assert(within(host.frames, peak()));
     for (size_t i = 0; i < host.frames; ++i)
         assert(host.stereo[2 * i] == host.stereo[2 * i + 1]);
 }
@@ -382,6 +407,7 @@ static void check_silent_control(const Image *nosound)
         step();
         assert(cell_is(9, 4, YELLOW));
         assert(sounding() == 0);
+        assert(peak() == 0);
     }
     host.pad[0] = 0;
     core.retro_unload_game();
@@ -1190,14 +1216,21 @@ static void check_retail_boot(void)
     for (int i = 0; i < RECORDED; ++i) {
         memcpy(host.pixels, fresh.pixels[i], sizeof(host.pixels));
         assert(cell_is(9, 4, i > 0 ? YELLOW : GREY));
+        long frame_peak = 0;
         for (size_t n = 0; n < fresh.frames[i]; ++n) {
             int16_t left = fresh.stereo[i][2 * n];
             int16_t right = fresh.stereo[i][2 * n + 1];
             assert(left == right);
             assert(left == 0 || left == 8192 || left == -8192);
+            assert(left >= -MAPPY_SOUND_CEILING &&
+                   left <= MAPPY_SOUND_CEILING);
+            long magnitude = left < 0 ? -(long)left : (long)left;
+            if (magnitude > frame_peak)
+                frame_peak = magnitude;
             if (left != 0)
                 heard = 1;
         }
+        assert(within(fresh.frames[i], frame_peak));
     }
     assert(heard);
     core.retro_reset();
