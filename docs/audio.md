@@ -226,7 +226,8 @@ tool prints one fixed line and no path.
 
 - It is not evidence about a real console. The pitch mapping, the eight
   timbres, the volume steps, the ceiling, the ramp and the LFSR are invented;
-  the owner's ear check is deferred to Phase 15.
+  the owner's ear check is recorded by the fixed-word Deck receipt, not claimed
+  on this page.
 - It does not synthesize `1Fh` PCM; the command is accepted and counted, and
   the silence is a documented limitation, not a measurement.
 - It does not reproduce the hardware's timbre or noise sequence; the model is

@@ -16,6 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 RELEASES = os.path.join(ROOT, "docs", "releases")
 README = os.path.join(ROOT, "README.md")
 AUDIO = os.path.join(ROOT, "docs", "audio.md")
+ADAPTER = os.path.join(ROOT, "docs", "libretro.md")
 INFO = os.path.join(ROOT, "src", "mappyhour_libretro.info")
 VERSION = re.compile(r"^(\d+\.\d+\.\d+-preview)\.md$")
 DIGEST = re.compile(r"^digest: ([0-9a-f]{64})$", re.M)
@@ -93,6 +94,16 @@ CENSUS = (
     "0 unknown",
     "38,065 acknowledges",
     "not synthesized",
+)
+
+# The positive accuracy claims the public docs must never make. The first three
+# are refused anywhere; bare `hardware-accurate` is refused unless the same
+# sentence carries `not ` before it, which admits the pinned negated form.
+ACCURACY = (
+    "matches the hardware exactly",
+    "reproduces the hardware exactly",
+    "sounds identical to the hardware",
+    "hardware-accurate",
 )
 
 # Private paths and identities the notes must not name. The same six tokens the
@@ -209,16 +220,23 @@ def check_readme():
 
 
 def claim_sources():
-    """The public audio notes and the README text."""
+    """The public audio notes, the README and the adapter notes."""
     with open(AUDIO, encoding="utf-8") as stream:
         audio = stream.read()
     with open(README, encoding="utf-8") as stream:
         readme = stream.read()
-    return audio, readme
+    with open(ADAPTER, encoding="utf-8") as stream:
+        adapter = stream.read()
+    return audio, readme, adapter
 
 
-def check_claim_text(audio, readme):
-    """The pinned claim and its pointers hold; the README does not restate."""
+def sentences(text):
+    """The prose sentences of a document, with whitespace collapsed."""
+    return re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", text))
+
+
+def check_claim_text(audio, readme, adapter):
+    """The pinned claim, census, pointers and accuracy rules all hold."""
     for word in CLAIM:
         assert word in audio, \
             "release notes: the audio notes do not say %r" % word
@@ -245,6 +263,21 @@ def check_claim_text(audio, readme):
     for token in FORBIDDEN:
         assert token not in census, \
             "release notes: the public census names a private token"
+    # The adapter notes state the audible behavior and point to the audio notes.
+    assert "audio.md" in adapter, \
+        "release notes: the adapter notes do not point to the audio notes"
+    # No positive accuracy claim: the first three phrases are refused anywhere,
+    # and bare `hardware-accurate` only passes when its sentence negates it.
+    for text in (audio, readme, adapter):
+        for phrase in ACCURACY[:3]:
+            assert phrase not in text, \
+                "release notes: the docs make a positive accuracy claim"
+        for sentence in sentences(text):
+            position = sentence.find(ACCURACY[3])
+            while position != -1:
+                assert "not " in sentence[:position], \
+                    "release notes: the docs claim hardware accuracy"
+                position = sentence.find(ACCURACY[3], position + 1)
 
 
 def check_claim():
@@ -254,29 +287,33 @@ def check_claim():
 
 def planted_claim():
     """Every planted claim removal is refused, and counted."""
-    audio, readme = claim_sources()
+    audio, readme, adapter = claim_sources()
     # The unchanged control passes first.
-    check_claim_text(audio, readme)
+    check_claim_text(audio, readme, adapter)
 
-    def refused(audio_text, readme_text, why):
-        assert (audio_text, readme_text) != (audio, readme), \
+    def refused(audio_text, readme_text, adapter_text, why):
+        assert (audio_text, readme_text, adapter_text) \
+            != (audio, readme, adapter), \
             "release notes: the planted claim defect did not change the text"
         try:
-            check_claim_text(audio_text, readme_text)
+            check_claim_text(audio_text, readme_text, adapter_text)
         except AssertionError:
             return 1
         raise AssertionError(
             "release notes: the planted claim defect passed: %s" % why)
 
     count = 0
-    count += refused(audio.replace("## Behavioral claim", ""), readme,
+    count += refused(audio.replace("## Behavioral claim", ""), readme, adapter,
                      "a missing claim heading")
     count += refused(audio.replace("eight authored 8-bit timbre masks", ""),
-                     readme, "a missing mapping word")
+                     readme, adapter, "a missing mapping word")
     count += refused(audio, readme.replace("docs/audio.md", "the audio notes"),
-                     "a missing README pointer")
-    count += refused(audio.replace("34 silence", ""), readme,
+                     adapter, "a missing README pointer")
+    count += refused(audio.replace("34 silence", ""), readme, adapter,
                      "a missing census count")
+    count += refused(audio, readme,
+                     adapter + "\nThe sound matches the hardware exactly.\n",
+                     "a positive accuracy claim")
     return count
 
 
