@@ -53,6 +53,23 @@ RELEASE_REF = "ref: ${{ github.event.repository.default_branch }}"
 # receipt control ran, so its removal must fail the release.
 GATE_JOBS = "--gate-jobs protection,linux,platforms,package,canary"
 
+# The eight fixed markers the assembled draft body must carry before publish,
+# and the exact token-boundary token the workflow greps with. The boundary is
+# required so the longer `gh release verify-asset` cannot satisfy the shorter
+# `gh release verify`.
+DRAFT_MARKERS = (
+    "## Verify the download",
+    "two-build: match",
+    "gh release download",
+    "sha256sum -c",
+    "gh attestation verify",
+    "gh release verify",
+    "gh release verify-asset",
+    "isImmutable",
+)
+MARKER_BOUNDARY = "'([^A-Za-z0-9_-]|$)'"
+DRAFT_REFUSAL = "the draft body is missing a fixed marker"
+
 USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)")
 
 
@@ -275,6 +292,31 @@ def check_release_gate_jobs(text):
         TOKEN + " the draft receipt does not record the canary gate job"
 
 
+def marker_hit(marker, body):
+    """True when marker appears on a token boundary in body."""
+    return re.search(re.escape(marker) + r"(?![A-Za-z0-9_-])", body) is not None
+
+
+def body_markers(body):
+    """Every fixed marker appears on a token boundary in body."""
+    for marker in DRAFT_MARKERS:
+        assert marker_hit(marker, body), \
+            TOKEN + " " + DRAFT_REFUSAL
+
+
+def check_release_draft_body(text):
+    """The release job checks the assembled draft body for the fixed markers."""
+    assert "grep -qE -- " in text, \
+        TOKEN + " the draft body check does not grep"
+    assert MARKER_BOUNDARY in text, \
+        TOKEN + " the draft body check has no token boundary"
+    for marker in DRAFT_MARKERS:
+        assert "'%s'" % marker in text, \
+            TOKEN + " the draft body check misses a fixed marker"
+    assert DRAFT_REFUSAL in text, \
+        TOKEN + " the draft body refusal is missing"
+
+
 def refused(function, argument, label):
     """The function raises a named AssertionError for the planted defect."""
     try:
@@ -299,6 +341,8 @@ def main():
     check_release_protection(release)
     cases += 1
     check_release_gate_jobs(release)
+    cases += 1
+    check_release_draft_body(release)
     cases += 1
 
     # The publish is removed: the result would never reach the OpenSSF API.
@@ -426,6 +470,28 @@ def main():
                 GATE_JOBS,
                 "--gate-jobs protection,linux,platforms,package"),
             "canary gate job")
+    cases += 1
+
+    # Each fixed marker is required: removing any quoted marker from the
+    # workflow source makes the draft-body check fail.
+    for marker in DRAFT_MARKERS:
+        refused(check_release_draft_body,
+                release.replace("'%s'" % marker, ""),
+                "draft marker")
+        cases += 1
+
+    # A body that carries every marker with a trailing argument is accepted.
+    body = "\n".join(marker + " tail" for marker in DRAFT_MARKERS)
+    body_markers(body)
+    cases += 1
+
+    # A body whose only standalone verify is part of verify-asset is refused:
+    # the shorter marker must not be satisfied by the longer command.
+    negative = body.replace("gh release verify tail",
+                            "gh release verify-asset tail")
+    assert negative != body, \
+        TOKEN + " the planted boundary body did not change"
+    refused(body_markers, negative, "draft marker boundary")
     cases += 1
 
     print("maintenance workflows ok cases=%d" % cases)

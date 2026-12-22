@@ -20,6 +20,9 @@ on:
       - tools/release-receipt.py
       - tools/check-release-receipt.py
       - tests/release_receipt.py
+      - tools/yaml-subset.py
+      - tools/check-action-pins.py
+      - tests/check_action_pins.py
       - tools/check-protection.py
       - .github/rulesets/main.json
       - .github/rulesets/tags.json
@@ -116,7 +119,8 @@ jobs:
   # a digest mismatch and proves the receipt names the failing stage; it mints
   # no OIDC token, so a fork pull request can run it.
   canary:
-    needs: [package]
+    needs:
+      - package
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -163,7 +167,13 @@ jobs:
   # A skipped job would otherwise skip the draft without failing the run.
   release-gate:
     if: always()
-    needs: [resolve, protection, linux, platforms, package, canary]
+    needs:
+      - resolve
+      - protection
+      - linux
+      - platforms
+      - package
+      - canary
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -176,7 +186,9 @@ jobs:
 
   draft:
     if: github.event_name == 'workflow_dispatch'
-    needs: [resolve, release-gate]
+    needs:
+      - resolve
+      - release-gate
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -311,6 +323,22 @@ jobs:
             gh release delete "$TAG" --repo "$REPO" --yes
           fi
           { cat "$notes"; printf '\nAsset: %s\n' "$(cat "$ARCHIVE.sha256")"; } > draft-notes.md
+          # The body must carry the fixed verify markers before it is published.
+          # Each marker ends on a token boundary, so a longer command cannot
+          # satisfy a shorter one: `gh release verify-asset` is not
+          # `gh release verify`.
+          for marker in \
+            '## Verify the download' \
+            'two-build: match' \
+            'gh release download' \
+            'sha256sum -c' \
+            'gh attestation verify' \
+            'gh release verify' \
+            'gh release verify-asset' \
+            'isImmutable'; do
+            grep -qE -- "$marker"'([^A-Za-z0-9_-]|$)' draft-notes.md ||
+              { echo 'the draft body is missing a fixed marker' >&2; exit 1; }
+          done
           gh release create "$TAG" --repo "$REPO" --verify-tag --draft \
             $prerelease $latest --title "MappyHour ${TAG#v}" \
             --notes-file draft-notes.md \

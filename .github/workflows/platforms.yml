@@ -72,7 +72,10 @@ jobs:
   # A skipped platform must not look like a pass to a caller.
   platforms-gate:
     if: always()
-    needs: [changed, macos, windows]
+    needs:
+      - changed
+      - macos
+      - windows
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
