@@ -3,7 +3,7 @@
 """usage: check-receipt.py RECEIPT [--archive ARCHIVE]
 
 Checks that RECEIPT carries every fixed word once, that its values are in the
-allowed sets, that its artifact digests are the recorded 0.3.0-preview ones,
+allowed sets, that its artifact digests are the recorded 0.5.0-preview ones,
 and that its not-observed list is non-empty. It refuses a private token, a
 fifth 64-hex value and any slash. With --archive it also derives the .info
 member's digest and requires it to equal info_sha256. Prints one fixed line
@@ -33,10 +33,10 @@ INTERNAL = "internal error"
 RECEIPT_LIMIT = 64 * 1024
 INFO_LIMIT = 64 * 1024
 
-# The recorded 0.3.0-preview artifact, from docs/releases/0.3.0-preview.md.
-ARCHIVE_SHA256 = "017026dddc5b1f334b3fcde9ca8c3b92e1f9baffc428739e66fbe20bb6114c64"
-MODULE_SHA256 = "d30ed219bc70d54f7877642eb6f6b04f733c34a1de1d5ecf1847be921f4a0847"
-INFO_MEMBER = ("mappyhour-0.3.0-preview-linux-x86_64"
+# The recorded 0.5.0-preview artifact, from docs/releases/0.5.0-preview.md.
+ARCHIVE_SHA256 = "71babe2ea58c6bc2ad8ddc2803f0e6ef7c9e93e0d65785fafac5ec2cad719f35"
+MODULE_SHA256 = "f995ce7a51ff452178510dea6e07eb422aae11651788c16c7f10e823bc44f3d2"
+INFO_MEMBER = ("mappyhour-0.5.0-preview-linux-x86_64"
                "/info/mappyhour_libretro.info")
 
 # Private paths and identities the receipt must not name.
@@ -52,8 +52,9 @@ EXPECTED = {
     "content": ("size",),
 }
 RESULTS = ("title", "gameplay", "keypad_step", "keypad_press", "pause", "quit",
-           "relaunch")
+           "relaunch", "revision", "audio", "silent_control")
 
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 ANY_HEX64 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 TOKEN = re.compile(r"^[A-Za-z0-9._+-]{1,32}$")
@@ -263,6 +264,13 @@ def check(arguments):
             return 1, "FAIL reason=" + VALUE
     if lookup_bare(bare, "quit") not in ("returned", "not-returned"):
         return 1, "FAIL reason=" + VALUE
+    revision = lookup_bare(bare, "revision")
+    if revision != "unknown" and not HEX40.match(revision):
+        return 1, "FAIL reason=" + VALUE
+    if lookup_bare(bare, "audio") not in ("heard", "not-heard"):
+        return 1, "FAIL reason=" + VALUE
+    if lookup_bare(bare, "silent_control") not in ("silent", "not-silent"):
+        return 1, "FAIL reason=" + VALUE
 
     if not marker or not items:
         return 1, "FAIL reason=" + NOT_OBSERVED
@@ -275,7 +283,7 @@ def check(arguments):
     if parsed.archive is not None:
         if archive_info_digest(parsed.archive) != info:
             return 1, "FAIL reason=" + DIGEST
-    return 0, "PASS words=16"
+    return 0, "PASS words=19"
 
 
 def main():

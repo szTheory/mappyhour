@@ -54,6 +54,43 @@ enum { TABLE_SIZE = sizeof(table) / sizeof(table[0]) };
 static uint8_t image[MAPPY_IMAGE_SIZE];
 static uint8_t nosound[MAPPY_IMAGE_SIZE];
 
+/* A retail firmware that waits in a short counted loop, then writes the tone
+ * 02h 00h 17h 10h: the command completes after the first frame, during a run
+ * with no audio sink. The cartridge is zeroed; the firmware spins after. */
+static uint8_t retail_firmware[MAPPY_FIRMWARE_SIZE];
+static uint8_t retail_cart[MAPPY_CART_SIZE];
+
+static void build_retail_firmware(void)
+{
+    static const uint8_t code[] = {
+        0x24, 0x00, 0x36,       /* LXI D,3600h */
+        0x34, 0xe8, 0x03,       /* LXI H,1000 */
+        0x33,                   /* DCX H */
+        0x0e,                   /* MOV A,H */
+        0x60, 0x9f,             /* ORA A,L */
+        0x48, 0x0c,             /* SKZ: skip the JR at zero */
+        0xf9,                   /* JR back to DCX H */
+        0x4a, 0x02, 0x4a, 0x00, 0x4a, 0x17, 0x4a, 0x10, /* the tone */
+        0x54, 0x15, 0x00        /* JMP to itself */
+    };
+    memset(retail_firmware, 0, sizeof(retail_firmware));
+    memcpy(retail_firmware, code, sizeof(code));
+    memset(retail_cart, 0, sizeof(retail_cart));
+}
+
+static void start_retail(MappyMachine *machine)
+{
+    assert(mappy_load_retail(machine, retail_firmware,
+                             sizeof(retail_firmware), NULL, 0, retail_cart,
+                             sizeof(retail_cart)) == MAPPY_LOAD_OK);
+}
+
+/* The sample index of a guest time, the same pure function the machine uses. */
+static uint64_t sample_at(uint64_t cycles)
+{
+    return cycles / 125 * 3 + cycles % 125 * 3 / 125;
+}
+
 typedef struct {
     MappyMachine machine;
     int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
@@ -393,6 +430,29 @@ static int read_image(const char *name, uint8_t *cartridge)
     return fclose(file) == 0 && size == MAPPY_IMAGE_SIZE;
 }
 
+static void same_voice(const MappyVoice *a, const MappyVoice *b)
+{
+    assert(a->enabled == b->enabled);
+    assert(a->period == b->period);
+    assert(a->volume == b->volume);
+    assert(a->timbre == b->timbre);
+    assert(a->phase == b->phase);
+    assert(a->level_from == b->level_from);
+    assert(a->level_to == b->level_to);
+}
+
+static void same_retail_state(const MappyRetailState *a,
+                              const MappyRetailState *b)
+{
+    for (int i = 0; i < 4; ++i)
+        same_voice(&a->voice[i], &b->voice[i]);
+    assert(a->mode == b->mode);
+    assert(a->select == b->select);
+    assert(a->lfsr == b->lfsr);
+    assert(a->origin == b->origin);
+    assert(a->steps == b->steps);
+}
+
 /* Every field of guest state, compared one by one. */
 static void same_state(const MappyMachine *a, const MappyMachine *b)
 {
@@ -424,6 +484,17 @@ static void same_state(const MappyMachine *a, const MappyMachine *b)
     assert(a->sound.volume == b->sound.volume);
     assert(a->sound.playing == b->sound.playing);
     assert(a->sound.phase == b->sound.phase);
+    /* Every retail field, current and retained, so a split cannot hide a
+     * difference in the state that renders pre-origin samples. */
+    for (int i = 0; i < 4; ++i)
+        same_voice(&a->sound.retail.voice[i], &b->sound.retail.voice[i]);
+    assert(a->sound.retail.mode == b->sound.retail.mode);
+    assert(a->sound.retail.select == b->sound.retail.select);
+    assert(a->sound.retail.lfsr == b->sound.retail.lfsr);
+    assert(a->sound.retail.origin == b->sound.retail.origin);
+    assert(a->sound.retail.steps == b->sound.retail.steps);
+    assert(a->sound.retail.has_previous == b->sound.retail.has_previous);
+    same_retail_state(&a->sound.retail.previous, &b->sound.retail.previous);
     assert(memcmp(a->video, b->video, sizeof(a->video)) == 0);
     assert(memcmp(a->ram, b->ram, sizeof(a->ram)) == 0);
     assert(memcmp(a->cart, b->cart, sizeof(a->cart)) == 0);
@@ -537,6 +608,72 @@ static void check_reload(void)
     same_state(&replay.machine, &fresh.machine);
 }
 
+/* A command that completes during a mappy_run with no audio sink must leave
+ * the following frame identical to a frame-by-frame run, including every
+ * sample before the command's origin, which renders under the retained
+ * previous state. The unsigned S - origin subtraction is only ever evaluated
+ * behind an S >= origin test; this comparison traps an underflow under UBSan. */
+static void check_no_sink_split(void)
+{
+    enum { BUDGET = 8000, REFERENCE_FRAMES = 3 };
+    static MappyMachine run, frames;
+    static int16_t audio[MAPPY_AUDIO_MAX_SAMPLES];
+    static int16_t reference[REFERENCE_FRAMES * MAPPY_AUDIO_MAX_SAMPLES];
+    size_t total = 0;
+    size_t samples = 0;
+
+    build_retail_firmware();
+
+    /* The frame-by-frame reference: the same firmware run three whole frames
+     * with no intermediate mappy_run. */
+    start_retail(&frames);
+    for (int i = 0; i < REFERENCE_FRAMES; ++i) {
+        assert(mappy_run_frame(&frames, 0, reference + total,
+                               MAPPY_AUDIO_MAX_SAMPLES,
+                               &samples).reason == MAPPY_STOP_BUDGET);
+        total += samples;
+    }
+
+    /* Frame 1, then a budget shorter than one frame with no sink, so the tone
+     * completes during the run. */
+    start_retail(&run);
+    assert(mappy_run_frame(&run, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    uint64_t frame_start = sample_at(run.frame_target);
+    assert(mappy_run(&run, BUDGET).reason == MAPPY_STOP_BUDGET);
+
+    uint64_t origin = run.sound.retail.origin;
+    assert(run.sound.retail.has_previous);
+    assert(run.sound.retail.previous.origin <= frame_start);
+    assert(origin > frame_start);
+    uint64_t end = sample_at(run.cycles);
+    assert(origin < end);
+    size_t count = (size_t)(end - frame_start);
+    assert(count > 0 && count <= MAPPY_AUDIO_MAX_SAMPLES);
+
+    /* Render the interrupted frame's span across the origin. */
+    mappy_sound_retail_render(&run.sound, audio, count, frame_start);
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t at = frame_start + i;
+        assert(at < total);
+        assert(audio[i] == reference[at]);
+        if (at < origin)
+            assert(audio[i] == 0); /* silence under the retained state */
+    }
+
+    /* The following frame runs from where the no-sink run stopped. */
+    uint64_t next_first = sample_at(run.cycles);
+    assert(next_first == end);
+    assert(mappy_run_frame(&run, 0, audio, MAPPY_AUDIO_MAX_SAMPLES,
+                           &samples).reason == MAPPY_STOP_BUDGET);
+    for (size_t i = 0; i < samples; ++i) {
+        uint64_t at = next_first + i;
+        assert(at < total);
+        assert(at >= origin);
+        assert(audio[i] == reference[at]);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3 || !read_image(argv[1], image) ||
@@ -559,6 +696,7 @@ int main(int argc, char **argv)
     check_other_trigger_is_silent();
     unsigned frames = check_repeatable();
     check_split_budgets();
+    check_no_sink_split();
     check_reload();
     printf("replay ok inputs=%u cue=checked frames=%u\n", inputs, frames);
     return 0;

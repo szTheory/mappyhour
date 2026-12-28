@@ -2,15 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """usage: check-action-pins.py [--root DIR]
 
-Scans .github/workflows/*.yml for every uses: and classifies its value. A
-value is allowed when it is a local ./ reference, a docker:// reference pinned
-with @sha256: plus 64 lowercase hex, or owner/repo[/path]@ a full 40 lowercase
-hex commit SHA. Anything else, including a tag, a branch, a short SHA or an
-uppercase SHA, fails. Prints one fixed line and never a path or exception
-text. Exit status 0: PASS; 1: FAIL; 2: the check could not run.
+Scans .github/workflows/*.yml for every uses: and classifies its value. Each
+workflow is read through the vendored fail-closed reader beside this script, so
+a construct it cannot model is refused with ERROR reason=flow, anchor, alias,
+tag, duplicate, documents or input rather than half-parsed. A value is allowed
+when it is a local ./ reference, a docker:// reference pinned with @sha256: plus
+64 lowercase hex, or owner/repo[/path]@ a full 40 lowercase hex commit SHA.
+Anything else, including a tag, a branch, a short SHA or an uppercase SHA,
+fails. Prints one fixed line and never a path or exception text. Exit status 0:
+PASS; 1: FAIL; 2: the check could not run.
 """
 
 import argparse
+import importlib.util
 import os
 import re
 import sys
@@ -25,6 +29,16 @@ ERROR = "ERROR"
 USAGE = "usage"
 WORKFLOWS = "workflows"
 INTERNAL = "internal"
+
+# The vendored reader's refusals, each mapped to the same ERROR reason word.
+FLOW = "flow"
+ANCHOR = "anchor"
+ALIAS = "alias"
+TAG = "tag"
+DUPLICATE = "duplicate"
+DOCUMENTS = "documents"
+INPUT = "input"
+REFUSALS = (FLOW, ANCHOR, ALIAS, TAG, DUPLICATE, DOCUMENTS, INPUT)
 
 # Every reason a FAIL line can give.
 UNPINNED = "unpinned"
@@ -47,14 +61,6 @@ USES_KEY = re.compile(
 # the next. An action reference is never valid here, so it fails closed.
 EXPLICIT = re.compile(
     r'^(?P<indent>\s*)(?:-\s+)?\?\s*["\']?uses["\']?\s*(?:#.*)?$')
-
-# A block scalar header: a mapping key (optionally after a step marker) whose
-# value is | or >, with an optional chomping or indentation indicator and a
-# trailing comment. The pattern deliberately accepts a leading comment marker,
-# so the comment guard in outside_blocks is what keeps a commented header from
-# opening a block.
-BLOCK = re.compile(
-    r'^(?P<indent>\s*)(?:-\s+)?(?:#\s*)?[^:\s][^:]*:\s*[|>][+-]?\d?\s*(?:#.*)?$')
 
 # owner/repo[/path]@<40 lowercase hex>.
 PINNED = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
@@ -105,29 +111,29 @@ def workflows(root):
     return [(name, os.path.join(directory, name)) for name in names]
 
 
-def outside_blocks(text):
-    """The lines that are neither a block scalar header nor inside its body."""
-    block = None
-    for line in text.splitlines():
-        if block is not None:
-            if not line.strip():
-                continue
-            if len(line) - len(line.lstrip()) > block:
-                continue
-            block = None
-        if line.lstrip().startswith("#"):
-            continue
-        # A uses: key is always yielded, even when its value is a block
-        # indicator or absent: an action reference cannot be a block scalar,
-        # so the classifier must see and refuse it.
-        if USES_KEY.match(line):
-            yield line
-            continue
-        header = BLOCK.match(line)
-        if header:
-            block = len(header.group("indent"))
-            continue
-        yield line
+READER = None
+
+
+def reader():
+    """The vendored YAML-subset reader beside this script.
+
+    A plain import cannot work: python3 -I removes the script directory from
+    sys.path and the hyphenated name is not importable.
+    """
+    global READER
+    if READER is None:
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                            "yaml-subset.py")
+        spec = importlib.util.spec_from_file_location("yaml_subset", path)
+        if spec is None or spec.loader is None:
+            raise Stop(INTERNAL)
+        module = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            raise Stop(INTERNAL)
+        READER = module
+    return READER
 
 
 def value(line):
@@ -144,9 +150,17 @@ def value(line):
 def check(root):
     """The one-line result and exit status for every uses: under root."""
     names = workflows(root)
+    module = reader()
     uses = pinned = local = 0
     for name, path in names:
-        for line in outside_blocks(read(path)):
+        try:
+            modelled = module.lines(read(path))
+        except module.Refused as refused:
+            word = refused.args[0]
+            if word not in REFUSALS:
+                raise Stop(INTERNAL)
+            return 2, "ERROR reason=%s" % word
+        for line in modelled:
             if EXPLICIT.match(line):
                 return 1, "FAIL reason=%s workflow=%s uses=%s" % (
                     UNPINNED, name, "explicit")

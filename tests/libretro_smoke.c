@@ -295,6 +295,30 @@ static bool load(const void *data, size_t size)
     return core.retro_load_game(&game);
 }
 
+/* The largest absolute sample of the recorded batch, in a wider signed type so
+ * the most negative sample cannot overflow. */
+static long peak(void)
+{
+    long largest = 0;
+    for (size_t i = 0; i < host.frames; ++i) {
+        for (size_t channel = 0; channel < 2; ++channel) {
+            long sample = host.stereo[2 * i + channel];
+            long magnitude = sample < 0 ? -sample : sample;
+            if (magnitude > largest)
+                largest = magnitude;
+        }
+    }
+    return largest;
+}
+
+/* The host delivery bound: a batch is at most MAPPY_AUDIO_MAX_SAMPLES frames
+ * and its peak is within MAPPY_SOUND_CEILING in either direction. */
+static int within(size_t frames, long level)
+{
+    return frames <= MAPPY_AUDIO_MAX_SAMPLES &&
+           level <= MAPPY_SOUND_CEILING && level >= -MAPPY_SOUND_CEILING;
+}
+
 /* One frame: exactly one input poll, one picture and one audio batch. */
 static void step(void)
 {
@@ -303,6 +327,7 @@ static void step(void)
     core.retro_run();
     assert(host.polls == 1 && host.videos == 1 && host.batches == 1);
     assert(host.frames == 801 || host.frames == 802);
+    assert(within(host.frames, peak()));
     for (size_t i = 0; i < host.frames; ++i)
         assert(host.stereo[2 * i] == host.stereo[2 * i + 1]);
 }
@@ -336,7 +361,7 @@ static void check_description(void)
     struct retro_system_info info = {0};
     core.retro_get_system_info(&info);
     assert(strcmp(info.library_name, "MappyHour") == 0);
-    assert(strcmp(info.library_version, "0.4.0-preview") == 0);
+    assert(strcmp(info.library_version, "0.5.0-preview") == 0);
     assert(strcmp(info.valid_extensions, "mhd|bin|0") == 0);
     assert(!info.need_fullpath && !info.block_extract);
 
@@ -382,6 +407,7 @@ static void check_silent_control(const Image *nosound)
         step();
         assert(cell_is(9, 4, YELLOW));
         assert(sounding() == 0);
+        assert(peak() == 0);
     }
     host.pad[0] = 0;
     core.retro_unload_game();
@@ -1020,6 +1046,30 @@ typedef struct {
     size_t frames[RECORDED];
 } Recording;
 
+/* The bound predicate has teeth: the in-range case passes, one frame too many
+ * and a peak beyond the ceiling in either direction are refused. Then a
+ * multi-frame sweep keeps every diagnostic batch inside the bound. */
+static void check_host_audio_bounds(const Image *diag)
+{
+    enum { FRAMES = 32 };
+    /* The unchanged in-range case passes. */
+    assert(within((size_t)MAPPY_AUDIO_MAX_SAMPLES, MAPPY_SOUND_CEILING));
+    /* One more frame than the bound, one sample above the ceiling, and one
+     * below the negative ceiling are each refused. */
+    assert(!within((size_t)(MAPPY_AUDIO_MAX_SAMPLES + 1), 0));
+    assert(!within((size_t)1, MAPPY_SOUND_CEILING + 1));
+    assert(!within((size_t)1, -MAPPY_SOUND_CEILING - 1));
+
+    /* Many frames, each bounded and within the ceiling. */
+    host.pad[0] = 0;
+    assert(load(diag->bytes, diag->size));
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        step();
+        assert(within(host.frames, peak()));
+    }
+    core.retro_unload_game();
+}
+
 /* Every frame from load submits the samples that are due, none lost or added.
  * The run is long enough for frames of 802. */
 static void check_audio_total(const Image *diag)
@@ -1175,11 +1225,13 @@ static void withdraw_firmware(void)
     host.answer_directory = 0;
 }
 
-/* The stand-in cartridge boots, shows player 1 trigger 1 and stays silent, and
- * reset gives the same frames again. */
+/* The stand-in cartridge boots, shows player 1 trigger 1, plays its tone, and
+ * reset gives the same frames again. The mono mixer reaches the frontend as an
+ * equal pair on both channels. */
 static void check_retail_boot(void)
 {
     static Recording fresh, again;
+    int heard = 0;
     offer_firmware();
     host.pad[0] = 0;
     assert(load(stand_in_cart, sizeof(stand_in_cart)));
@@ -1188,9 +1240,23 @@ static void check_retail_boot(void)
     for (int i = 0; i < RECORDED; ++i) {
         memcpy(host.pixels, fresh.pixels[i], sizeof(host.pixels));
         assert(cell_is(9, 4, i > 0 ? YELLOW : GREY));
-        for (size_t n = 0; n < 2 * fresh.frames[i]; ++n)
-            assert(fresh.stereo[i][n] == 0);
+        long frame_peak = 0;
+        for (size_t n = 0; n < fresh.frames[i]; ++n) {
+            int16_t left = fresh.stereo[i][2 * n];
+            int16_t right = fresh.stereo[i][2 * n + 1];
+            assert(left == right);
+            assert(left == 0 || left == 8192 || left == -8192);
+            assert(left >= -MAPPY_SOUND_CEILING &&
+                   left <= MAPPY_SOUND_CEILING);
+            long magnitude = left < 0 ? -(long)left : (long)left;
+            if (magnitude > frame_peak)
+                frame_peak = magnitude;
+            if (left != 0)
+                heard = 1;
+        }
+        assert(within(fresh.frames[i], frame_peak));
     }
+    assert(heard);
     core.retro_reset();
     record(&again);
     assert(memcmp(&fresh, &again, sizeof(fresh)) == 0);
@@ -1478,6 +1544,7 @@ int main(int argc, char **argv)
     check_selector(&diag, 1);
     check_descriptors(&diag);
     check_selection_is_host_only(&diag);
+    check_host_audio_bounds(&diag);
     check_audio_total(&diag);
     check_silent_control(&nosound);
     check_refusals(&diag, 0);

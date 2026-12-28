@@ -51,6 +51,19 @@ static size_t read_file(const char *path, uint8_t *bytes, size_t size)
     return got;
 }
 
+/* Whether a step's name is safe to join under the output directory: no path
+ * separator and not "." or "..", so a serialized step file cannot write outside
+ * the directory. */
+static int safe_name(const char *name)
+{
+    if (name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        return 0;
+    for (const char *at = name; *at; ++at)
+        if (*at == '/' || *at == '\\')
+            return 0;
+    return 1;
+}
+
 /* Write the screen to name in directory. Returns zero on failure. */
 static int write_screen(const char *directory, const char *name,
                         const uint8_t *pixels)
@@ -156,7 +169,21 @@ static int report(const MappyMachine *machine, const Seen *seen,
         {"vblank_irqs", c->vblank_irqs},
         {"sound_bytes", c->sound_bytes},
         {"sound_unknown", c->sound_unknown},
+        {"sound_abandoned", c->sound_abandoned},
         {"sound_acks", c->sound_acks},
+        {"sound_silence", c->sound_silence},
+        {"sound_tone", c->sound_tone},
+        {"sound_noise", c->sound_noise},
+        {"sound_pcm", c->sound_pcm},
+        {"pcm_bytes", c->pcm_bytes},
+        {"pcm_commands", c->pcm_commands},
+        {"pcm_terminators", c->pcm_terminators},
+        {"pcm_unfinished", c->pcm_unfinished},
+        {"noise_varied", c->noise_varied},
+        {"noise_enable_varied", c->noise_enable_varied},
+        {"pcm_open", machine->ack.pcm != 0 ? UINT64_C(1) : UINT64_C(0)},
+        {"ack_unfinished",
+         mappy_ack_unfinished(&machine->ack) ? UINT64_C(1) : UINT64_C(0)},
         {"elapsed_us", elapsed}
     };
     if (printf("stop=%s video=%s", stop_name(stop), video) < 0)
@@ -223,13 +250,17 @@ int main(int argc, char **argv)
         } else if (strcmp(line, "P\n") == 0) {
             playing = 1;
         } else if (sscanf(line, "S %15s", name) == 1) {
-            if (mappy_render(&machine, pixels, sizeof(pixels)) !=
+            if (!safe_name(name))
+                status = 2;
+            else if (mappy_render(&machine, pixels, sizeof(pixels)) !=
                 MAPPY_RENDER_OK)
                 video = "unsupported";
             else if (writes && !write_screen(argv[5], name, pixels))
                 status = 2;
         } else if (sscanf(line, "V %15s", name) == 1) {
-            if (!writes || !write_video(argv[5], name, &machine))
+            if (!safe_name(name))
+                status = 2;
+            else if (!writes || !write_video(argv[5], name, &machine))
                 status = 2;
         } else {
             status = 2;

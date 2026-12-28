@@ -22,11 +22,12 @@ SCANNER = os.path.join(ROOT, "tools", "check-receipt.py")
 PREFIX = "receipt-check: "
 TEMPLATE = os.path.join(ROOT, "docs", "deck-receipt-template.md")
 
-ARCHIVE_SHA256 = "017026dddc5b1f334b3fcde9ca8c3b92e1f9baffc428739e66fbe20bb6114c64"
-MODULE_SHA256 = "d30ed219bc70d54f7877642eb6f6b04f733c34a1de1d5ecf1847be921f4a0847"
+ARCHIVE_SHA256 = "71babe2ea58c6bc2ad8ddc2803f0e6ef7c9e93e0d65785fafac5ec2cad719f35"
+MODULE_SHA256 = "f995ce7a51ff452178510dea6e07eb422aae11651788c16c7f10e823bc44f3d2"
+REVISION_SHA = "33" * 20
 INFO_SHA256 = "11" * 32
 COMMIT_SHA256 = "22" * 32
-INFO_MEMBER = ("mappyhour-0.3.0-preview-linux-x86_64"
+INFO_MEMBER = ("mappyhour-0.5.0-preview-linux-x86_64"
                "/info/mappyhour_libretro.info")
 
 # Private paths and identities the template must not name.
@@ -37,6 +38,7 @@ REQUIRED = (
     "artifact archive_sha256=",
     "module_sha256=",
     "info_sha256=",
+    "revision=",
     "frontend retroarch_flatpak_commit=",
     "version=",
     "launcher=",
@@ -49,6 +51,8 @@ REQUIRED = (
     "pause=",
     "quit=",
     "relaunch=",
+    "audio=",
+    "silent_control=",
     "not observed:",
 )
 
@@ -75,6 +79,7 @@ def receipt_text(**overrides):
         ("artifact", "artifact archive_sha256=%s module_sha256=%s "
                      "info_sha256=%s"
                      % (ARCHIVE_SHA256, MODULE_SHA256, INFO_SHA256)),
+        ("revision", "revision=%s" % REVISION_SHA),
         ("frontend", "frontend retroarch_flatpak_commit=%s version=1.22.2"
                      % COMMIT_SHA256),
         ("launcher", "launcher=es-de version=3.1.1"),
@@ -87,6 +92,8 @@ def receipt_text(**overrides):
         ("pause", "pause=observed"),
         ("quit", "quit=returned"),
         ("relaunch", "relaunch=observed"),
+        ("audio", "audio=heard"),
+        ("silent_control", "silent_control=silent"),
     ]
     items = overrides.pop("not_observed",
                           ["real-hardware comparison (no original hardware)"])
@@ -178,7 +185,7 @@ def main():
 
         # The unchanged control passes first.
         control = write(stand.path("control.md"), receipt_text())
-        stand.expect(0, "PASS words=16", [control])
+        stand.expect(0, "PASS words=19", [control])
 
         # A missing fixed word and a duplicate key are shape failures.
         stand.expect(1, "FAIL reason=words",
@@ -187,6 +194,9 @@ def main():
         stand.expect(1, "FAIL reason=words",
                      [write(stand.path("duplicate.md"),
                             receipt_text(extra=["title=observed"]))])
+        stand.expect(1, "FAIL reason=words",
+                     [write(stand.path("missing-audio.md"),
+                            receipt_text(audio=None))])
 
         # Values outside their allowed sets.
         stand.expect(1, "FAIL reason=value",
@@ -205,6 +215,10 @@ def main():
         stand.expect(1, "FAIL reason=value",
                      [write(stand.path("size.md"),
                             receipt_text(content="content size=4097"))])
+        stand.expect(1, "FAIL reason=value",
+                     [write(stand.path("silent.md"),
+                            receipt_text(
+                                silent_control="silent_control=maybe"))])
 
         # Digests that disagree with the record or with the 64-hex shape.
         stand.expect(1, "FAIL reason=digest",
@@ -239,7 +253,7 @@ def main():
                      [write(stand.path("direct.md"),
                             receipt_text(
                                 launcher="launcher=direct version=3.1.1"))])
-        stand.expect(0, "PASS words=16",
+        stand.expect(0, "PASS words=19",
                      [write(stand.path("direct-ok.md"),
                             receipt_text(
                                 launcher="launcher=direct version=3.1.1",
@@ -262,10 +276,10 @@ def main():
         stand.expect(2, "ERROR reason=usage", [])
 
         # The optional archive derives and compares the .info digest.
-        info = b'display_version = "0.3.0-preview"\n'
+        info = b'display_version = "0.5.0-preview"\n'
         good = archive(stand.path("good.tar.gz"), info)
         digest = hashlib.sha256(info).hexdigest()
-        stand.expect(0, "PASS words=16",
+        stand.expect(0, "PASS words=19",
                      [write(stand.path("archive-ok.md"),
                             receipt_text(
                                 artifact="artifact archive_sha256=%s "

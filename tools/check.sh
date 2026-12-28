@@ -24,6 +24,8 @@ tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 # The reserved-path check is instant and high-signal; run it first.
 python3 -I tests/public_tree.py
+# The provenance denylist is the same kind of instant, high-signal check.
+python3 -I tools/check-provenance.py
 
 task_dir=$(mktemp -d "${TMPDIR:-/tmp}/mappyhour-check.XXXXXX")
 # The checks that run together have their pids killed if the gate is
@@ -63,15 +65,22 @@ ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-protection.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_protection.py
 python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/yaml-subset.py
+python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-action-pins.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/check_action_pins.py
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tools/check-provenance.py
+python3 -I -c 'import ast, sys
+ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/provenance.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/maintenance_config.py
 python3 -I -c 'import ast, sys
 ast.parse(open(sys.argv[1]).read(), sys.argv[1])' tests/maintenance_workflows.py
 python3 -I tools/check-action-pins.py
 python3 -I tests/check_action_pins.py
+python3 -I tests/provenance.py
 python3 -I tests/maintenance_config.py
 python3 -I tests/maintenance_workflows.py
 # The committed rulesets and settings validate with no network and no token.
@@ -161,9 +170,12 @@ cc_strict tests/retail.c $CORE_SOURCES \
     -o "$task_dir/retail-test"
 cc_strict tests/video.c $CORE_SOURCES \
     -o "$task_dir/video-test"
+cc_strict tests/audio.c $CORE_SOURCES \
+    -o "$task_dir/audio-test"
 "$task_dir/machine-test"
 "$task_dir/cpu-test"
 "$task_dir/video-test"
+"$task_dir/audio-test"
 # The privacy check and the planted CPU defects are cheap and high-signal;
 # running them before the sanitized builds and the analyzer surfaces a failure
 # in under a minute instead of after the slow stages.
@@ -204,17 +216,21 @@ cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
 cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
     tests/video.c $CORE_SOURCES \
     -o "$task_dir/video-sanitized"
+cc_strict -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+    tests/audio.c $CORE_SOURCES \
+    -o "$task_dir/audio-sanitized"
 "$task_dir/machine-sanitized"
 "$task_dir/cpu-sanitized"
 "$task_dir/video-sanitized"
+"$task_dir/audio-sanitized"
 stage analyzer
 
 # Every tracked C file is analyzed. The one exemption needs libfuturo, which
 # the gate does not have.
 analyzed="$CORE_SOURCES src/libretro.c tools/diagnostic.c tools/boot-run.c
     tools/play-run.c tools/vram-render.c
-    tests/cpu.c tests/machine.c tests/fixture.c tests/replay.c tests/retail.c
-    tests/speed.c tests/libretro_smoke.c tests/video.c"
+    tests/audio.c tests/cpu.c tests/machine.c tests/fixture.c tests/replay.c
+    tests/retail.c tests/speed.c tests/libretro_smoke.c tests/video.c"
 exempt=tools/native-probe/probe.c
 
 # Fails, showing the difference, unless the files given and the exemption are
@@ -337,7 +353,7 @@ stage private-tools
 # qualification tests each build their own stand-ins and use their own
 # temporary directories, so they run together; each writes its log and status
 # beside them and the logs are printed in this order once all have finished.
-set -- trace boot frames reference oracle qualify
+set -- trace boot frames reference oracle qualify census
 for test; do
     (
         status=0

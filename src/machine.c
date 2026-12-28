@@ -85,6 +85,7 @@ MappyLoad mappy_load_retail(MappyMachine *machine,
      * latches no request. */
     machine->cpu.lines |= MAPPY_LINE_INT2;
     mappy_ack_reset(&machine->ack);
+    mappy_sound_reset(&machine->sound);
     machine->retail = 1;
     machine->loaded = 1;
     return MAPPY_LOAD_OK;
@@ -169,7 +170,9 @@ static uint64_t sample_index(uint64_t cycles)
     return cycles / 125 * 3 + cycles % 125 * 3 / 125;
 }
 
-/* Produce samples up to a guest time, staying inside the frame. */
+/* Produce samples up to a guest time, staying inside the frame. The retail
+ * mixer derives every sample from the absolute index, so a run with no sink
+ * shifts nothing. */
 static void render_until(MappyMachine *machine, AudioSink *sink,
                          uint64_t cycles)
 {
@@ -180,8 +183,12 @@ static void render_until(MappyMachine *machine, AudioSink *sink,
         (size_t)(index - sink->first) : sink->length;
     if (end <= sink->done)
         return;
-    mappy_sound_render(&machine->sound, sink->audio + sink->done,
-                       end - sink->done);
+    if (machine->retail)
+        mappy_sound_retail_render(&machine->sound, sink->audio + sink->done,
+                                  end - sink->done, sink->first + sink->done);
+    else
+        mappy_sound_render(&machine->sound, sink->audio + sink->done,
+                           end - sink->done);
     sink->done = end;
 }
 
@@ -249,6 +256,27 @@ static MappyCpuStatus bus_accepts(void *context, uint16_t address,
     return mappy_sound_write(&probe, value) ? MAPPY_CPU_OK : MAPPY_CPU_SOUND;
 }
 
+/* Record which fields of a completed 01h payload take more than one value.
+ * noise_varied gets bit i when payload byte i differs from the previous
+ * payload; noise_enable_varied gets bit i for each differing enable bit of the
+ * control byte. Counts only: the previous payload is kept, nothing is printed. */
+static void observe_noise(MappyCounters *counters, const uint8_t *payload)
+{
+    if (counters->noise_seen) {
+        for (size_t i = 0; i < sizeof(counters->noise_last); ++i)
+            if (payload[i] != counters->noise_last[i])
+                counters->noise_varied |= UINT64_C(1) << i;
+        unsigned changed =
+            (unsigned)(payload[8] ^ counters->noise_last_control) & 0x0fu;
+        for (size_t i = 0; i < 4; ++i)
+            if (changed & (1u << i))
+                counters->noise_enable_varied |= UINT64_C(1) << i;
+    }
+    memcpy(counters->noise_last, payload, sizeof(counters->noise_last));
+    counters->noise_last_control = payload[8];
+    counters->noise_seen = 1;
+}
+
 static void bus_write(void *context, uint16_t address, uint8_t value)
 {
     const Bus *bus = context;
@@ -269,13 +297,46 @@ static void bus_write(void *context, uint16_t address, uint8_t value)
         return;
     }
     if (bus->machine->retail) {
-        MappyCounters *counters = &bus->machine->counters;
+        MappyMachine *machine = bus->machine;
+        MappyCounters *counters = &machine->counters;
+        /* Render up to the completing instruction, then apply the command at
+         * that sample, so its onset falls exactly where the write completed. */
+        if (bus->sink)
+            render_until(machine, bus->sink, bus->completion);
         ++counters->sound_bytes;
-        if (!mappy_ack_write(&bus->machine->ack, value, bus->completion)) {
+        if (!mappy_ack_write(&machine->ack, value, bus->completion)) {
             if (counters->sound_unknown == 0)
                 counters->sound_unknown_byte = value;
             ++counters->sound_unknown;
         }
+        switch (machine->ack.completed) {
+        case MAPPY_COMMAND_SILENCE: ++counters->sound_silence; break;
+        case MAPPY_COMMAND_TONE: ++counters->sound_tone; break;
+        case MAPPY_COMMAND_NOISE:
+            ++counters->sound_noise;
+            observe_noise(counters, machine->ack.payload);
+            break;
+        case MAPPY_COMMAND_PCM: ++counters->sound_pcm; break;
+        default: break;
+        }
+        if (machine->ack.pcm_started)
+            ++counters->pcm_commands;
+        if (machine->ack.pcm_byte)
+            ++counters->pcm_bytes;
+        if (machine->ack.pcm_terminated)
+            ++counters->pcm_terminators;
+        if (machine->ack.completed == MAPPY_COMMAND_TONE)
+            mappy_sound_tone(&machine->sound,
+                             (uint8_t)((machine->ack.payload[0] >> 5) & 7u),
+                             machine->ack.payload[1],
+                             (uint8_t)(machine->ack.payload[2] & 0x1fu),
+                             sample_index(bus->completion));
+        else if (machine->ack.completed == MAPPY_COMMAND_NOISE)
+            mappy_sound_noise(&machine->sound, machine->ack.payload,
+                              sample_index(bus->completion));
+        else if (machine->ack.completed == MAPPY_COMMAND_SILENCE)
+            mappy_sound_silence(&machine->sound,
+                                sample_index(bus->completion));
         return;
     }
     if (bus->sink)
@@ -400,7 +461,30 @@ static MappyRun execute(MappyMachine *machine, uint64_t budget, AudioSink *sink)
             /* PC3 drives its latch in port mode, else it reads low. */
             unsigned reset = (unsigned)machine->cpu.pc_latch &
                              machine->cpu.mc & SOUND_RESET_PIN;
+            int reset_before = machine->ack.pc3;
+            int pcm_before = machine->ack.pcm;
+            unsigned left_before = machine->ack.left;
+            unsigned command_before = machine->ack.command_length;
             mappy_ack_pc3(&machine->ack, reset != 0, context.completion);
+            /* A falling reset line forgets an active PCM command; that command
+             * is unfinished, never terminated. */
+            if (pcm_before != 0 && machine->ack.pcm == 0)
+                ++machine->counters.pcm_unfinished;
+            /* The falling edge releases every voice to exact zero from the
+             * completing sample, sharing the 00h command's release. Render the
+             * samples up to the edge first so the ramp starts there. */
+            if (reset_before != 0 && machine->ack.pc3 == 0) {
+                /* A non-PCM command in flight is abandoned by the same edge.
+                 * Its bytes are already counted in sound_bytes, so count them
+                 * here as a term of the byte invariant. */
+                if (left_before > 0 && command_before >= left_before)
+                    machine->counters.sound_abandoned +=
+                        (uint64_t)(command_before - left_before);
+                if (sink)
+                    render_until(machine, sink, context.completion);
+                mappy_sound_silence(&machine->sound,
+                                    sample_index(context.completion));
+            }
         }
         machine->cycles = context.completion;
         budget -= step.states;
@@ -458,10 +542,7 @@ MappyRun mappy_run_frame(MappyMachine *machine, uint32_t buttons,
     MappyRun run = execute(machine, budget, &sink);
     if (run.reason != MAPPY_STOP_BUDGET)
         return run;
-    if (machine->retail) /* no sound processor is modelled */
-        memset(audio, 0, sink.length * sizeof(*audio));
-    else
-        render_until(machine, &sink, machine->frame_target);
+    render_until(machine, &sink, machine->frame_target);
     *samples = sink.length;
     return run;
 }
